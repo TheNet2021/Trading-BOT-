@@ -1,0 +1,228 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated NEMOTRADE AI trader profile and app preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "language": { "type": "string", "enum": ["en", "ar"] },
+        "backendBaseUrl": { "type": "string" },
+        "liveModeUnlocked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "email", "language", "backendBaseUrl", "liveModeUnlocked", "createdAt", "updatedAt"]
+    },
+    "TradingConfig": {
+      "title": "TradingConfig",
+      "description": "User-controlled capital allocation and deterministic risk limits.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "allocatedCapitalUsdt": { "type": "number" },
+        "tradingMode": { "type": "string", "enum": ["PAPER", "TESTNET", "LIVE"] },
+        "maxRiskPerTradePct": { "type": "number" },
+        "maxDailyLossPct": { "type": "number" },
+        "maxOpenPositions": { "type": "integer" },
+        "maxExposurePct": { "type": "number" },
+        "minRiskRewardRatio": { "type": "number" },
+        "stopLossDefaultPct": { "type": "number" },
+        "takeProfitDefaultPct": { "type": "number" },
+        "stopSafetyPolicy": { "type": "string", "enum": ["HOLD_MANUAL", "KEEP_SL_TP", "CLOSE_ALL_MARKET"] },
+        "watchlistPairs": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "allocatedCapitalUsdt", "tradingMode", "maxRiskPerTradePct", "maxDailyLossPct", "maxOpenPositions", "maxExposurePct", "minRiskRewardRatio", "stopLossDefaultPct", "takeProfitDefaultPct", "stopSafetyPolicy", "watchlistPairs", "createdAt", "updatedAt"]
+    },
+    "AiConfig": {
+      "title": "AiConfig",
+      "description": "Autonomous Gemini AI Trading Agent non-secret inference parameters.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "modelId": { "type": "string" },
+        "endpointHost": { "type": "string" },
+        "temperature": { "type": "number" },
+        "analysisIntervalSec": { "type": "integer" },
+        "minConfidence": { "type": "number" },
+        "allowNoTrade": { "type": "boolean" },
+        "connectionStatus": { "type": "string", "enum": ["UNVERIFIED", "CONNECTED", "ERROR"] },
+        "lastLatencyMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "modelId", "endpointHost", "temperature", "analysisIntervalSec", "minConfidence", "allowNoTrade", "connectionStatus", "lastLatencyMs", "createdAt", "updatedAt"]
+    },
+    "BinanceStatus": {
+      "title": "BinanceStatus",
+      "description": "Non-secret Binance Spot verification status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "connected": { "type": "boolean" },
+        "environment": { "type": "string", "enum": ["PAPER", "TESTNET", "MAINNET"] },
+        "maskedApiKey": { "type": "string" },
+        "spotPermissionVerified": { "type": "boolean" },
+        "withdrawalsDisabledVerified": { "type": "boolean" },
+        "backendKeyStored": { "type": "boolean" },
+        "lastSyncMessage": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "connected", "environment", "maskedApiKey", "spotPermissionVerified", "withdrawalsDisabledVerified", "backendKeyStored", "lastSyncMessage", "createdAt", "updatedAt"]
+    },
+    "EngineState": {
+      "title": "EngineState",
+      "description": "Persistent autonomous trading engine state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "status": { "type": "string", "enum": ["STOPPED", "RUNNING", "EMERGENCY_HALT"] },
+        "activeMode": { "type": "string", "enum": ["PAPER", "TESTNET", "LIVE"] },
+        "allocatedUsedUsdt": { "type": "number" },
+        "dailyPnlUsdt": { "type": "number" },
+        "totalRealizedPnlUsdt": { "type": "number" },
+        "openPositionsCount": { "type": "integer" },
+        "cycleCount": { "type": "integer" },
+        "lastActionSummary": { "type": "string" },
+        "lastCycleTimestampMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "status", "activeMode", "allocatedUsedUsdt", "dailyPnlUsdt", "totalRealizedPnlUsdt", "openPositionsCount", "cycleCount", "lastActionSummary", "lastCycleTimestampMs", "createdAt", "updatedAt"]
+    },
+    "SpotPosition": {
+      "title": "SpotPosition",
+      "description": "Open or closed Spot trading position.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "mode": { "type": "string", "enum": ["PAPER", "TESTNET", "LIVE"] },
+        "entryPrice": { "type": "number" },
+        "currentPrice": { "type": "number" },
+        "quantity": { "type": "number" },
+        "notionalUsdt": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "takeProfit": { "type": "number" },
+        "unrealizedPnlUsdt": { "type": "number" },
+        "status": { "type": "string", "enum": ["OPEN", "CLOSED", "EMERGENCY_CLOSED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "mode", "entryPrice", "currentPrice", "quantity", "notionalUsdt", "stopLoss", "takeProfit", "unrealizedPnlUsdt", "status", "createdAt", "updatedAt"]
+    },
+    "TradeRecord": {
+      "title": "TradeRecord",
+      "description": "Executed Spot trade ledger entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "side": { "type": "string", "enum": ["BUY", "SELL"] },
+        "mode": { "type": "string", "enum": ["PAPER", "TESTNET", "LIVE"] },
+        "orderType": { "type": "string", "enum": ["MARKET", "LIMIT", "STOP_LOSS_LIMIT"] },
+        "quantity": { "type": "number" },
+        "price": { "type": "number" },
+        "notionalUsdt": { "type": "number" },
+        "feeUsdt": { "type": "number" },
+        "realizedPnlUsdt": { "type": "number" },
+        "binanceOrderId": { "type": "string" },
+        "decisionId": { "type": "string" },
+        "status": { "type": "string", "enum": ["FILLED", "PARTIALLY_FILLED", "CANCELED", "SIMULATED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "side", "mode", "orderType", "quantity", "price", "notionalUsdt", "feeUsdt", "realizedPnlUsdt", "binanceOrderId", "decisionId", "status", "createdAt", "updatedAt"]
+    },
+    "AiDecisionLog": {
+      "title": "AiDecisionLog",
+      "description": "Persistent AI decision memory and risk validation audit.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "action": { "type": "string", "enum": ["BUY", "SELL", "HOLD", "NO_TRADE"] },
+        "mode": { "type": "string", "enum": ["PAPER", "TESTNET", "LIVE"] },
+        "confidence": { "type": "number" },
+        "entryPrice": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "takeProfit": { "type": "number" },
+        "riskRewardRatio": { "type": "number" },
+        "positionFraction": { "type": "number" },
+        "technicalSummary": { "type": "string" },
+        "reasoning": { "type": "string" },
+        "riskApproved": { "type": "boolean" },
+        "rejectionReason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "action", "mode", "confidence", "entryPrice", "stopLoss", "takeProfit", "riskRewardRatio", "positionFraction", "technicalSummary", "reasoning", "riskApproved", "rejectionReason", "createdAt", "updatedAt"]
+    },
+    "BacktestReport": {
+      "title": "BacktestReport",
+      "description": "Walk-forward validation and historical strategy backtest result.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "strategyName": { "type": "string" },
+        "symbol": { "type": "string" },
+        "timeframe": { "type": "string" },
+        "inSampleReturnPct": { "type": "number" },
+        "outOfSampleReturnPct": { "type": "number" },
+        "winRatePct": { "type": "number" },
+        "maxDrawdownPct": { "type": "number" },
+        "sharpeRatio": { "type": "number" },
+        "tradesCount": { "type": "integer" },
+        "walkForwardPassed": { "type": "boolean" },
+        "promotedToPaper": { "type": "boolean" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "strategyName", "symbol", "timeframe", "inSampleReturnPct", "outOfSampleReturnPct", "winRatePct", "maxDrawdownPct", "sharpeRatio", "tradesCount", "walkForwardPassed", "promotedToPaper", "notes", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile and app preferences."
+    },
+    "/users/{userId}/configs/trading": {
+      "schema": { "$ref": "#/entities/TradingConfig" },
+      "description": "Capital allocation and deterministic risk limits."
+    },
+    "/users/{userId}/configs/ai": {
+      "schema": { "$ref": "#/entities/AiConfig" },
+      "description": "Autonomous Gemini AI Trading Agent inference settings."
+    },
+    "/users/{userId}/configs/binance": {
+      "schema": { "$ref": "#/entities/BinanceStatus" },
+      "description": "Binance Spot API non-secret connection status."
+    },
+    "/users/{userId}/configs/engine": {
+      "schema": { "$ref": "#/entities/EngineState" },
+      "description": "Autonomous engine runtime state."
+    },
+    "/users/{userId}/positions/{positionId}": {
+      "schema": { "$ref": "#/entities/SpotPosition" },
+      "description": "Spot positions scoped to user."
+    },
+    "/users/{userId}/trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/TradeRecord" },
+      "description": "Executed trade history scoped to user."
+    },
+    "/users/{userId}/ai_decisions/{decisionId}": {
+      "schema": { "$ref": "#/entities/AiDecisionLog" },
+      "description": "AI market analysis and decision memory logs."
+    },
+    "/users/{userId}/backtests/{backtestId}": {
+      "schema": { "$ref": "#/entities/BacktestReport" },
+      "description": "Walk-forward backtest and validation reports."
+    }
+  }
+}

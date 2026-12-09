@@ -1,0 +1,241 @@
+package com.example.data.model
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
+@Keep
+@IgnoreExtraProperties
+data class UserProfile(
+  val userId: String = "",
+  val displayName: String = "Trader",
+  val email: String = "",
+  val language: String = "en",
+  val backendBaseUrl: String = "",
+  val liveModeUnlocked: Boolean = false,
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+  fun toCreateMap(): Map<String, Any> = mapOf(
+    "userId" to userId,
+    "displayName" to displayName.take(100).ifBlank { "Trader" },
+    "email" to email.take(160),
+    "language" to if (language == "ar") "ar" else "en",
+    "backendBaseUrl" to backendBaseUrl.take(300),
+    "liveModeUnlocked" to liveModeUnlocked,
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+  )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class TradingConfig(
+  val userId: String = "",
+  val allocatedCapitalUsdt: Double = 1000.0,
+  val tradingMode: String = "PAPER",
+  val maxRiskPerTradePct: Double = 1.5,
+  val maxDailyLossPct: Double = 5.0,
+  val maxOpenPositions: Long = 4L,
+  val maxExposurePct: Double = 60.0,
+  val minRiskRewardRatio: Double = 1.8,
+  val stopLossDefaultPct: Double = 2.0,
+  val takeProfitDefaultPct: Double = 4.5,
+  val stopSafetyPolicy: String = "KEEP_SL_TP",
+  val watchlistPairs: List<String> = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"),
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+  fun toCreateMap(): Map<String, Any> = mapOf(
+    "userId" to userId,
+    "allocatedCapitalUsdt" to allocatedCapitalUsdt.coerceIn(10.0, 10_000_000.0),
+    "tradingMode" to tradingMode,
+    "maxRiskPerTradePct" to maxRiskPerTradePct.coerceIn(0.1, 10.0),
+    "maxDailyLossPct" to maxDailyLossPct.coerceIn(0.5, 25.0),
+    "maxOpenPositions" to maxOpenPositions.coerceIn(1L, 20L),
+    "maxExposurePct" to maxExposurePct.coerceIn(5.0, 100.0),
+    "minRiskRewardRatio" to minRiskRewardRatio.coerceIn(1.0, 10.0),
+    "stopLossDefaultPct" to stopLossDefaultPct.coerceIn(0.3, 15.0),
+    "takeProfitDefaultPct" to takeProfitDefaultPct.coerceIn(0.5, 50.0),
+    "stopSafetyPolicy" to stopSafetyPolicy,
+    "watchlistPairs" to watchlistPairs.ifEmpty { listOf("BTCUSDT") }.take(15),
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+  )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class AiConfig(
+  val userId: String = "",
+  val modelId: String = "gemini-4-hydrogen",
+  val endpointHost: String = "firebase-ai-logic",
+  val temperature: Double = 0.2,
+  val analysisIntervalSec: Long = 60L,
+  val minConfidence: Double = 0.72,
+  val allowNoTrade: Boolean = true,
+  val connectionStatus: String = "UNVERIFIED",
+  val lastLatencyMs: Long = 0L,
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+  fun toCreateMap(): Map<String, Any> = mapOf(
+    "userId" to userId,
+    "modelId" to modelId.take(120),
+    "endpointHost" to endpointHost.take(180),
+    "temperature" to temperature.coerceIn(0.0, 1.0),
+    "analysisIntervalSec" to analysisIntervalSec.coerceIn(15L, 3600L),
+    "minConfidence" to minConfidence.coerceIn(0.5, 0.99),
+    "allowNoTrade" to allowNoTrade,
+    "connectionStatus" to connectionStatus,
+    "lastLatencyMs" to lastLatencyMs.coerceIn(0L, 120_000L),
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+  )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class BinanceStatus(
+  val userId: String = "",
+  val connected: Boolean = false,
+  val environment: String = "PAPER",
+  val maskedApiKey: String = "",
+  val spotPermissionVerified: Boolean = false,
+  val withdrawalsDisabledVerified: Boolean = false,
+  val backendKeyStored: Boolean = false,
+  val lastSyncMessage: String = "Public market feed active (Paper mode ready).",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+  fun toCreateMap(): Map<String, Any> = mapOf(
+    "userId" to userId,
+    "connected" to connected,
+    "environment" to environment,
+    "maskedApiKey" to maskedApiKey.take(32),
+    "spotPermissionVerified" to spotPermissionVerified,
+    "withdrawalsDisabledVerified" to withdrawalsDisabledVerified,
+    "backendKeyStored" to backendKeyStored,
+    "lastSyncMessage" to lastSyncMessage.take(240),
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+  )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class EngineState(
+  val userId: String = "",
+  val status: String = "STOPPED",
+  val activeMode: String = "PAPER",
+  val allocatedUsedUsdt: Double = 0.0,
+  val dailyPnlUsdt: Double = 0.0,
+  val totalRealizedPnlUsdt: Double = 0.0,
+  val openPositionsCount: Long = 0L,
+  val cycleCount: Long = 0L,
+  val lastActionSummary: String = "Ready. Press START AI to verify connectivity and start trading.",
+  val lastCycleTimestampMs: Long = 0L,
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+  fun toCreateMap(): Map<String, Any> = mapOf(
+    "userId" to userId,
+    "status" to status,
+    "activeMode" to activeMode,
+    "allocatedUsedUsdt" to allocatedUsedUsdt.coerceAtLeast(0.0),
+    "dailyPnlUsdt" to dailyPnlUsdt,
+    "totalRealizedPnlUsdt" to totalRealizedPnlUsdt,
+    "openPositionsCount" to openPositionsCount.coerceIn(0L, 100L),
+    "cycleCount" to cycleCount.coerceAtLeast(0L),
+    "lastActionSummary" to lastActionSummary.take(300),
+    "lastCycleTimestampMs" to lastCycleTimestampMs.coerceAtLeast(0L),
+    "createdAt" to FieldValue.serverTimestamp(),
+    "updatedAt" to FieldValue.serverTimestamp()
+  )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SpotPosition(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val symbol: String = "",
+  val mode: String = "PAPER",
+  val entryPrice: Double = 0.0,
+  val currentPrice: Double = 0.0,
+  val quantity: Double = 0.0,
+  val notionalUsdt: Double = 0.0,
+  val stopLoss: Double = 0.0,
+  val takeProfit: Double = 0.0,
+  val unrealizedPnlUsdt: Double = 0.0,
+  val status: String = "OPEN",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class TradeRecord(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val symbol: String = "",
+  val side: String = "BUY",
+  val mode: String = "PAPER",
+  val orderType: String = "MARKET",
+  val quantity: Double = 0.0,
+  val price: Double = 0.0,
+  val notionalUsdt: Double = 0.0,
+  val feeUsdt: Double = 0.0,
+  val realizedPnlUsdt: Double = 0.0,
+  val binanceOrderId: String = "",
+  val decisionId: String = "",
+  val status: String = "SIMULATED",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AiDecisionLog(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val symbol: String = "",
+  val action: String = "NO_TRADE",
+  val mode: String = "PAPER",
+  val confidence: Double = 0.0,
+  val entryPrice: Double = 0.0,
+  val stopLoss: Double = 0.0,
+  val takeProfit: Double = 0.0,
+  val riskRewardRatio: Double = 0.0,
+  val positionFraction: Double = 0.0,
+  val technicalSummary: String = "",
+  val reasoning: String = "",
+  val riskApproved: Boolean = false,
+  val rejectionReason: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class BacktestReport(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val strategyName: String = "",
+  val symbol: String = "",
+  val timeframe: String = "1h",
+  val inSampleReturnPct: Double = 0.0,
+  val outOfSampleReturnPct: Double = 0.0,
+  val winRatePct: Double = 0.0,
+  val maxDrawdownPct: Double = 0.0,
+  val sharpeRatio: Double = 0.0,
+  val tradesCount: Long = 0L,
+  val walkForwardPassed: Boolean = false,
+  val promotedToPaper: Boolean = false,
+  val notes: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+)

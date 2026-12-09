@@ -1,0 +1,6 @@
+{
+  "name": "NEMOTRADE AI",
+  "description": "Native Android autonomous crypto Spot trading platform powered by NVIDIA Nemotron 3 Ultra, Binance Spot API, and a secure cloud trading engine.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

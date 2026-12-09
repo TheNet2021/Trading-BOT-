@@ -1,0 +1,281 @@
+package com.example.data.remote
+
+import com.squareup.moshi.JsonClass
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.OkHttpClient
+import okhttp3.logging.HttpLoggingInterceptor
+import retrofit2.Retrofit
+import retrofit2.converter.moshi.MoshiConverterFactory
+import retrofit2.http.Body
+import retrofit2.http.DELETE
+import retrofit2.http.GET
+import retrofit2.http.Header
+import retrofit2.http.POST
+import retrofit2.http.Query
+import java.util.concurrent.TimeUnit
+
+@JsonClass(generateAdapter = true)
+data class BinanceTicker24hDto(
+  val symbol: String = "",
+  val lastPrice: String = "0",
+  val priceChangePercent: String = "0",
+  val quoteVolume: String = "0",
+  val highPrice: String = "0",
+  val lowPrice: String = "0"
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceBalanceDto(
+  val asset: String = "",
+  val free: Double = 0.0,
+  val locked: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceRestrictionsDto(
+  val spotEnabled: Boolean = false,
+  val withdrawalsDisabled: Boolean = true,
+  val permissions: List<String> = emptyList()
+)
+
+interface PublicBinanceSpotApi {
+  @GET("api/v3/ticker/24hr")
+  suspend fun getTickers24h(@Query("symbols") symbolsJson: String): List<BinanceTicker24hDto>
+
+  @GET("api/v3/klines")
+  suspend fun getKlines(
+    @Query("symbol") symbol: String,
+    @Query("interval") interval: String = "1h",
+    @Query("limit") limit: Int = 90
+  ): List<List<Any>>
+}
+
+@JsonClass(generateAdapter = true)
+data class BackendHealthDto(
+  val status: String = "",
+  val service: String = "",
+  val model: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class BackendTickerItemDto(
+  val symbol: String = "",
+  val lastPrice: Double = 0.0,
+  val priceChangePercent: Double = 0.0,
+  val quoteVolume: Double = 0.0,
+  val highPrice: Double = 0.0,
+  val lowPrice: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class BackendTickersResponse(
+  val tickers: List<BackendTickerItemDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class BackendCandleDto(
+  val openTime: Long = 0L,
+  val open: Double = 0.0,
+  val high: Double = 0.0,
+  val low: Double = 0.0,
+  val close: Double = 0.0,
+  val volume: Double = 0.0,
+  val closeTime: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class BackendKlinesResponse(
+  val symbol: String = "",
+  val interval: String = "1h",
+  val candles: List<BackendCandleDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ConnectBinanceRequest(
+  val apiKey: String,
+  val apiSecret: String,
+  val environment: String
+)
+
+@JsonClass(generateAdapter = true)
+data class ConnectBinanceResponse(
+  val connected: Boolean = false,
+  val environment: String = "",
+  val maskedApiKey: String = "",
+  val balances: List<BinanceBalanceDto> = emptyList(),
+  val restrictions: BinanceRestrictionsDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceBalancesResponse(
+  val environment: String = "",
+  val balances: List<BinanceBalanceDto> = emptyList(),
+  val restrictions: BinanceRestrictionsDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class StartEngineResponse(
+  val started: Boolean = false,
+  val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class StopEngineResponse(
+  val status: String = "",
+  val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class AiTestResponse(
+  val ok: Boolean = false,
+  val latencyMs: Long = 0L,
+  val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class WalkForwardRequest(
+  val strategyName: String,
+  val symbol: String,
+  val timeframe: String,
+  val fastEma: Int = 9,
+  val slowEma: Int = 21,
+  val rsiBuyMax: Double = 65.0,
+  val stopLossPct: Double = 2.0,
+  val takeProfitPct: Double = 4.5
+)
+
+interface NemotradeBackendApi {
+  @GET("health")
+  suspend fun getHealth(): BackendHealthDto
+
+  @GET("api/v1/markets/tickers")
+  suspend fun getMarketTickers(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("symbols") symbolsCsv: String,
+    @Query("env") env: String = "MAINNET"
+  ): BackendTickersResponse
+
+  @GET("api/v1/markets/klines")
+  suspend fun getMarketKlines(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("symbol") symbol: String,
+    @Query("interval") interval: String = "1h",
+    @Query("limit") limit: Int = 90,
+    @Query("env") env: String = "MAINNET"
+  ): BackendKlinesResponse
+
+  @POST("api/v1/binance/connect")
+  suspend fun connectBinance(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: ConnectBinanceRequest
+  ): ConnectBinanceResponse
+
+  @GET("api/v1/binance/balances")
+  suspend fun getBinanceBalances(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?
+  ): BinanceBalancesResponse
+
+  @DELETE("api/v1/binance/disconnect")
+  suspend fun disconnectBinance(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?
+  )
+
+  @POST("api/v1/ai/test-connection")
+  suspend fun testAiAgent(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?
+  ): AiTestResponse
+
+  @POST("api/v1/ai/analyze-now")
+  suspend fun analyzeMarketsNow(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?
+  )
+
+  @POST("api/v1/engine/start")
+  suspend fun startEngine(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?
+  ): StartEngineResponse
+
+  @POST("api/v1/engine/stop")
+  suspend fun stopEngine(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?
+  ): StopEngineResponse
+
+  @POST("api/v1/engine/emergency-stop")
+  suspend fun emergencyStop(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?
+  ): StopEngineResponse
+
+  @POST("api/v1/analytics/walk-forward")
+  suspend fun runWalkForward(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: WalkForwardRequest
+  )
+}
+
+object NetworkFactory {
+  // Official Binance Spot public market hosts; data-api.binance.vision avoids HTTP 451 geo-blocks on US IPs
+  val PUBLIC_MARKET_HOSTS = listOf(
+    "https://data-api.binance.vision/",
+    "https://api-gcp.binance.com/",
+    "https://api1.binance.com/",
+    "https://api2.binance.com/",
+    "https://api.binance.com/"
+  )
+
+  val TESTNET_MARKET_HOSTS = listOf(
+    "https://testnet.binance.vision/"
+  )
+
+  private val moshi: Moshi = Moshi.Builder()
+    .addLast(KotlinJsonAdapterFactory())
+    .build()
+
+  private val okHttp: OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(30, TimeUnit.SECONDS)
+    .addInterceptor(
+      HttpLoggingInterceptor().apply {
+        level = HttpLoggingInterceptor.Level.BASIC
+      }
+    )
+    .build()
+
+  private val publicApisByHost: Map<String, PublicBinanceSpotApi> by lazy {
+    (PUBLIC_MARKET_HOSTS + TESTNET_MARKET_HOSTS).distinct().associateWith { host ->
+      Retrofit.Builder()
+        .baseUrl(host)
+        .client(okHttp)
+        .addConverterFactory(MoshiConverterFactory.create(moshi))
+        .build()
+        .create(PublicBinanceSpotApi::class.java)
+    }
+  }
+
+  fun publicMarketApis(testnet: Boolean = false): List<Pair<String, PublicBinanceSpotApi>> {
+    val hosts = if (testnet) TESTNET_MARKET_HOSTS else PUBLIC_MARKET_HOSTS
+    return hosts.mapNotNull { host -> publicApisByHost[host]?.let { host to it } }
+  }
+
+  fun createBackendApi(baseUrl: String): NemotradeBackendApi? {
+    val clean = baseUrl.trim().let { if (it.endsWith("/")) it else "$it/" }
+    if (!clean.startsWith("https://") && !clean.startsWith("http://10.0.2.2")) return null
+    return Retrofit.Builder()
+      .baseUrl(clean)
+      .client(okHttp)
+      .addConverterFactory(MoshiConverterFactory.create(moshi))
+      .build()
+      .create(NemotradeBackendApi::class.java)
+  }
+}

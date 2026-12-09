@@ -1,0 +1,473 @@
+package com.example.data.repository
+
+import android.content.Context
+import com.example.R
+import com.example.data.model.AiConfig
+import com.example.data.model.AiDecisionLog
+import com.example.data.model.BacktestReport
+import com.example.data.model.BinanceStatus
+import com.example.data.model.EngineState
+import com.example.data.model.SpotPosition
+import com.example.data.model.TradeRecord
+import com.example.data.model.TradingConfig
+import com.example.data.model.UserProfile
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class TradingRepository(
+  private val db: FirebaseFirestore,
+  private val auth: FirebaseAuth = Firebase.auth
+) {
+  constructor(context: Context) : this(
+    FirebaseFirestore.getInstance(
+      context.applicationContext.getString(R.string.firestore_database_id)
+    )
+  )
+
+  private fun requireUserId(): String {
+    return auth.currentUser?.uid
+      ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+  }
+
+  private fun userDoc(uid: String) = db.collection("users").document(uid)
+
+  suspend fun ensureUserInitialized(
+    userId: String,
+    displayName: String,
+    email: String
+  ): Result<Unit> {
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Authenticated user mismatch." }
+
+      val profileRef = userDoc(uid)
+      if (!profileRef.get().await().exists()) {
+        profileRef.set(
+          UserProfile(
+            userId = uid,
+            displayName = displayName.ifBlank { "Trader" },
+            email = email
+          ).toCreateMap()
+        ).await()
+      }
+
+      val tradingRef = profileRef.collection("configs").document("trading")
+      if (!tradingRef.get().await().exists()) {
+        tradingRef.set(TradingConfig(userId = uid).toCreateMap()).await()
+      }
+
+      val aiRef = profileRef.collection("configs").document("ai")
+      if (!aiRef.get().await().exists()) {
+        aiRef.set(AiConfig(userId = uid).toCreateMap()).await()
+      }
+
+      val binanceRef = profileRef.collection("configs").document("binance")
+      if (!binanceRef.get().await().exists()) {
+        binanceRef.set(BinanceStatus(userId = uid).toCreateMap()).await()
+      }
+
+      val engineRef = profileRef.collection("configs").document("engine")
+      if (!engineRef.get().await().exists()) {
+        engineRef.set(EngineState(userId = uid).toCreateMap()).await()
+      }
+
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, "users/$userId")
+      Result.failure(e)
+    }
+  }
+
+  fun observeProfile(userId: String): Flow<UserProfile> =
+    userDoc(userId).snapshots().map { snap ->
+      snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        ?: UserProfile(userId = userId)
+    }
+
+  fun observeTradingConfig(userId: String): Flow<TradingConfig> =
+    userDoc(userId).collection("configs").document("trading").snapshots().map { snap ->
+      snap.toObject(TradingConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        ?: TradingConfig(userId = userId)
+    }
+
+  fun observeAiConfig(userId: String): Flow<AiConfig> =
+    userDoc(userId).collection("configs").document("ai").snapshots().map { snap ->
+      snap.toObject(AiConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        ?: AiConfig(userId = userId)
+    }
+
+  fun observeBinanceStatus(userId: String): Flow<BinanceStatus> =
+    userDoc(userId).collection("configs").document("binance").snapshots().map { snap ->
+      snap.toObject(BinanceStatus::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        ?: BinanceStatus(userId = userId)
+    }
+
+  fun observeEngineState(userId: String): Flow<EngineState> =
+    userDoc(userId).collection("configs").document("engine").snapshots().map { snap ->
+      snap.toObject(EngineState::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        ?: EngineState(userId = userId)
+    }
+
+  fun observePositions(userId: String): Flow<List<SpotPosition>> =
+    userDoc(userId).collection("positions")
+      .orderBy("createdAt", Query.Direction.DESCENDING)
+      .snapshots()
+      .map { snap ->
+        snap.toObjects(SpotPosition::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+      }
+
+  fun observeTrades(userId: String): Flow<List<TradeRecord>> =
+    userDoc(userId).collection("trades")
+      .orderBy("createdAt", Query.Direction.DESCENDING)
+      .snapshots()
+      .map { snap ->
+        snap.toObjects(TradeRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+      }
+
+  fun observeAiDecisions(userId: String): Flow<List<AiDecisionLog>> =
+    userDoc(userId).collection("ai_decisions")
+      .orderBy("createdAt", Query.Direction.DESCENDING)
+      .snapshots()
+      .map { snap ->
+        snap.toObjects(AiDecisionLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+      }
+
+  fun observeBacktests(userId: String): Flow<List<BacktestReport>> =
+    userDoc(userId).collection("backtests")
+      .orderBy("createdAt", Query.Direction.DESCENDING)
+      .snapshots()
+      .map { snap ->
+        snap.toObjects(BacktestReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+      }
+
+  suspend fun updateUserSettings(
+    userId: String,
+    language: String? = null,
+    backendBaseUrl: String? = null,
+    liveModeUnlocked: Boolean? = null
+  ): Result<Unit> {
+    val path = "users/$userId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Cross-user write blocked." }
+      val updates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
+      if (language != null) updates["language"] = if (language == "ar") "ar" else "en"
+      if (backendBaseUrl != null) updates["backendBaseUrl"] = backendBaseUrl.trim().take(300)
+      if (liveModeUnlocked != null) updates["liveModeUnlocked"] = liveModeUnlocked
+      userDoc(uid).update(updates).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateTradingConfig(userId: String, config: TradingConfig): Result<Unit> {
+    val path = "users/$userId/configs/trading"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Cross-user write blocked." }
+      val updates = mapOf(
+        "allocatedCapitalUsdt" to config.allocatedCapitalUsdt.coerceIn(10.0, 10_000_000.0),
+        "tradingMode" to config.tradingMode,
+        "maxRiskPerTradePct" to config.maxRiskPerTradePct.coerceIn(0.1, 10.0),
+        "maxDailyLossPct" to config.maxDailyLossPct.coerceIn(0.5, 25.0),
+        "maxOpenPositions" to config.maxOpenPositions.coerceIn(1L, 20L),
+        "maxExposurePct" to config.maxExposurePct.coerceIn(5.0, 100.0),
+        "minRiskRewardRatio" to config.minRiskRewardRatio.coerceIn(1.0, 10.0),
+        "stopLossDefaultPct" to config.stopLossDefaultPct.coerceIn(0.3, 15.0),
+        "takeProfitDefaultPct" to config.takeProfitDefaultPct.coerceIn(0.5, 50.0),
+        "stopSafetyPolicy" to config.stopSafetyPolicy,
+        "watchlistPairs" to config.watchlistPairs.ifEmpty { listOf("BTCUSDT") }.take(15),
+        "updatedAt" to FieldValue.serverTimestamp()
+      )
+      userDoc(uid).collection("configs").document("trading").update(updates).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateAiConfig(userId: String, aiConfig: AiConfig): Result<Unit> {
+    val path = "users/$userId/configs/ai"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Cross-user write blocked." }
+      val updates = mapOf(
+        "modelId" to aiConfig.modelId.take(120).ifBlank { "gemini-4-hydrogen" },
+        "endpointHost" to aiConfig.endpointHost.take(180).ifBlank { "firebase-ai-logic" },
+        "temperature" to aiConfig.temperature.coerceIn(0.0, 1.0),
+        "analysisIntervalSec" to aiConfig.analysisIntervalSec.coerceIn(15L, 3600L),
+        "minConfidence" to aiConfig.minConfidence.coerceIn(0.5, 0.99),
+        "allowNoTrade" to aiConfig.allowNoTrade,
+        "connectionStatus" to aiConfig.connectionStatus,
+        "lastLatencyMs" to aiConfig.lastLatencyMs.coerceIn(0L, 120_000L),
+        "updatedAt" to FieldValue.serverTimestamp()
+      )
+      userDoc(uid).collection("configs").document("ai").update(updates).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateEngineState(
+    userId: String,
+    status: String,
+    activeMode: String,
+    allocatedUsedUsdt: Double,
+    dailyPnlUsdt: Double,
+    totalRealizedPnlUsdt: Double,
+    openPositionsCount: Long,
+    cycleCount: Long,
+    lastActionSummary: String
+  ): Result<Unit> {
+    val path = "users/$userId/configs/engine"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Cross-user write blocked." }
+      userDoc(uid).collection("configs").document("engine").update(
+        mapOf(
+          "status" to status,
+          "activeMode" to activeMode,
+          "allocatedUsedUsdt" to allocatedUsedUsdt.coerceAtLeast(0.0),
+          "dailyPnlUsdt" to dailyPnlUsdt,
+          "totalRealizedPnlUsdt" to totalRealizedPnlUsdt,
+          "openPositionsCount" to openPositionsCount.coerceIn(0L, 100L),
+          "cycleCount" to cycleCount.coerceAtLeast(0L),
+          "lastActionSummary" to lastActionSummary.take(300),
+          "lastCycleTimestampMs" to System.currentTimeMillis(),
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      ).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun recordDecision(userId: String, log: AiDecisionLog): Result<String> {
+    val path = "users/$userId/ai_decisions"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId)
+      val ref = userDoc(uid).collection("ai_decisions").document()
+      ref.set(
+        mapOf(
+          "userId" to uid,
+          "symbol" to log.symbol.take(20),
+          "action" to log.action,
+          "mode" to log.mode,
+          "confidence" to log.confidence.coerceIn(0.0, 1.0),
+          "entryPrice" to log.entryPrice.coerceAtLeast(0.0),
+          "stopLoss" to log.stopLoss.coerceAtLeast(0.0),
+          "takeProfit" to log.takeProfit.coerceAtLeast(0.0),
+          "riskRewardRatio" to log.riskRewardRatio.coerceAtLeast(0.0),
+          "positionFraction" to log.positionFraction.coerceIn(0.0, 1.0),
+          "technicalSummary" to log.technicalSummary.take(600).ifBlank { "Market scanned." },
+          "reasoning" to log.reasoning.take(1200).ifBlank { "Quantitative evaluation completed." },
+          "riskApproved" to log.riskApproved,
+          "rejectionReason" to log.rejectionReason.take(300),
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      ).await()
+      Result.success(ref.id)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun openPositionAndTrade(
+    userId: String,
+    position: SpotPosition,
+    trade: TradeRecord
+  ): Result<Unit> {
+    val path = "users/$userId/positions"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId)
+      val posRef = userDoc(uid).collection("positions").document()
+      val tradeRef = userDoc(uid).collection("trades").document()
+      val batch = db.batch()
+      batch.set(
+        posRef,
+        mapOf(
+          "userId" to uid,
+          "symbol" to position.symbol.take(20),
+          "mode" to position.mode,
+          "entryPrice" to position.entryPrice,
+          "currentPrice" to position.currentPrice,
+          "quantity" to position.quantity,
+          "notionalUsdt" to position.notionalUsdt,
+          "stopLoss" to position.stopLoss,
+          "takeProfit" to position.takeProfit,
+          "unrealizedPnlUsdt" to position.unrealizedPnlUsdt,
+          "status" to "OPEN",
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      )
+      batch.set(
+        tradeRef,
+        mapOf(
+          "userId" to uid,
+          "symbol" to trade.symbol.take(20),
+          "side" to trade.side,
+          "mode" to trade.mode,
+          "orderType" to trade.orderType,
+          "quantity" to trade.quantity,
+          "price" to trade.price,
+          "notionalUsdt" to trade.notionalUsdt,
+          "feeUsdt" to trade.feeUsdt,
+          "realizedPnlUsdt" to trade.realizedPnlUsdt,
+          "binanceOrderId" to trade.binanceOrderId.take(80),
+          "decisionId" to trade.decisionId.take(128),
+          "status" to trade.status,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      )
+      batch.commit().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun closePositionAndRecordTrade(
+    userId: String,
+    position: SpotPosition,
+    exitPrice: Double,
+    terminalStatus: String
+  ): Result<Double> {
+    val path = "users/$userId/positions/${position.id}"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId)
+      val fee = (position.quantity * exitPrice) * 0.001
+      val realized = (exitPrice - position.entryPrice) * position.quantity - fee
+      val batch = db.batch()
+      batch.update(
+        userDoc(uid).collection("positions").document(position.id),
+        mapOf(
+          "currentPrice" to exitPrice,
+          "unrealizedPnlUsdt" to realized,
+          "status" to terminalStatus,
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      )
+      val tradeRef = userDoc(uid).collection("trades").document()
+      batch.set(
+        tradeRef,
+        mapOf(
+          "userId" to uid,
+          "symbol" to position.symbol,
+          "side" to "SELL",
+          "mode" to position.mode,
+          "orderType" to "MARKET",
+          "quantity" to position.quantity,
+          "price" to exitPrice,
+          "notionalUsdt" to (position.quantity * exitPrice),
+          "feeUsdt" to fee,
+          "realizedPnlUsdt" to realized,
+          "binanceOrderId" to "${position.mode}-EXIT-${System.currentTimeMillis()}",
+          "decisionId" to "risk_exit",
+          "status" to if (position.mode == "PAPER") "SIMULATED" else "FILLED",
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      )
+      batch.commit().await()
+      Result.success(realized)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun saveBacktestReport(userId: String, report: BacktestReport): Result<Unit> {
+    val path = "users/$userId/backtests"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId)
+      userDoc(uid).collection("backtests").document().set(
+        mapOf(
+          "userId" to uid,
+          "strategyName" to report.strategyName.take(100),
+          "symbol" to report.symbol.take(20),
+          "timeframe" to report.timeframe.take(10),
+          "inSampleReturnPct" to report.inSampleReturnPct,
+          "outOfSampleReturnPct" to report.outOfSampleReturnPct,
+          "winRatePct" to report.winRatePct.coerceIn(0.0, 100.0),
+          "maxDrawdownPct" to report.maxDrawdownPct.coerceIn(0.0, 100.0),
+          "sharpeRatio" to report.sharpeRatio,
+          "tradesCount" to report.tradesCount.coerceAtLeast(0L),
+          "walkForwardPassed" to report.walkForwardPassed,
+          "promotedToPaper" to report.promotedToPaper,
+          "notes" to report.notes.take(500),
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      ).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun promoteBacktestToPaper(userId: String, backtestId: String): Result<Unit> {
+    val path = "users/$userId/backtests/$backtestId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId)
+      userDoc(uid).collection("backtests").document(backtestId).update(
+        mapOf(
+          "promotedToPaper" to true,
+          "notes" to "Promoted to Paper Trading validation queue (never auto-deployed to Live).",
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      ).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+}

@@ -23,7 +23,16 @@ gcloud run deploy nemotrade-backend \
 ```
 Copy the resulting `https://...run.app` URL into **Control -> Settings & Analytics Lab -> Cloud Backend URL** inside the Android app, then link your Binance Spot API key in **Binance Spot Connection**.
 
-## 4. Generate Android APK
+## 4. Build in GitHub (GitHub Actions CI/CD)
+This repository includes `.github/workflows/ci-build.yml` to automatically build and test both the Node.js backend and the native Android app on every push to `main`/`master` or via manual **Run workflow** dispatch:
+- **Debug APK & Tests (Zero Setup):** Runs automatically using `debug.keystore.base64` (preserving the registered Firebase Auth & App Check SHA-1/SHA-256 certificates) and uploads `nemotrade-ai-debug-apk` (`app-debug.apk`) as a downloadable workflow artifact.
+- **Signed Release APK / AAB (Optional):** Add these **GitHub Repository Secrets** under **Settings → Secrets and variables → Actions** (`keyAlias` must be `upload`):
+  - `RELEASE_KEYSTORE_BASE64`: Base64-encoded `.jks` upload keystore (`base64 -w 0 my-upload-key.jks`)
+  - `STORE_PASSWORD`: Keystore password
+  - `KEY_PASSWORD`: Key password
+  When configured, the workflow automatically produces and uploads `nemotrade-ai-release-artifacts` (`app-release.apk` and `app-release.aab`).
+
+## 5. Generate Android APK Locally
 Debug APK:
 ```bash
 ./gradlew :app:assembleDebug

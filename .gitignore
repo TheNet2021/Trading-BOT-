@@ -21,4 +21,8 @@ debug.keystore
 backend/dist/
 backend/node_modules/
 backend/.env
+.build-outputs/
+*.jks
+*.keystore
+!debug.keystore.base64
 

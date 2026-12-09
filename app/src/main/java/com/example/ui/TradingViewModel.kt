@@ -1,5 +1,9 @@
 package com.example.ui
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,11 +23,14 @@ import com.example.data.remote.ConnectBinanceRequest
 import com.example.data.remote.NemotradeBackendApi
 import com.example.data.remote.NetworkFactory
 import com.example.data.remote.WalkForwardRequest
+import com.example.data.repository.BinanceStreamParser
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingRepository
+import com.example.domain.AgentChatMessage
 import com.example.domain.AiMarketCandidate
 import com.example.domain.AutonomousAiAgent
 import com.example.domain.CandleBar
+import com.example.domain.ChartVisionAnalysis
 import com.example.domain.DeterministicRiskValidator
 import com.example.domain.IndicatorSnapshot
 import com.example.domain.RiskEvaluationInput
@@ -33,6 +40,9 @@ import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -41,15 +51,21 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import retrofit2.HttpException
+import kotlin.math.abs
 import kotlin.math.max
 
 sealed interface UiState<out T> {
@@ -64,6 +80,13 @@ sealed interface AiStreamState {
   data class Streaming(val modelUsed: String, val text: String) : AiStreamState
   data class Success(val modelUsed: String, val text: String) : AiStreamState
   data class Error(val message: String) : AiStreamState
+}
+
+sealed interface ChartVisionUiState {
+  data object Idle : ChartVisionUiState
+  data object Analyzing : ChartVisionUiState
+  data class Success(val analysis: ChartVisionAnalysis) : ChartVisionUiState
+  data class Error(val message: String) : ChartVisionUiState
 }
 
 class TradingViewModel(
@@ -101,11 +124,12 @@ class TradingViewModel(
   val backtestsState: StateFlow<UiState<List<BacktestReport>>> =
     tradingRepo.observeBacktests(currentUserId).toUiState("backtests")
 
-  val tickersState: StateFlow<List<CachedTickerEntity>> = marketRepo.cachedTickers
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+  val tickersState: StateFlow<List<CachedTickerEntity>> = marketRepo.liveTickers
 
   val activeFeedHost: StateFlow<String> = marketRepo.activeFeedHost
   val lastFeedError: StateFlow<String?> = marketRepo.lastFeedError
+  val isWebSocketConnected: StateFlow<Boolean> = marketRepo.isWebSocketConnected
+  val lastMarketSyncMs: StateFlow<Long> = marketRepo.liveStreamTickMs
 
   val languageState: StateFlow<String> = prefsStore.languageFlow
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "en")
@@ -128,14 +152,67 @@ class TradingViewModel(
   private val _binanceBalances = MutableStateFlow<List<BinanceBalanceDto>>(emptyList())
   val binanceBalances = _binanceBalances.asStateFlow()
 
+  val realBinanceFreeUsdt: StateFlow<Double> = _binanceBalances
+    .map { balances ->
+      balances.find { it.asset.equals("USDT", ignoreCase = true) }?.free ?: 0.0
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0.0)
+
+  val realBinanceTotalSpotUsdt: StateFlow<Double> = combine(_binanceBalances, tickersState) { balances, tickers ->
+    val priceMap = tickers.associate { it.symbol.uppercase() to it.lastPrice }
+    balances.sumOf { b ->
+      val qty = b.free + b.locked
+      if (qty <= 0.0) 0.0
+      else when (b.asset.uppercase()) {
+        "USDT", "USDC", "FDUSD", "BUSD" -> qty
+        else -> {
+          val unitPrice = priceMap["${b.asset.uppercase()}USDT"] ?: 0.0
+          qty * unitPrice
+        }
+      }
+    }
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0.0)
+
   private val _aiStreamState = MutableStateFlow<AiStreamState>(AiStreamState.Idle)
   val aiStreamState = _aiStreamState.asStateFlow()
+
+  private val _chatHistory = MutableStateFlow<List<AgentChatMessage>>(emptyList())
+  val chatHistory = _chatHistory.asStateFlow()
+
+  private val _chartVisionState = MutableStateFlow<ChartVisionUiState>(ChartVisionUiState.Idle)
+  val chartVisionState = _chartVisionState.asStateFlow()
+
+  private val _selectedChartBitmap = MutableStateFlow<Bitmap?>(null)
+  val selectedChartBitmap = _selectedChartBitmap.asStateFlow()
+
+  private var lastMtmCheckMs = 0L
 
   private val _actionBanner = MutableStateFlow<String?>(null)
   val actionBanner = _actionBanner.asStateFlow()
 
   private val _isBusy = MutableStateFlow(false)
   val isBusy = _isBusy.asStateFlow()
+
+  private var autonomousLoopJob: Job? = null
+  private var walletSyncJob: Job? = null
+
+  val livePositionsState: StateFlow<UiState<List<SpotPosition>>> =
+    combine(positionsState, tickersState) { posState, tickers ->
+      when (posState) {
+        is UiState.Success -> {
+          val priceMap = tickers.associate { it.symbol to it.lastPrice }
+          val updated = posState.data.map { pos ->
+            if (pos.status != "OPEN") return@map pos
+            val livePrice = priceMap[pos.symbol] ?: return@map pos
+            val fee = pos.notionalUsdt * 0.001
+            val liveUnrealized = (livePrice - pos.entryPrice) * pos.quantity - fee
+            pos.copy(currentPrice = livePrice, unrealizedPnlUsdt = liveUnrealized)
+          }
+          UiState.Success(updated)
+        }
+        else -> posState
+      }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
   init {
     viewModelScope.launch {
@@ -147,9 +224,75 @@ class TradingViewModel(
       )
     }
     migrateLegacyAiConfigIfNeeded()
+    migrateStaleCapitalIfNeeded()
+    startRealtimeBinanceWebSocket()
     startLiveMarketPolling()
     loadChartForSymbol(_selectedSymbol.value, _selectedInterval.value)
     observeBinanceWalletSync()
+    observeAutonomousEngineLoop()
+  }
+
+  private fun migrateStaleCapitalIfNeeded() {
+    viewModelScope.launch {
+      try {
+        val alreadyMigrated = prefsStore.capitalResetMigratedFlow.first()
+        if (alreadyMigrated) return@launch
+
+        val cfg = (tradingConfigState.filter { it is UiState.Success }.first() as UiState.Success).data
+        val binance = (binanceStatusState.filter { it is UiState.Success }.first() as UiState.Success).data
+        val trades = (tradesState.filter { it is UiState.Success }.first() as UiState.Success).data
+        val positions = (positionsState.filter { it is UiState.Success }.first() as UiState.Success).data
+
+        if (!binance.connected && trades.isEmpty() && positions.isEmpty() && cfg.allocatedCapitalUsdt > 0.0) {
+          tradingRepo.updateTradingConfig(currentUserId, cfg.copy(allocatedCapitalUsdt = 0.0))
+        }
+        prefsStore.setCapitalResetMigrated(true)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.w("TradingVM", "Stale capital cleanup skipped", e)
+      }
+    }
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private fun startRealtimeBinanceWebSocket() {
+    viewModelScope.launch {
+      combine(tradingConfigState, _selectedSymbol, _selectedInterval) { cfgState, sym, tf ->
+        val pairs = (cfgState as? UiState.Success)?.data?.watchlistPairs
+          ?: listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
+        Triple(pairs, sym, tf)
+      }
+        .distinctUntilChanged()
+        .flatMapLatest { (pairs, sym, tf) ->
+          marketRepo.observeBinanceStream(pairs, sym, tf, testnet = false)
+        }
+        .collectLatest { /* stream connection active */ }
+    }
+
+    viewModelScope.launch {
+      marketRepo.liveKlineTicks.collect { (sym, tf, liveBar) ->
+        if (sym == _selectedSymbol.value && tf == _selectedInterval.value) {
+          val updated = BinanceStreamParser.mergeCandleBar(_candles.value, liveBar, maxBars = 90)
+          _candles.value = updated
+          if (updated.size >= 2) {
+            _indicatorSnapshot.value = TechnicalIndicators.analyze(sym, updated)
+          }
+        }
+      }
+    }
+
+    viewModelScope.launch {
+      tickersState.collect { liveTickers ->
+        if (liveTickers.isNotEmpty()) {
+          val now = System.currentTimeMillis()
+          if (now - lastMtmCheckMs >= 2000L) {
+            lastMtmCheckMs = now
+            evaluateLivePositionsMarkToMarket(liveTickers)
+          }
+        }
+      }
+    }
   }
 
   private fun migrateLegacyAiConfigIfNeeded() {
@@ -182,8 +325,15 @@ class TradingViewModel(
       }
         .distinctUntilChanged()
         .collect { (connected, url) ->
+          walletSyncJob?.cancel()
+          walletSyncJob = null
           if (connected && url.isNotBlank()) {
-            fetchBalancesInternal(showSuccessBanner = false)
+            walletSyncJob = viewModelScope.launch {
+              while (isActive) {
+                fetchBalancesInternal(showSuccessBanner = false)
+                delay(10_000L)
+              }
+            }
           } else if (!connected) {
             _binanceBalances.value = emptyList()
           }
@@ -220,20 +370,122 @@ class TradingViewModel(
     return api to tokens
   }
 
+  private fun observeAutonomousEngineLoop() {
+    viewModelScope.launch {
+      combine(engineState, aiConfigState, backendUrlState) { engState, aiCfgState, url ->
+        val running = (engState as? UiState.Success)?.data?.status == "RUNNING"
+        val intervalSec = ((aiCfgState as? UiState.Success)?.data?.analysisIntervalSec ?: 60L).coerceIn(20L, 600L)
+        Triple(running && url.isBlank(), intervalSec, running)
+      }
+        .distinctUntilChanged()
+        .collect { (shouldRunOnDevice, intervalSec, _) ->
+          autonomousLoopJob?.cancel()
+          autonomousLoopJob = null
+          if (shouldRunOnDevice) {
+            autonomousLoopJob = viewModelScope.launch {
+              while (isActive) {
+                delay(intervalSec * 1000L)
+                if (!_isBusy.value) {
+                  runAnalysisCycleInternal(showBanner = false)
+                }
+              }
+            }
+          }
+        }
+    }
+  }
+
   private fun startLiveMarketPolling() {
     viewModelScope.launch {
+      var pollCounter = 0
       while (isActive) {
         val pairs = (tradingConfigState.value as? UiState.Success)?.data?.watchlistPairs
           ?: listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
-        marketRepo.refreshTickers(
-          symbols = pairs,
-          testnet = false,
-          backendFallback = {
-            backendFallbackPair() ?: throw IllegalStateException("No cloud backend proxy URL configured")
+        val wsActive = marketRepo.isWebSocketConnected.value
+        if (!wsActive || pollCounter % 3 == 0) {
+          marketRepo.refreshTickers(
+            symbols = pairs,
+            testnet = false,
+            backendFallback = {
+              backendFallbackPair() ?: throw IllegalStateException("No cloud backend proxy URL configured")
+            }
+          )
+        }
+        if (!wsActive || pollCounter % 4 == 0) {
+          val chartRes = marketRepo.fetchKlines(
+            symbol = _selectedSymbol.value,
+            interval = _selectedInterval.value,
+            limit = 90,
+            testnet = false,
+            backendFallback = {
+              backendFallbackPair() ?: throw IllegalStateException("No cloud backend proxy URL configured")
+            }
+          )
+          chartRes.onSuccess { bars ->
+            _candles.value = bars
+            if (bars.isNotEmpty()) {
+              _indicatorSnapshot.value = TechnicalIndicators.analyze(_selectedSymbol.value, bars)
+            }
           }
-        )
-        delay(12_000L)
+        }
+        pollCounter++
+        delay(if (wsActive) 5_000L else 3_000L)
       }
+    }
+  }
+
+  private suspend fun evaluateLivePositionsMarkToMarket(liveTickers: List<CachedTickerEntity>) {
+    val openPositions = ((positionsState.value as? UiState.Success)?.data ?: emptyList())
+      .filter { it.status == "OPEN" && it.mode == "PAPER" }
+    if (openPositions.isEmpty()) return
+
+    val priceMap = liveTickers.associate { it.symbol to it.lastPrice }
+    val engine = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
+    val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
+
+    val mtmUpdates = mutableListOf<Triple<String, Double, Double>>()
+    var realizedDelta = 0.0
+    var closedNotional = 0.0
+    var closedCount = 0L
+    val closedMessages = mutableListOf<String>()
+
+    for (pos in openPositions) {
+      val livePrice = priceMap[pos.symbol] ?: continue
+      val hitStopLoss = pos.stopLoss > 0.0 && livePrice <= pos.stopLoss
+      val hitTakeProfit = pos.takeProfit > 0.0 && livePrice >= pos.takeProfit
+
+      if (engine.status == "RUNNING" && (hitStopLoss || hitTakeProfit)) {
+        val triggerLabel = if (hitTakeProfit) "TP" else "SL"
+        tradingRepo.closePositionAndRecordTrade(currentUserId, pos, livePrice, "CLOSED")
+          .onSuccess { pnl ->
+            realizedDelta += pnl
+            closedNotional += pos.notionalUsdt
+            closedCount += 1L
+            closedMessages.add("$triggerLabel ${pos.symbol} @ $${"%.2f".format(livePrice)} (${if (pnl >= 0) "+" else ""}${"%.2f".format(pnl)} USDT)")
+          }
+      } else if (abs(livePrice - pos.currentPrice) / max(pos.currentPrice, 1e-6) >= 0.0005) {
+        val fee = pos.notionalUsdt * 0.001
+        val unrealized = (livePrice - pos.entryPrice) * pos.quantity - fee
+        mtmUpdates.add(Triple(pos.id, livePrice, unrealized))
+      }
+    }
+
+    if (mtmUpdates.isNotEmpty()) {
+      tradingRepo.updatePositionsMarkToMarket(currentUserId, mtmUpdates)
+    }
+    if (closedCount > 0L) {
+      tradingRepo.updateEngineState(
+        userId = currentUserId,
+        status = engine.status,
+        activeMode = cfg.tradingMode,
+        allocatedUsedUsdt = max(0.0, engine.allocatedUsedUsdt - closedNotional),
+        dailyPnlUsdt = engine.dailyPnlUsdt + realizedDelta,
+        totalRealizedPnlUsdt = engine.totalRealizedPnlUsdt + realizedDelta,
+        openPositionsCount = max(0L, engine.openPositionsCount - closedCount),
+        cycleCount = engine.cycleCount,
+        lastActionSummary = "Auto-closed: ${closedMessages.joinToString("; ")}"
+      )
+      _actionBanner.value = "Auto-executed ${closedMessages.joinToString(", ")}"
     }
   }
 
@@ -310,6 +562,39 @@ class TradingViewModel(
     }
   }
 
+  fun showBannerMessage(message: String) {
+    _actionBanner.value = message
+  }
+
+  fun syncAllocatedCapitalToRealBinance() {
+    viewModelScope.launch {
+      val isConnected = (binanceStatusState.value as? UiState.Success)?.data?.connected == true
+      if (!isConnected) {
+        _actionBanner.value = "Link your Binance Spot account first to sync real USDT balance."
+        return@launch
+      }
+      if (_binanceBalances.value.isEmpty()) {
+        fetchBalancesInternal(showSuccessBanner = false)
+      }
+      val freeUsdt = _binanceBalances.value.find { it.asset.equals("USDT", ignoreCase = true) }?.free ?: 0.0
+      val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
+      tradingRepo.updateTradingConfig(currentUserId, cfg.copy(allocatedCapitalUsdt = freeUsdt))
+        .onSuccess {
+          _actionBanner.value = "Synced bot capital limit to real Binance free USDT ($${"%,.2f".format(freeUsdt)})."
+        }
+        .onFailure { _actionBanner.value = formatThrowable(it) }
+    }
+  }
+
+  fun resetAllocatedCapitalToZero() {
+    viewModelScope.launch {
+      val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
+      tradingRepo.updateTradingConfig(currentUserId, cfg.copy(allocatedCapitalUsdt = 0.0))
+        .onSuccess { _actionBanner.value = "Capital allocation cleared to $0.00 USDT." }
+        .onFailure { _actionBanner.value = formatThrowable(it) }
+    }
+  }
+
   fun updateTradingConfig(updated: TradingConfig) {
     viewModelScope.launch {
       val profile = (profileState.value as? UiState.Success)?.data
@@ -319,6 +604,26 @@ class TradingViewModel(
       }
       tradingRepo.updateTradingConfig(currentUserId, updated)
         .onSuccess { _actionBanner.value = "Trading & risk configuration saved." }
+        .onFailure { _actionBanner.value = formatThrowable(it) }
+    }
+  }
+
+  fun updateWatchlistPairs(pairs: List<String>) {
+    val clean = pairs.map { it.trim().uppercase() }
+      .filter { Regex("^[A-Z0-9]{5,16}$").matches(it) }
+      .distinct()
+      .take(15)
+    if (clean.isEmpty()) {
+      _actionBanner.value = "Keep at least 1 valid Binance Spot symbol (e.g. BTCUSDT)."
+      return
+    }
+    val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
+    viewModelScope.launch {
+      tradingRepo.updateTradingConfig(currentUserId, cfg.copy(watchlistPairs = clean))
+        .onSuccess {
+          refreshMarketsNow()
+          _actionBanner.value = "Watchlist updated (${clean.size} pairs)."
+        }
         .onFailure { _actionBanner.value = formatThrowable(it) }
     }
   }
@@ -417,9 +722,21 @@ class TradingViewModel(
     }
   }
 
+  fun clearAiChat() {
+    _chatHistory.value = emptyList()
+    _aiStreamState.value = AiStreamState.Idle
+  }
+
   fun askAiAgent(question: String) {
     val cleanQ = question.trim()
     if (cleanQ.isBlank()) return
+    val previousHistory = _chatHistory.value
+    val userTurn = AgentChatMessage(
+      id = "u-${System.currentTimeMillis()}",
+      isUser = true,
+      text = cleanQ
+    )
+    _chatHistory.value = previousHistory + userTurn
     viewModelScope.launch {
       _aiStreamState.value = AiStreamState.Loading
       try {
@@ -428,9 +745,13 @@ class TradingViewModel(
         val engine = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
         val openPositions = ((positionsState.value as? UiState.Success)?.data ?: emptyList()).filter { it.status == "OPEN" }
 
-        val tickersText = tickersState.value.take(6).joinToString("; ") {
+        if (tickersState.value.isEmpty()) {
+          marketRepo.refreshTickers(tradingCfg.watchlistPairs, testnet = false)
+        }
+
+        val tickersText = tickersState.value.take(8).joinToString("; ") {
           "${it.symbol}=$${"%.2f".format(it.lastPrice)} (${"%.2f".format(it.priceChangePercent)}%, Vol=$${"%.1f".format(it.quoteVolume / 1_000_000.0)}M)"
-        }.ifBlank { "No cached tickers yet" }
+        }.ifBlank { "Live tickers connecting" }
 
         val snap = indicatorSnapshot.value
         val snapText = if (snap != null) {
@@ -449,26 +770,32 @@ class TradingViewModel(
           appendLine("Trading Mode: ${tradingCfg.tradingMode} | Engine: ${engine.status}")
           appendLine("Capital & Wallet: $balancesText | Daily PnL: ${engine.dailyPnlUsdt} USDT")
           appendLine("Risk Limits: MaxRisk/Trade=${tradingCfg.maxRiskPerTradePct}%, MaxDailyLoss=${tradingCfg.maxDailyLossPct}%, MinR:R=${tradingCfg.minRiskRewardRatio}, MaxOpen=${tradingCfg.maxOpenPositions}")
-          appendLine("Open Positions (${openPositions.size}): ${openPositions.joinToString { "${it.symbol} @ ${it.entryPrice}" }.ifBlank { "None" }}")
+          appendLine("Open Positions (${openPositions.size}): ${openPositions.joinToString { "${it.symbol} @ ${it.entryPrice} (SL=${it.stopLoss}, TP=${it.takeProfit})" }.ifBlank { "None" }}")
           appendLine("Focus Chart Telemetry: $snapText")
           appendLine("Live Binance Tickers: $tickersText")
         }
 
         var lastModel = AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId)
         var lastText = ""
-        aiAgent.streamAnalystQuery(cleanQ, contextSummary, cfg.modelId).collect { (model, text) ->
+        aiAgent.streamAnalystQuery(cleanQ, contextSummary, previousHistory, cfg.modelId).collect { (model, text) ->
           lastModel = model
           lastText = text
           _aiStreamState.value = AiStreamState.Streaming(model, text)
         }
         if (lastText.isNotBlank()) {
+          _chatHistory.value = _chatHistory.value + AgentChatMessage(
+            id = "a-${System.currentTimeMillis()}",
+            isUser = false,
+            text = lastText,
+            modelUsed = lastModel
+          )
           _aiStreamState.value = AiStreamState.Success(lastModel, lastText)
         } else {
           _aiStreamState.value = AiStreamState.Error("AI Agent returned an empty response.")
         }
       } catch (e: TimeoutCancellationException) {
         Log.e("TradingVM", "AI Agent analyst stream timed out", e)
-        _aiStreamState.value = AiStreamState.Error("AI Agent analysis timed out. Please try again.")
+        _aiStreamState.value = AiStreamState.Error("AI Agent analysis timed out. Tap Retry to try again.")
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -490,6 +817,7 @@ class TradingViewModel(
         val (bearer, appCheck) = authTokens()
         val res = api.connectBinance(bearer, appCheck, ConnectBinanceRequest(apiKey, apiSecret, environment))
         _binanceBalances.value = res.balances
+        autoSyncCapitalIfUnset(res.balances)
         _actionBanner.value = "Binance ${res.environment} verified (${res.maskedApiKey}) — ${res.balances.size} Spot assets synced."
       } catch (e: Exception) {
         _actionBanner.value = "Binance connection error: ${formatThrowable(e)}"
@@ -507,6 +835,16 @@ class TradingViewModel(
     }
   }
 
+  private suspend fun autoSyncCapitalIfUnset(balances: List<BinanceBalanceDto>) {
+    val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: return
+    if (cfg.allocatedCapitalUsdt <= 0.0) {
+      val freeUsdt = balances.find { it.asset.equals("USDT", ignoreCase = true) }?.free ?: 0.0
+      if (freeUsdt > 0.0) {
+        tradingRepo.updateTradingConfig(currentUserId, cfg.copy(allocatedCapitalUsdt = freeUsdt))
+      }
+    }
+  }
+
   private suspend fun fetchBalancesInternal(showSuccessBanner: Boolean) {
     try {
       val api = NetworkFactory.createBackendApi(currentBackendUrl()) ?: run {
@@ -518,6 +856,7 @@ class TradingViewModel(
       val (bearer, appCheck) = authTokens()
       val res = api.getBinanceBalances(bearer, appCheck)
       _binanceBalances.value = res.balances
+      autoSyncCapitalIfUnset(res.balances)
       if (showSuccessBanner) {
         _actionBanner.value = "Synced ${res.balances.size} Spot balances from Binance ${res.environment}."
       }
@@ -597,7 +936,8 @@ class TradingViewModel(
           cycleCount = engine.cycleCount,
           lastActionSummary = "AI Engine active (${aiHealth.modelUsed}) with live Binance feed (${marketRepo.activeFeedHost.value})."
         )
-        _actionBanner.value = "START AI verified (${aiHealth.modelUsed}): live Binance Spot feed active."
+        _actionBanner.value = "START AI active (${aiHealth.modelUsed}): autonomous scanning & SL/TP guard engaged."
+        runAnalysisCycleInternal(showBanner = false)
       } catch (e: TimeoutCancellationException) {
         _actionBanner.value = "START AI timed out verifying AI Agent connectivity. Please try again."
       } catch (e: CancellationException) {
@@ -674,24 +1014,71 @@ class TradingViewModel(
     }
   }
 
+  fun closePositionManually(position: SpotPosition) {
+    viewModelScope.launch {
+      if (position.mode != "PAPER") {
+        _actionBanner.value = "Use STOP AI (Close All Market) or your Binance Spot backend to close ${position.mode} orders."
+        return@launch
+      }
+      _isBusy.value = true
+      try {
+        val tickerPrice = tickersState.value.find { it.symbol == position.symbol }?.lastPrice
+          ?: marketRepo.refreshTickers(listOf(position.symbol), testnet = false).getOrNull()?.firstOrNull()?.lastPrice
+          ?: position.currentPrice
+        val engine = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
+        tradingRepo.closePositionAndRecordTrade(currentUserId, position, tickerPrice, "CLOSED")
+          .onSuccess { pnl ->
+            tradingRepo.updateEngineState(
+              userId = currentUserId,
+              status = engine.status,
+              activeMode = engine.activeMode,
+              allocatedUsedUsdt = max(0.0, engine.allocatedUsedUsdt - position.notionalUsdt),
+              dailyPnlUsdt = engine.dailyPnlUsdt + pnl,
+              totalRealizedPnlUsdt = engine.totalRealizedPnlUsdt + pnl,
+              openPositionsCount = max(0L, engine.openPositionsCount - 1L),
+              cycleCount = engine.cycleCount,
+              lastActionSummary = "Manual Spot exit ${position.symbol} @ $${"%.2f".format(tickerPrice)} (${if (pnl >= 0) "+" else ""}${"%.2f".format(pnl)} USDT)"
+            )
+            _actionBanner.value = "Closed ${position.symbol} @ $${"%.2f".format(tickerPrice)} (${if (pnl >= 0) "+" else ""}${"%.2f".format(pnl)} USDT)"
+          }
+          .onFailure { _actionBanner.value = formatThrowable(it) }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
   fun analyzeMarketsNow() {
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
-        val api = NetworkFactory.createBackendApi(currentBackendUrl())
-        if (api != null) {
-          val (bearer, appCheck) = authTokens()
-          api.analyzeMarketsNow(bearer, appCheck)
-          fetchBalancesInternal(showSuccessBanner = false)
-          _actionBanner.value = "Autonomous AI Agent scan & risk validation completed on cloud backend."
-          return@launch
-        }
+        runAnalysisCycleInternal(showBanner = true)
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
 
-        if (cfg.tradingMode != "PAPER") {
-          _actionBanner.value = "${cfg.tradingMode} requires your deployed Cloud Backend URL in Settings for real Binance Spot execution."
-          return@launch
+  private suspend fun runAnalysisCycleInternal(showBanner: Boolean) {
+    try {
+      val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
+      val api = NetworkFactory.createBackendApi(currentBackendUrl())
+      if (api != null) {
+        val (bearer, appCheck) = authTokens()
+        api.analyzeMarketsNow(bearer, appCheck)
+        fetchBalancesInternal(showSuccessBanner = false)
+        if (showBanner) {
+          _actionBanner.value = "Autonomous AI Agent scan & risk validation completed on cloud backend."
         }
+        return
+      }
+
+      if (cfg.tradingMode != "PAPER") {
+        if (showBanner) {
+          _actionBanner.value = "${cfg.tradingMode} requires your deployed Cloud Backend URL in Settings for real Binance Spot execution."
+        }
+        return
+      }
 
         val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
         val engine = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
@@ -703,11 +1090,20 @@ class TradingViewModel(
         val liveTickers = marketRepo.refreshTickers(scanSymbols, testnet = false).getOrElse { emptyList() }
         val tickerBySymbol = liveTickers.associateBy { it.symbol }
 
+        val higherTf = when (_selectedInterval.value) {
+          "15m", "1h" -> "4h"
+          else -> "1d"
+        }
+
         val candidates = mutableListOf<AiMarketCandidate>()
         for (sym in scanSymbols) {
           val klines = marketRepo.fetchKlines(sym, _selectedInterval.value, 90, testnet = false).getOrNull() ?: continue
           if (klines.size < 25) continue
           val snap = TechnicalIndicators.analyze(sym, klines)
+          val htfBias = marketRepo.fetchKlines(sym, higherTf, 60, testnet = false).getOrNull()
+            ?.takeIf { it.size >= 25 }
+            ?.let { TechnicalIndicators.analyze(sym, it).trendBias }
+            ?: "NEUTRAL"
           if (sym == _selectedSymbol.value) {
             _candles.value = klines
             _indicatorSnapshot.value = snap
@@ -719,7 +1115,8 @@ class TradingViewModel(
               lastPrice = t?.lastPrice ?: snap.lastPrice,
               change24hPct = t?.priceChangePercent ?: 0.0,
               quoteVolumeUsdt = t?.quoteVolume ?: 0.0,
-              indicators = snap
+              indicators = snap,
+              higherTimeframeBias = htfBias
             )
           )
         }
@@ -778,7 +1175,8 @@ class TradingViewModel(
             minRiskRewardRatio = cfg.minRiskRewardRatio,
             engineStatus = engine.status,
             tradingMode = cfg.tradingMode,
-            liveModeUnlocked = profile.liveModeUnlocked
+            liveModeUnlocked = profile.liveModeUnlocked,
+            minConfidence = aiCfg.minConfidence
           )
         )
 
@@ -868,17 +1266,20 @@ class TradingViewModel(
             lastActionSummary = "${proposal.action} ${matchedCandidate.symbol}: ${riskResult.reason}"
           )
         }
-        _actionBanner.value = "${proposal.action} ${matchedCandidate.symbol} (${proposal.modelUsed}) — ${riskResult.reason}"
-      } catch (e: TimeoutCancellationException) {
-        Log.e("TradingVM", "AI market scan timed out", e)
+        if (showBanner) {
+          _actionBanner.value = "${proposal.action} ${matchedCandidate.symbol} (${proposal.modelUsed}) — ${riskResult.reason}"
+        }
+    } catch (e: TimeoutCancellationException) {
+      Log.e("TradingVM", "AI market scan timed out", e)
+      if (showBanner) {
         _actionBanner.value = "AI Agent scan timed out. Please try again."
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: Exception) {
-        Log.e("TradingVM", "AI market scan failed", e)
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.e("TradingVM", "AI market scan failed", e)
+      if (showBanner) {
         _actionBanner.value = "AI Scan failed: ${formatThrowable(e)}"
-      } finally {
-        _isBusy.value = false
       }
     }
   }
@@ -935,6 +1336,101 @@ class TradingViewModel(
         _isBusy.value = false
       }
     }
+  }
+
+  fun clearChartVisionAnalysis() {
+    _chartVisionState.value = ChartVisionUiState.Idle
+    _selectedChartBitmap.value = null
+  }
+
+  fun analyzeChartScreenshotUri(context: Context, uri: Uri, note: String = "") {
+    viewModelScope.launch {
+      _chartVisionState.value = ChartVisionUiState.Analyzing
+      try {
+        val bitmap = withContext(Dispatchers.IO) {
+          decodeScaledBitmapFromUri(context, uri, 1600)
+        } ?: throw IllegalStateException("Unable to decode the selected chart screenshot.")
+        _selectedChartBitmap.value = bitmap
+
+        val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
+        val tradingCfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
+
+        val tickerSummary = tickersState.value.take(8).joinToString("; ") {
+          "${it.symbol}: Last=$${it.lastPrice} (24h=${"%.2f".format(it.priceChangePercent)}%, High=${it.highPrice}, Low=${it.lowPrice})"
+        }
+
+        val analysis = aiAgent.analyzeChartScreenshot(
+          bitmap = bitmap,
+          userNote = note.trim(),
+          liveTickerContext = tickerSummary,
+          minConfidence = aiCfg.minConfidence,
+          minRiskRewardRatio = tradingCfg.minRiskRewardRatio,
+          configuredModel = aiCfg.modelId
+        )
+
+        tradingRepo.updateAiConfig(
+          currentUserId,
+          aiCfg.copy(
+            modelId = AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId),
+            endpointHost = "firebase-ai-logic",
+            connectionStatus = "CONNECTED",
+            lastLatencyMs = analysis.latencyMs
+          )
+        )
+
+        tradingRepo.recordDecision(
+          currentUserId,
+          AiDecisionLog(
+            userId = currentUserId,
+            symbol = analysis.symbol,
+            action = analysis.action,
+            mode = "VISION_${analysis.marketType}",
+            confidence = analysis.confidence,
+            entryPrice = analysis.entryPrice,
+            stopLoss = analysis.stopLoss,
+            takeProfit = analysis.takeProfit,
+            riskRewardRatio = analysis.riskRewardRatio,
+            positionFraction = 0.0,
+            technicalSummary = "${analysis.patternDetected} | ${analysis.volumeAnalysis}".take(500),
+            reasoning = "${analysis.reasoning}\nInvalidation: ${analysis.invalidationCondition} [${analysis.modelUsed}]".take(1190),
+            riskApproved = analysis.geometryVerified && analysis.action != "NO_TRADE",
+            rejectionReason = analysis.validationNote
+          )
+        )
+
+        _chartVisionState.value = ChartVisionUiState.Success(analysis)
+      } catch (e: TimeoutCancellationException) {
+        Log.e("TradingVM", "Chart vision analysis timed out", e)
+        _chartVisionState.value = ChartVisionUiState.Error("Chart analysis timed out. Tap Analyze Chart to retry.")
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.e("TradingVM", "Chart vision analysis failed", e)
+        _chartVisionState.value = ChartVisionUiState.Error("Chart analysis failed: ${formatThrowable(e)}")
+      }
+    }
+  }
+
+  private fun decodeScaledBitmapFromUri(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+    val resolver = context.contentResolver
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { stream ->
+      BitmapFactory.decodeStream(stream, null, bounds)
+    }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    var sampleSize = 1
+    while (bounds.outWidth / sampleSize > maxDim * 2 || bounds.outHeight / sampleSize > maxDim * 2) {
+      sampleSize *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply {
+      inSampleSize = sampleSize
+      inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    val raw = resolver.openInputStream(uri)?.use { stream ->
+      BitmapFactory.decodeStream(stream, null, decodeOpts)
+    } ?: return null
+    return AutonomousAiAgent.downscaleForVision(raw)
   }
 
   fun promoteBacktest(reportId: String) {

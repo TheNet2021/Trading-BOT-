@@ -24,7 +24,15 @@ data class IndicatorSnapshot(
   val macdSignal: Double,
   val atr14: Double,
   val volumeRatio: Double,
-  val trendBias: String
+  val trendBias: String,
+  val macdHistogram: Double = 0.0,
+  val bbUpper: Double = 0.0,
+  val bbLower: Double = 0.0,
+  val bbPercentB: Double = 0.5,
+  val recentSupport: Double = 0.0,
+  val recentResistance: Double = 0.0,
+  val atrPct: Double = 0.0,
+  val quantScore: Int = 0
 )
 
 object TechnicalIndicators {
@@ -75,6 +83,17 @@ object TechnicalIndicators {
     return atr
   }
 
+  fun computeBollingerBands(closes: List<Double>, period: Int = 20, stdMult: Double = 2.0): Triple<Double, Double, Double> {
+    if (closes.isEmpty()) return Triple(0.0, 0.0, 0.0)
+    val window = closes.takeLast(period)
+    val mid = window.average()
+    val variance = if (window.size > 1) {
+      window.sumOf { (it - mid) * (it - mid) } / window.size
+    } else 0.0
+    val std = sqrt(variance)
+    return Triple(mid + stdMult * std, mid, mid - stdMult * std)
+  }
+
   fun analyze(symbol: String, candles: List<CandleBar>): IndicatorSnapshot {
     val closes = candles.map { it.close }
     val last = closes.lastOrNull() ?: 0.0
@@ -86,10 +105,36 @@ object TechnicalIndicators {
     val macdSeries = ema12.mapIndexed { idx, v -> v - (ema26.getOrNull(idx) ?: v) }
     val macdLine = macdSeries.lastOrNull() ?: 0.0
     val macdSignal = computeEma(macdSeries, 9).lastOrNull() ?: 0.0
+    val macdHist = macdLine - macdSignal
     val rsi14 = computeRsi14(closes)
     val atr14 = computeAtr14(candles)
+    val atrPct = if (last > 0.0) (atr14 / last) * 100.0 else 0.0
+    val (bbUpper, _, bbLower) = computeBollingerBands(closes, period = 20, stdMult = 2.0)
+    val bbWidth = (bbUpper - bbLower).takeIf { it > 1e-12 } ?: 1.0
+    val bbPercentB = ((last - bbLower) / bbWidth).coerceIn(-0.5, 1.5)
+
+    val lookback = candles.takeLast(24)
+    val recentSupport = lookback.minOfOrNull { it.low } ?: last
+    val recentResistance = lookback.maxOfOrNull { it.high } ?: last
+
     val recentVol = candles.lastOrNull()?.volume ?: 0.0
     val avgVol = candles.takeLast(20).map { it.volume }.average().takeIf { it > 0 } ?: 1.0
+    val volRatio = recentVol / avgVol
+
+    var score = 0
+    if (ema9 > ema21) score += 20 else score -= 20
+    if (ema21 > ema50) score += 20 else score -= 20
+    if (last > ema50) score += 15 else score -= 15
+    if (macdHist > 0) score += 15 else score -= 15
+    if (rsi14 in 48.0..66.0 && ema9 > ema21) score += 15
+    else if (rsi14 in 34.0..52.0 && ema9 < ema21) score -= 15
+    else if (rsi14 > 74.0) score -= 15
+    else if (rsi14 < 26.0) score += 10
+    if (volRatio >= 1.25) {
+      score += if (ema9 >= ema21) 15 else -15
+    }
+    score = score.coerceIn(-100, 100)
+
     val bias = when {
       ema9 > ema21 && ema21 > ema50 && macdLine > macdSignal -> "BULLISH"
       ema9 < ema21 && ema21 < ema50 && macdLine < macdSignal -> "BEARISH"
@@ -105,8 +150,16 @@ object TechnicalIndicators {
       macdLine = macdLine,
       macdSignal = macdSignal,
       atr14 = atr14,
-      volumeRatio = recentVol / avgVol,
-      trendBias = bias
+      volumeRatio = volRatio,
+      trendBias = bias,
+      macdHistogram = macdHist,
+      bbUpper = bbUpper,
+      bbLower = bbLower,
+      bbPercentB = bbPercentB,
+      recentSupport = recentSupport,
+      recentResistance = recentResistance,
+      atrPct = atrPct,
+      quantScore = score
     )
   }
 

@@ -23,7 +23,8 @@ data class RiskEvaluationInput(
   val minRiskRewardRatio: Double,
   val engineStatus: String,
   val tradingMode: String,
-  val liveModeUnlocked: Boolean
+  val liveModeUnlocked: Boolean,
+  val minConfidence: Double = 0.65
 )
 
 data class RiskEvaluationOutput(
@@ -34,7 +35,67 @@ data class RiskEvaluationOutput(
   val riskRewardRatio: Double
 )
 
+data class ChartGeometryValidation(
+  val valid: Boolean,
+  val riskRewardRatio: Double,
+  val reason: String
+)
+
 object DeterministicRiskValidator {
+  fun validateDirectionalGeometry(
+    action: String,
+    entryPrice: Double,
+    stopLoss: Double,
+    takeProfit: Double,
+    minRiskRewardRatio: Double = 1.5
+  ): ChartGeometryValidation {
+    val cleanAction = action.trim().uppercase()
+    if (cleanAction == "NO_TRADE" || cleanAction == "HOLD") {
+      return ChartGeometryValidation(true, 0.0, "Capital preserved ($cleanAction).")
+    }
+    if (!entryPrice.isFinite() || !stopLoss.isFinite() || !takeProfit.isFinite() ||
+      entryPrice <= 0.0 || stopLoss <= 0.0 || takeProfit <= 0.0
+    ) {
+      return ChartGeometryValidation(false, 0.0, "Invalid non-positive or non-finite price levels.")
+    }
+
+    return when (cleanAction) {
+      "BUY", "LONG" -> {
+        if (stopLoss >= entryPrice) {
+          return ChartGeometryValidation(false, 0.0, "Invalid $cleanAction geometry: Stop-Loss must be below Entry.")
+        }
+        if (takeProfit <= entryPrice) {
+          return ChartGeometryValidation(false, 0.0, "Invalid $cleanAction geometry: Take-Profit must be above Entry.")
+        }
+        val risk = entryPrice - stopLoss
+        val reward = takeProfit - entryPrice
+        val rr = reward / risk
+        if (rr < minRiskRewardRatio) {
+          ChartGeometryValidation(false, rr, "R:R ${"%.2f".format(rr)} below minimum ${"%.2f".format(minRiskRewardRatio)}.")
+        } else {
+          ChartGeometryValidation(true, rr, "Verified $cleanAction geometry (R:R ${"%.2f".format(rr)}).")
+        }
+      }
+      "SELL", "SHORT" -> {
+        if (stopLoss <= entryPrice) {
+          return ChartGeometryValidation(false, 0.0, "Invalid $cleanAction geometry: Stop-Loss must be above Entry.")
+        }
+        if (takeProfit >= entryPrice) {
+          return ChartGeometryValidation(false, 0.0, "Invalid $cleanAction geometry: Take-Profit must be below Entry.")
+        }
+        val risk = stopLoss - entryPrice
+        val reward = entryPrice - takeProfit
+        val rr = reward / risk
+        if (rr < minRiskRewardRatio) {
+          ChartGeometryValidation(false, rr, "R:R ${"%.2f".format(rr)} below minimum ${"%.2f".format(minRiskRewardRatio)}.")
+        } else {
+          ChartGeometryValidation(true, rr, "Verified $cleanAction geometry (R:R ${"%.2f".format(rr)}).")
+        }
+      }
+      else -> ChartGeometryValidation(false, 0.0, "Unsupported action $cleanAction.")
+    }
+  }
+
   fun evaluate(input: RiskEvaluationInput): RiskEvaluationOutput {
     if (input.engineStatus == "EMERGENCY_HALT") {
       return reject("Emergency stop is active; new orders are blocked.")
@@ -45,8 +106,12 @@ object DeterministicRiskValidator {
     if (input.tradingMode == "LIVE" && !input.liveModeUnlocked) {
       return reject("Live Autonomous mode is locked until explicitly unlocked.")
     }
-    if (input.action == "NO_TRADE" || input.action == "HOLD") {
-      return RiskEvaluationOutput(false, "AI selected ${input.action}; capital preserved.", 0.0, 0.0, 0.0)
+    val action = input.action.trim().uppercase()
+    if (action == "NO_TRADE" || action == "HOLD") {
+      return RiskEvaluationOutput(false, "AI selected $action; capital preserved.", 0.0, 0.0, 0.0)
+    }
+    if (action == "SHORT") {
+      return reject("Spot-only rule: SHORT execution blocked on Binance Spot API (analysis only).")
     }
 
     val maxDailyLossUsdt = input.allocatedCapitalUsdt * (input.maxDailyLossPct / 100.0)
@@ -54,15 +119,20 @@ object DeterministicRiskValidator {
       return reject("Daily loss limit reached (${"%.2f".format(input.dailyPnlUsdt)} USDT).")
     }
 
-    if (input.action == "BUY") {
+    if (action == "BUY") {
+      if (input.confidence < input.minConfidence) {
+        return reject("Confidence ${(input.confidence * 100).toInt()}% below minimum ${(input.minConfidence * 100).toInt()}%.")
+      }
       if (input.openPositionsCount >= input.maxOpenPositions) {
         return reject("Maximum open positions (${input.maxOpenPositions}) reached.")
       }
       if (input.openSymbols.contains(input.symbol)) {
         return reject("Duplicate position guard: ${input.symbol} already open.")
       }
-      if (input.entryPrice <= 0.0 || input.stopLoss <= 0.0 || input.takeProfit <= 0.0) {
-        return reject("Invalid price levels (entry, SL, and TP must be positive).")
+      if (!input.entryPrice.isFinite() || !input.stopLoss.isFinite() || !input.takeProfit.isFinite() ||
+        input.entryPrice <= 0.0 || input.stopLoss <= 0.0 || input.takeProfit <= 0.0
+      ) {
+        return reject("Invalid price levels (entry, SL, and TP must be finite positive numbers).")
       }
       if (input.stopLoss >= input.entryPrice) {
         return reject("Stop-loss must be strictly below entry price for Spot BUY.")
@@ -72,6 +142,14 @@ object DeterministicRiskValidator {
       }
 
       val risk = input.entryPrice - input.stopLoss
+      val stopDistPct = risk / input.entryPrice
+      if (stopDistPct < 0.003) {
+        return reject("Stop-loss distance (${"%.2f".format(stopDistPct * 100)}%) too tight (<0.30% noise floor).")
+      }
+      if (stopDistPct > 0.15) {
+        return reject("Stop-loss distance (${"%.2f".format(stopDistPct * 100)}%) exceeds 15.0% safety ceiling.")
+      }
+
       val reward = input.takeProfit - input.entryPrice
       val rr = reward / risk
       if (rr < input.minRiskRewardRatio) {
@@ -79,8 +157,7 @@ object DeterministicRiskValidator {
       }
 
       val maxRiskUsdt = input.allocatedCapitalUsdt * (input.maxRiskPerTradePct / 100.0)
-      val stopDistPct = risk / input.entryPrice
-      val riskSizedNotional = maxRiskUsdt / max(stopDistPct, 0.002)
+      val riskSizedNotional = maxRiskUsdt / max(stopDistPct, 0.003)
       val maxExposureUsdt = input.allocatedCapitalUsdt * (input.maxExposurePct / 100.0)
       val remainingAlloc = max(0.0, input.allocatedCapitalUsdt - input.usedCapitalUsdt)
       val remainingExp = max(0.0, maxExposureUsdt - input.usedCapitalUsdt)
@@ -101,14 +178,14 @@ object DeterministicRiskValidator {
       )
     }
 
-    if (input.action == "SELL") {
+    if (action == "SELL") {
       if (!input.openSymbols.contains(input.symbol)) {
         return reject("Spot-only rule: cannot SELL ${input.symbol} without an open holding.")
       }
       return RiskEvaluationOutput(true, "Spot exit approved.", 0.0, 0.0, 1.0)
     }
 
-    return reject("Unsupported action ${input.action}")
+    return reject("Unsupported action $action")
   }
 
   private fun reject(reason: String) = RiskEvaluationOutput(false, reason, 0.0, 0.0, 0.0)

@@ -182,7 +182,7 @@ class TradingRepository(
       val uid = requireUserId()
       check(uid == userId) { "Cross-user write blocked." }
       val updates = mapOf(
-        "allocatedCapitalUsdt" to config.allocatedCapitalUsdt.coerceIn(10.0, 10_000_000.0),
+        "allocatedCapitalUsdt" to config.allocatedCapitalUsdt.coerceIn(0.0, 10_000_000.0),
         "tradingMode" to config.tradingMode,
         "maxRiskPerTradePct" to config.maxRiskPerTradePct.coerceIn(0.1, 10.0),
         "maxDailyLossPct" to config.maxDailyLossPct.coerceIn(0.5, 25.0),
@@ -409,6 +409,36 @@ class TradingRepository(
       )
       batch.commit().await()
       Result.success(realized)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updatePositionsMarkToMarket(
+    userId: String,
+    updates: List<Triple<String, Double, Double>>
+  ): Result<Unit> {
+    if (updates.isEmpty()) return Result.success(Unit)
+    val path = "users/$userId/positions"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId)
+      val batch = db.batch()
+      updates.forEach { (positionId, currentPrice, unrealizedPnl) ->
+        batch.update(
+          userDoc(uid).collection("positions").document(positionId),
+          mapOf(
+            "currentPrice" to currentPrice,
+            "unrealizedPnlUsdt" to unrealizedPnl,
+            "updatedAt" to FieldValue.serverTimestamp()
+          )
+        )
+      }
+      batch.commit().await()
+      Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {

@@ -238,6 +238,9 @@ object NetworkFactory {
     "https://testnet.binance.vision/"
   )
 
+  const val STREAM_VISION_BASE = "wss://data-stream.binance.vision/stream"
+  const val STREAM_TESTNET_BASE = "wss://stream.testnet.binance.vision/stream"
+
   private val moshi: Moshi = Moshi.Builder()
     .addLast(KotlinJsonAdapterFactory())
     .build()
@@ -245,12 +248,16 @@ object NetworkFactory {
   private val okHttp: OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(15, TimeUnit.SECONDS)
     .readTimeout(30, TimeUnit.SECONDS)
+    .pingInterval(20, TimeUnit.SECONDS)
     .addInterceptor(
       HttpLoggingInterceptor().apply {
         level = HttpLoggingInterceptor.Level.BASIC
       }
     )
     .build()
+
+  val okHttpClient: OkHttpClient
+    get() = okHttp
 
   private val publicApisByHost: Map<String, PublicBinanceSpotApi> by lazy {
     (PUBLIC_MARKET_HOSTS + TESTNET_MARKET_HOSTS).distinct().associateWith { host ->

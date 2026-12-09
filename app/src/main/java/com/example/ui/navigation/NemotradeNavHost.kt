@@ -149,7 +149,7 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
   val aiConfigState by vm.aiConfigState.collectAsStateWithLifecycle()
   val binanceStatusState by vm.binanceStatusState.collectAsStateWithLifecycle()
   val engineState by vm.engineState.collectAsStateWithLifecycle()
-  val positionsState by vm.positionsState.collectAsStateWithLifecycle()
+  val positionsState by vm.livePositionsState.collectAsStateWithLifecycle()
   val tradesState by vm.tradesState.collectAsStateWithLifecycle()
   val decisionsState by vm.decisionsState.collectAsStateWithLifecycle()
   val backtestsState by vm.backtestsState.collectAsStateWithLifecycle()
@@ -157,7 +157,14 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
   val activeFeedHost by vm.activeFeedHost.collectAsStateWithLifecycle()
   val lastFeedError by vm.lastFeedError.collectAsStateWithLifecycle()
   val binanceBalances by vm.binanceBalances.collectAsStateWithLifecycle()
+  val realBinanceFreeUsdt by vm.realBinanceFreeUsdt.collectAsStateWithLifecycle()
+  val realBinanceTotalSpotUsdt by vm.realBinanceTotalSpotUsdt.collectAsStateWithLifecycle()
+  val lastMarketSyncMs by vm.lastMarketSyncMs.collectAsStateWithLifecycle()
+  val isWebSocketConnected by vm.isWebSocketConnected.collectAsStateWithLifecycle()
   val aiStreamState by vm.aiStreamState.collectAsStateWithLifecycle()
+  val chatHistory by vm.chatHistory.collectAsStateWithLifecycle()
+  val chartVisionState by vm.chartVisionState.collectAsStateWithLifecycle()
+  val selectedChartBitmap by vm.selectedChartBitmap.collectAsStateWithLifecycle()
   val selectedSymbol by vm.selectedSymbol.collectAsStateWithLifecycle()
   val selectedInterval by vm.selectedInterval.collectAsStateWithLifecycle()
   val candles by vm.candles.collectAsStateWithLifecycle()
@@ -319,7 +326,14 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
                           vm.updateTradingConfig(tradingConfig.copy(tradingMode = mode))
                         },
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
-                        onNavigateRoute = { route -> navController.navigate(route) }
+                        onNavigateRoute = { route -> navController.navigate(route) },
+                        aiConfig = aiConfig,
+                        realBinanceFreeUsdt = realBinanceFreeUsdt,
+                        realBinanceTotalSpotUsdt = realBinanceTotalSpotUsdt,
+                        lastMarketSyncMs = lastMarketSyncMs,
+                        isWebSocketConnected = isWebSocketConnected,
+                        onSyncRealCapital = { vm.syncAllocatedCapitalToRealBinance() },
+                        onResetCapital = { vm.resetAllocatedCapitalToZero() }
                       )
                     }
                     composable("agent") {
@@ -333,7 +347,13 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
                         strings = strings,
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
                         onAskAgent = { q -> vm.askAiAgent(q) },
-                        onOpenConfig = { navController.navigate("ai_config") }
+                        onOpenConfig = { navController.navigate("ai_config") },
+                        chatHistory = chatHistory,
+                        onClearChat = { vm.clearAiChat() },
+                        chartVisionState = chartVisionState,
+                        selectedChartBitmap = selectedChartBitmap,
+                        onAnalyzeChartUri = { uri, note -> vm.analyzeChartScreenshotUri(context, uri, note) },
+                        onClearChartVision = { vm.clearChartVisionAnalysis() }
                       )
                     }
                     composable("markets") {
@@ -347,7 +367,11 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
                         lastFeedError = lastFeedError,
                         strings = strings,
                         onSelectSymbolAndInterval = { sym, tf -> vm.selectSymbolAndInterval(sym, tf) },
-                        onRefreshMarkets = { vm.refreshMarketsNow() }
+                        onRefreshMarkets = { vm.refreshMarketsNow() },
+                        watchlistPairs = tradingConfig.watchlistPairs,
+                        onUpdateWatchlistPairs = { pairs -> vm.updateWatchlistPairs(pairs) },
+                        lastMarketSyncMs = lastMarketSyncMs,
+                        isWebSocketConnected = isWebSocketConnected
                       )
                     }
                     composable("portfolio") {
@@ -360,7 +384,12 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
                         isBusy = isBusy,
                         strings = strings,
                         onSyncBalances = { vm.syncBinanceBalances() },
-                        onOpenBinanceSetup = { navController.navigate("binance") }
+                        onOpenBinanceSetup = { navController.navigate("binance") },
+                        onClosePosition = { pos -> vm.closePositionManually(pos) },
+                        realBinanceFreeUsdt = realBinanceFreeUsdt,
+                        realBinanceTotalSpotUsdt = realBinanceTotalSpotUsdt,
+                        lastMarketSyncMs = lastMarketSyncMs,
+                        isWebSocketConnected = isWebSocketConnected
                       )
                     }
                     composable("hub") {
@@ -403,7 +432,14 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
                         tradingConfig = tradingConfig,
                         strings = strings,
                         onSaveConfig = { updated -> vm.updateTradingConfig(updated) },
-                        onToggleLiveUnlock = { unlocked -> vm.setLiveModeUnlocked(unlocked) }
+                        onToggleLiveUnlock = { unlocked -> vm.setLiveModeUnlocked(unlocked) },
+                        binanceConnected = binanceStatus.connected,
+                        realBinanceFreeUsdt = realBinanceFreeUsdt,
+                        realBinanceTotalSpotUsdt = realBinanceTotalSpotUsdt,
+                        onSyncFromBinance = { vm.syncAllocatedCapitalToRealBinance() },
+                        onResetToZero = { vm.resetAllocatedCapitalToZero() },
+                        onOpenBinanceConnection = { navController.navigate("binance") },
+                        onValidationError = { msg -> vm.showBannerMessage(msg) }
                       )
                     }
                     composable("risk") {
@@ -429,7 +465,8 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
                           scope.launch {
                             signOutUser(credentialManager, scope) {}
                           }
-                        }
+                        },
+                        watchlistPairs = tradingConfig.watchlistPairs
                       )
                     }
                   }

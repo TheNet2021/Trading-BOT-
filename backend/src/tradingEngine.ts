@@ -399,7 +399,7 @@ export class AutonomousTradingEngine {
     const { decision } = await aiAgent.analyzeMarkets(
       {
         snapshots,
-        allocatedCapitalUsdt: Number(tradingData.allocatedCapitalUsdt || 1000),
+        allocatedCapitalUsdt: Number(tradingData.allocatedCapitalUsdt || 0),
         usedCapitalUsdt: allocatedUsedUsdt,
         openPositionSymbols: openSymbols,
         recentPerformanceSummary: `Daily PnL: ${Number(engineData.dailyPnlUsdt || 0).toFixed(2)} USDT`,
@@ -414,7 +414,7 @@ export class AutonomousTradingEngine {
     const validation = this.riskEngine.validateProposal(
       decision,
       {
-        allocatedCapitalUsdt: Number(tradingData.allocatedCapitalUsdt || 1000),
+        allocatedCapitalUsdt: Number(tradingData.allocatedCapitalUsdt || 0),
         tradingMode: mode,
         liveModeUnlocked: Boolean(profileData.liveModeUnlocked),
         maxRiskPerTradePct: Number(tradingData.maxRiskPerTradePct || 1.5),

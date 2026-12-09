@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -62,6 +63,7 @@ class AppPreferencesStore(context: Context) {
   private val appContext = context.applicationContext
   private val keyLanguage = stringPreferencesKey("language")
   private val keyBackendUrl = stringPreferencesKey("backend_url")
+  private val keyCapitalResetMigrated = booleanPreferencesKey("stale_capital_reset_v2")
 
   val languageFlow: Flow<String> = appContext.dataStore.data.map { prefs ->
     prefs[keyLanguage] ?: "en"
@@ -69,6 +71,10 @@ class AppPreferencesStore(context: Context) {
 
   val backendUrlFlow: Flow<String> = appContext.dataStore.data.map { prefs ->
     prefs[keyBackendUrl] ?: ""
+  }
+
+  val capitalResetMigratedFlow: Flow<Boolean> = appContext.dataStore.data.map { prefs ->
+    prefs[keyCapitalResetMigrated] ?: false
   }
 
   suspend fun setLanguage(language: String) {
@@ -80,6 +86,12 @@ class AppPreferencesStore(context: Context) {
   suspend fun setBackendUrl(url: String) {
     appContext.dataStore.edit { prefs ->
       prefs[keyBackendUrl] = url.trim()
+    }
+  }
+
+  suspend fun setCapitalResetMigrated(done: Boolean) {
+    appContext.dataStore.edit { prefs ->
+      prefs[keyCapitalResetMigrated] = done
     }
   }
 }

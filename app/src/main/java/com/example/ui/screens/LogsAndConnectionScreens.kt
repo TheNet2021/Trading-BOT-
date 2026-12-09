@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,10 +12,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
@@ -45,7 +48,9 @@ import com.example.data.model.BinanceStatus
 import com.example.data.model.TradeRecord
 import com.example.data.remote.BinanceBalanceDto
 import com.example.domain.AppStrings
+import com.example.domain.formatCryptoPrice
 import com.example.ui.components.GlassSurfaceCard
+import com.example.ui.components.MetricTile
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.DeepBlack
 import com.example.ui.theme.ElectricBlue
@@ -63,7 +68,16 @@ fun TradingHistoryScreen(
   strings: AppStrings
 ) {
   var modeFilter by remember { mutableStateOf("ALL") }
-  val filtered = if (modeFilter == "ALL") trades else trades.filter { it.mode == modeFilter }
+  var symbolQuery by remember { mutableStateOf("") }
+  val filtered = trades.filter { t ->
+    (modeFilter == "ALL" || t.mode == modeFilter) &&
+      (symbolQuery.isBlank() || t.symbol.contains(symbolQuery.trim(), ignoreCase = true))
+  }
+  val closedSells = filtered.filter { it.side == "SELL" }
+  val wins = closedSells.count { it.realizedPnlUsdt > 0.0 }
+  val winRate = if (closedSells.isNotEmpty()) (wins * 100.0 / closedSells.size) else 0.0
+  val netPnl = filtered.sumOf { it.realizedPnlUsdt }
+  val totalFees = filtered.sumOf { it.feeUsdt }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -73,7 +87,25 @@ fun TradingHistoryScreen(
     item {
       Text(strings.screenTradingHistory, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
       Spacer(Modifier.height(8.dp))
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        MetricTile("Trades", "${filtered.size}", ElectricBlue, modifier = Modifier.weight(1f))
+        MetricTile("Win Rate", "${"%.0f".format(winRate)}%", if (winRate >= 50) ProfitEmerald else WarningAmber, modifier = Modifier.weight(1f))
+        MetricTile("Net PnL", "${if (netPnl >= 0) "+" else ""}${"%.2f".format(netPnl)}", if (netPnl >= 0) ProfitEmerald else LossCrimson, subtitle = "Fees $${"%.2f".format(totalFees)}", modifier = Modifier.weight(1f))
+      }
+      Spacer(Modifier.height(10.dp))
+      OutlinedTextField(
+        value = symbolQuery,
+        onValueChange = { symbolQuery = it },
+        label = { Text("Filter by Spot pair (e.g. BTCUSDT)") },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("history_symbol_filter")
+      )
+      Spacer(Modifier.height(8.dp))
+      Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
         listOf("ALL", "PAPER", "TESTNET", "LIVE").forEach { m ->
           FilterChip(selected = modeFilter == m, onClick = { modeFilter = m }, label = { Text(m) })
         }
@@ -110,7 +142,7 @@ fun TradingHistoryScreen(
           Spacer(Modifier.height(6.dp))
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
-              text = "Qty ${"%.5f".format(trade.quantity)} @ $${"%.2f".format(trade.price)}",
+              text = "Qty ${"%.5f".format(trade.quantity)} @ ${formatCryptoPrice(trade.price)}",
               style = MaterialTheme.typography.bodyMedium,
               color = TextSecondary
             )
@@ -132,6 +164,16 @@ fun AiDecisionLogsScreen(
   decisions: List<AiDecisionLog>,
   strings: AppStrings
 ) {
+  var statusFilter by remember { mutableStateOf("ALL") }
+  val filtered = decisions.filter { d ->
+    when (statusFilter) {
+      "APPROVED" -> d.riskApproved
+      "NO_TRADE" -> d.action == "NO_TRADE" || d.action == "HOLD"
+      "BLOCKED" -> !d.riskApproved && d.action != "NO_TRADE" && d.action != "HOLD"
+      else -> true
+    }
+  }
+
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
@@ -140,20 +182,29 @@ fun AiDecisionLogsScreen(
     item {
       Text(strings.screenAiDecisionLogs, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
       Text(
-        text = "Persistent Firestore trading memory: approved trades, NO_TRADE pauses, and rejected proposals.",
+        text = "Persistent Firestore trading memory: approved trades, NO_TRADE pauses, and deterministic risk audits.",
         style = MaterialTheme.typography.bodyMedium,
         color = TextSecondary
       )
+      Spacer(Modifier.height(8.dp))
+      Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        listOf("ALL", "APPROVED", "NO_TRADE", "BLOCKED").forEach { f ->
+          FilterChip(selected = statusFilter == f, onClick = { statusFilter = f }, label = { Text(f) })
+        }
+      }
     }
 
-    if (decisions.isEmpty()) {
+    if (filtered.isEmpty()) {
       item {
         GlassSurfaceCard {
           Text(strings.noDataYet, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
         }
       }
     } else {
-      items(decisions, key = { it.id }) { dec ->
+      items(filtered, key = { it.id }) { dec ->
         val badgeColor = when {
           dec.riskApproved -> ProfitEmerald
           dec.action == "NO_TRADE" || dec.action == "HOLD" -> ElectricBlue
@@ -172,6 +223,12 @@ fun AiDecisionLogsScreen(
             )
           }
           Spacer(Modifier.height(6.dp))
+          Text(
+            text = "Entry ${formatCryptoPrice(dec.entryPrice)}  •  SL ${formatCryptoPrice(dec.stopLoss)}  •  TP ${formatCryptoPrice(dec.takeProfit)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextMuted
+          )
+          Spacer(Modifier.height(4.dp))
           Text(dec.technicalSummary, style = MaterialTheme.typography.labelMedium, color = ElectricBlue)
           Spacer(Modifier.height(4.dp))
           Text(dec.reasoning, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
@@ -240,6 +297,12 @@ fun BinanceConnectionScreen(
         }
         Spacer(Modifier.height(10.dp))
         Text(strings.binanceSpotOnlyNote, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        Spacer(Modifier.height(6.dp))
+        Text(
+          text = "Checklist: 1) Enable Reading & Spot Trading only  2) Keep Withdrawals, Margin & Futures unchecked  3) Keys are AES-256-GCM encrypted in Firestore Vault.",
+          style = MaterialTheme.typography.labelSmall,
+          color = TextMuted
+        )
         Spacer(Modifier.height(8.dp))
         Text(
           text = if (binanceStatus.connected) {
@@ -389,10 +452,18 @@ fun AiAgentConfigScreen(
 
     item {
       GlassSurfaceCard(borderColor = ElectricPurple.copy(alpha = 0.5f)) {
-        StatusPill(
-          text = "${aiConfig.connectionStatus} (${aiConfig.lastLatencyMs} ms)",
-          color = if (aiConfig.connectionStatus == "CONNECTED") ProfitEmerald else ElectricBlue
-        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          StatusPill(
+            text = "${aiConfig.connectionStatus} (${aiConfig.lastLatencyMs} ms)",
+            color = if (aiConfig.connectionStatus == "CONNECTED") ProfitEmerald else ElectricBlue,
+            pulse = aiConfig.connectionStatus == "CONNECTED"
+          )
+          StatusPill("Auto-Failover Ready", ElectricBlue)
+        }
         Spacer(Modifier.height(8.dp))
         Text(strings.aiAgentSecurityNote, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
         Spacer(Modifier.height(10.dp))
@@ -410,11 +481,19 @@ fun AiAgentConfigScreen(
       GlassSurfaceCard {
         Text("AI Agent Reasoning Engine", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
           FilterChip(
             selected = modelId == "gemini-4-hydrogen",
             onClick = { modelId = "gemini-4-hydrogen" },
             label = { Text("Gemini 4 Hydrogen") }
+          )
+          FilterChip(
+            selected = modelId == "gemini-3.8-flash",
+            onClick = { modelId = "gemini-3.8-flash" },
+            label = { Text("3.8 Flash") }
           )
           FilterChip(
             selected = modelId == "gemini-3.5-flash-lite",
@@ -422,6 +501,12 @@ fun AiAgentConfigScreen(
             label = { Text("3.5 Flash-Lite") }
           )
         }
+        Spacer(Modifier.height(6.dp))
+        Text(
+          text = "Primary model uses automatic 25s -> 35s transient failover to gemini-3.5-flash-lite so built APKs never hang on rate spikes.",
+          style = MaterialTheme.typography.labelSmall,
+          color = TextMuted
+        )
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(
           value = modelId,
@@ -438,7 +523,7 @@ fun AiAgentConfigScreen(
         Slider(value = minConfidence, onValueChange = { minConfidence = it }, valueRange = 0.55f..0.95f)
 
         Text("Scan Cadence: ${intervalSec.toInt()}s", style = MaterialTheme.typography.labelMedium)
-        Slider(value = intervalSec, onValueChange = { intervalSec = it }, valueRange = 15f..600f)
+        Slider(value = intervalSec, onValueChange = { intervalSec = it }, valueRange = 20f..600f)
 
         Row(
           modifier = Modifier.fillMaxWidth(),

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -48,7 +50,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -58,6 +59,7 @@ import com.example.data.model.TradingConfig
 import com.example.data.model.UserProfile
 import com.example.domain.AppStrings
 import com.example.ui.components.GlassSurfaceCard
+import com.example.ui.components.MetricTile
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.DarkNavySurface
@@ -66,6 +68,7 @@ import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
 import com.example.ui.theme.LossCrimson
 import com.example.ui.theme.ProfitEmerald
+import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WarningAmber
 
@@ -126,10 +129,23 @@ fun CapitalManagementScreen(
   tradingConfig: TradingConfig,
   strings: AppStrings,
   onSaveConfig: (TradingConfig) -> Unit,
-  onToggleLiveUnlock: (Boolean) -> Unit
+  onToggleLiveUnlock: (Boolean) -> Unit,
+  binanceConnected: Boolean = false,
+  realBinanceFreeUsdt: Double = 0.0,
+  realBinanceTotalSpotUsdt: Double = 0.0,
+  onSyncFromBinance: () -> Unit = {},
+  onResetToZero: () -> Unit = {},
+  onOpenBinanceConnection: () -> Unit = {},
+  onValidationError: (String) -> Unit = {}
 ) {
   var allocationText by remember(tradingConfig.allocatedCapitalUsdt) {
-    mutableStateOf(tradingConfig.allocatedCapitalUsdt.toInt().toString())
+    mutableStateOf(
+      if (tradingConfig.allocatedCapitalUsdt <= 0.0) {
+        "0"
+      } else {
+        "%.2f".format(tradingConfig.allocatedCapitalUsdt).trimEnd('0').trimEnd('.')
+      }
+    )
   }
   var maxExposurePct by remember(tradingConfig.maxExposurePct) {
     mutableFloatStateOf(tradingConfig.maxExposurePct.toFloat())
@@ -145,30 +161,73 @@ fun CapitalManagementScreen(
     }
 
     item {
+      GlassSurfaceCard(borderColor = if (binanceConnected) ProfitEmerald.copy(alpha = 0.5f) else WarningAmber.copy(alpha = 0.45f)) {
+        Text("Real Binance Spot Balance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        if (binanceConnected) {
+          Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            MetricTile("Free USDT", "$${"%,.2f".format(realBinanceFreeUsdt)}", ElectricBlue, modifier = Modifier.weight(1f))
+            MetricTile("Total Spot Equity", "$${"%,.2f".format(realBinanceTotalSpotUsdt)}", ProfitEmerald, modifier = Modifier.weight(1f))
+          }
+          Spacer(Modifier.height(10.dp))
+          Button(
+            onClick = onSyncFromBinance,
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sync_real_binance_capital_button"),
+            colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = DeepBlack),
+            shape = RoundedCornerShape(14.dp)
+          ) {
+            Text("Use Real Binance Free USDT ($${"%,.2f".format(realBinanceFreeUsdt)})", fontWeight = FontWeight.Bold)
+          }
+        } else {
+          Text(
+            text = "Binance Spot API is not linked yet. Connect your read/trade Spot API key on your Cloud Run backend to sync your real USDT wallet balance automatically (zero fake defaults).",
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary
+          )
+          Spacer(Modifier.height(10.dp))
+          OutlinedButton(
+            onClick = onOpenBinanceConnection,
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+          ) {
+            Text(strings.screenBinanceConnection)
+          }
+        }
+      }
+    }
+
+    item {
       GlassSurfaceCard {
         Text("Allocated Bot Capital (USDT)", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
-        Text("The autonomous trading engine will never exceed this capital ceiling.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        Text("Exact maximum USDT capital the autonomous engine may deploy. Never exceeds this limit.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(
           value = allocationText,
           onValueChange = { v -> allocationText = v.filter { it.isDigit() || it == '.' } },
-          label = { Text("Capital Limit (USDT, min 10)") },
+          label = { Text("Exact Capital Limit (USDT, min 10 to trade or 0 to clear)") },
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("capital_allocation_input")
         )
         Spacer(Modifier.height(12.dp))
-        Text("Max Portfolio Exposure: ${maxExposurePct.toInt()}%", style = MaterialTheme.typography.labelMedium)
+        val capVal = allocationText.toDoubleOrNull() ?: 0.0
+        Text(
+          text = "Max Portfolio Exposure: ${maxExposurePct.toInt()}% ($${"%,.2f".format(capVal * maxExposurePct / 100.0)} USDT)",
+          style = MaterialTheme.typography.labelMedium
+        )
         Slider(value = maxExposurePct, onValueChange = { maxExposurePct = it }, valueRange = 10f..100f)
 
         Spacer(Modifier.height(12.dp))
         Button(
           onClick = {
-            val amount = (allocationText.toDoubleOrNull() ?: 1000.0).coerceIn(10.0, 10_000_000.0)
+            val parsed = allocationText.toDoubleOrNull()
+            if (parsed == null || (parsed > 0.0 && parsed < 10.0)) {
+              onValidationError("Enter 0 to clear capital or at least 10 USDT (Binance Spot minimum).")
+              return@Button
+            }
             onSaveConfig(
               tradingConfig.copy(
-                allocatedCapitalUsdt = amount,
+                allocatedCapitalUsdt = parsed.coerceIn(0.0, 10_000_000.0),
                 maxExposurePct = maxExposurePct.toDouble()
               )
             )
@@ -178,6 +237,13 @@ fun CapitalManagementScreen(
           shape = RoundedCornerShape(14.dp)
         ) {
           Text(strings.saveSettings, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+          onClick = onResetToZero,
+          modifier = Modifier.fillMaxWidth().height(46.dp).testTag("reset_capital_zero_button")
+        ) {
+          Text("Reset Allocation to $0.00 USDT")
         }
       }
     }
@@ -237,6 +303,9 @@ fun RiskManagementScreen(
     mutableStateOf(tradingConfig.stopSafetyPolicy)
   }
 
+  val riskDollar = tradingConfig.allocatedCapitalUsdt * (maxRiskPerTrade / 100.0)
+  val dailyBreakerDollar = tradingConfig.allocatedCapitalUsdt * (maxDailyLoss / 100.0)
+
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
@@ -244,6 +313,13 @@ fun RiskManagementScreen(
   ) {
     item {
       Text(strings.screenRiskManagement, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    }
+
+    item {
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        MetricTile("Max Risk / Trade", "$${"%.2f".format(riskDollar)}", WarningAmber, modifier = Modifier.weight(1f))
+        MetricTile("Daily Circuit Breaker", "-$${"%.2f".format(dailyBreakerDollar)}", LossCrimson, modifier = Modifier.weight(1f))
+      }
     }
 
     item {
@@ -267,7 +343,10 @@ fun RiskManagementScreen(
         Spacer(Modifier.height(8.dp))
         Text("STOP AI Position Safety Policy", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
           listOf("KEEP_SL_TP", "HOLD_MANUAL", "CLOSE_ALL_MARKET").forEach { pol ->
             FilterChip(
               selected = safetyPolicy == pol,
@@ -316,10 +395,12 @@ fun SettingsScreen(
   onSaveBackendUrl: (String) -> Unit,
   onRunWalkForward: (String, String) -> Unit,
   onPromoteBacktest: (String) -> Unit,
-  onSignOut: () -> Unit
+  onSignOut: () -> Unit,
+  watchlistPairs: List<String> = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT")
 ) {
   var urlInput by remember(backendUrl) { mutableStateOf(backendUrl) }
   var btSymbol by remember { mutableStateOf("BTCUSDT") }
+  var btTimeframe by remember { mutableStateOf("1h") }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -357,6 +438,12 @@ fun SettingsScreen(
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("backend_url_input")
         )
+        Spacer(Modifier.height(4.dp))
+        Text(
+          text = "Optional for Paper Trading; required for Binance Testnet & Live Spot execution.",
+          style = MaterialTheme.typography.labelSmall,
+          color = TextMuted
+        )
         Spacer(Modifier.height(10.dp))
         Button(
           onClick = { onSaveBackendUrl(urlInput) },
@@ -381,14 +468,23 @@ fun SettingsScreen(
           color = TextSecondary
         )
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          listOf("BTCUSDT", "ETHUSDT", "SOLUSDT").forEach { sym ->
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          watchlistPairs.ifEmpty { listOf("BTCUSDT", "ETHUSDT", "SOLUSDT") }.forEach { sym ->
             FilterChip(selected = btSymbol == sym, onClick = { btSymbol = sym }, label = { Text(sym) })
+          }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          listOf("15m", "1h", "4h", "1d").forEach { tf ->
+            FilterChip(selected = btTimeframe == tf, onClick = { btTimeframe = tf }, label = { Text(tf) })
           }
         }
         Spacer(Modifier.height(10.dp))
         Button(
-          onClick = { onRunWalkForward(btSymbol, "1h") },
+          onClick = { onRunWalkForward(btSymbol, btTimeframe) },
           enabled = !isBusy,
           modifier = Modifier.fillMaxWidth().height(50.dp).testTag("run_walk_forward_button"),
           colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = DeepBlack)

@@ -1,5 +1,6 @@
 package com.example.domain
 
+import android.graphics.Bitmap
 import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -22,13 +23,16 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class AiMarketCandidate(
   val symbol: String,
   val lastPrice: Double,
   val change24hPct: Double,
   val quoteVolumeUsdt: Double,
-  val indicators: IndicatorSnapshot
+  val indicators: IndicatorSnapshot,
+  val higherTimeframeBias: String = "NEUTRAL"
 )
 
 data class AiTradeProposal(
@@ -46,11 +50,44 @@ data class AiTradeProposal(
   val latencyMs: Long
 )
 
+data class ChartVisionAnalysis(
+  val symbol: String,
+  val marketType: String,
+  val detectedPrice: Double,
+  val detectedMa60: Double,
+  val action: String,
+  val spotExecutionAction: String,
+  val confidence: Double,
+  val entryPrice: Double,
+  val stopLoss: Double,
+  val takeProfit: Double,
+  val riskRewardRatio: Double,
+  val supportLevel: Double,
+  val resistanceLevel: Double,
+  val patternDetected: String,
+  val volumeAnalysis: String,
+  val invalidationCondition: String,
+  val reasoning: String,
+  val geometryVerified: Boolean,
+  val validationNote: String,
+  val modelUsed: String,
+  val latencyMs: Long,
+  val liveBinanceMatched: Boolean = false
+)
+
 data class AiConnectivityResult(
   val ok: Boolean,
   val latencyMs: Long,
   val modelUsed: String,
   val message: String
+)
+
+data class AgentChatMessage(
+  val id: String,
+  val isUser: Boolean,
+  val text: String,
+  val modelUsed: String = "",
+  val timestampMs: Long = System.currentTimeMillis()
 )
 
 class AutonomousAiAgent {
@@ -60,6 +97,7 @@ class AutonomousAiAgent {
     const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
     private const val PRIMARY_TIMEOUT_MS = 25_000L
     private const val FALLBACK_TIMEOUT_MS = 35_000L
+    private const val MAX_IMAGE_DIMENSION = 1600
 
     private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
     private val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -72,7 +110,9 @@ class AutonomousAiAgent {
       "quota",
       "rate limit",
       "too many requests",
-      "deadline exceeded"
+      "deadline exceeded",
+      "timed out",
+      "timeout"
     )
 
     fun sanitizeSupportedModel(raw: String): String {
@@ -92,26 +132,61 @@ class AutonomousAiAgent {
         else -> ThinkingLevel.LOW
       }
     }
+
+    fun downscaleForVision(bitmap: Bitmap): Bitmap {
+      val maxDim = max(bitmap.width, bitmap.height)
+      if (maxDim <= MAX_IMAGE_DIMENSION) return bitmap
+      val scale = MAX_IMAGE_DIMENSION.toFloat() / maxDim.toFloat()
+      val targetW = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+      val targetH = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+      return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+    }
   }
 
   private val tradeProposalSchema = Schema.obj(
     properties = mapOf(
       "action" to Schema.enumeration(
         values = listOf("BUY", "SELL", "HOLD", "NO_TRADE"),
-        description = "Spot trading action. Choose NO_TRADE whenever setup quality or R:R is unfavorable."
+        description = "Spot trading action. Choose NO_TRADE whenever setup quality, multi-timeframe alignment, or R:R is unfavorable."
       ),
       "symbol" to Schema.string(description = "Selected Binance Spot symbol such as BTCUSDT"),
       "confidence" to Schema.double(description = "Confidence score from 0.0 to 1.0"),
       "entryPrice" to Schema.double(description = "Exact Spot market entry price from telemetry"),
-      "stopLoss" to Schema.double(description = "Deterministic stop-loss price"),
-      "takeProfit" to Schema.double(description = "Deterministic take-profit target price"),
+      "stopLoss" to Schema.double(description = "Deterministic stop-loss price strictly below entry for BUY"),
+      "takeProfit" to Schema.double(description = "Deterministic take-profit target price strictly above entry for BUY"),
       "positionFraction" to Schema.double(description = "Fraction of allocated capital between 0.0 and 0.45"),
-      "technicalSummary" to Schema.string(description = "Concise indicator telemetry breakdown"),
-      "reasoning" to Schema.string(description = "Clear explanation of opportunity comparison, liquidity, and risk"),
+      "technicalSummary" to Schema.string(description = "Concise multi-timeframe indicator telemetry breakdown"),
+      "reasoning" to Schema.string(description = "Clear explanation of opportunity comparison, liquidity, confluence, and risk"),
       "rejectedPairs" to Schema.array(
         items = Schema.string(),
         description = "Other scanned symbols that were passed over and why"
       )
+    )
+  )
+
+  private val chartVisionSchema = Schema.obj(
+    properties = mapOf(
+      "symbol" to Schema.string(description = "Normalized ticker symbol read from chart, e.g. BNBUSDT or HOMEUSDT"),
+      "marketType" to Schema.enumeration(
+        values = listOf("SPOT", "PERP"),
+        description = "SPOT if Spot/Convert UI is visible; PERP if Perp/Long/Short/Mark Price is visible."
+      ),
+      "detectedPrice" to Schema.double(description = "Last/current asset price read directly from chart"),
+      "detectedMa60" to Schema.double(description = "MA60 or primary moving average line value visible on chart, or 0 if absent"),
+      "action" to Schema.enumeration(
+        values = listOf("BUY", "SELL", "LONG", "SHORT", "NO_TRADE"),
+        description = "Directional verdict: use BUY/SELL for SPOT setups, LONG/SHORT for PERP setups, or NO_TRADE if trend/R:R is weak or unclear."
+      ),
+      "confidence" to Schema.double(description = "Calibrated conviction from 0.0 to 1.0 based on price structure, MA slope, and volume."),
+      "entryPrice" to Schema.double(description = "Optimal entry price (for NO_TRADE use current price)"),
+      "stopLoss" to Schema.double(description = "Strict invalidation stop-loss price above/below structure"),
+      "takeProfit" to Schema.double(description = "Realistic high-probability target price"),
+      "supportLevel" to Schema.double(description = "Nearest visible structural support level"),
+      "resistanceLevel" to Schema.double(description = "Nearest visible overhead resistance level"),
+      "patternDetected" to Schema.string(description = "Price action pattern observed (e.g., Breakdown below falling MA60, Lower Highs, Bullish Reclaim)"),
+      "volumeAnalysis" to Schema.string(description = "Volume spike/fade and MA(5)/MA(10) volume behavior visible in the histogram"),
+      "invalidationCondition" to Schema.string(description = "Exact price close/reclaim condition that invalidates this thesis"),
+      "reasoning" to Schema.string(description = "Detailed, disciplined quantitative explanation referencing exact chart prices, MA60, 24h High/Low, and volume.")
     )
   )
 
@@ -130,6 +205,14 @@ class AutonomousAiAgent {
     createStructuredModel(FALLBACK_MODEL)
   }
 
+  private val primaryChartModel by lazy {
+    createChartVisionModel(DEFAULT_PRIMARY_MODEL)
+  }
+
+  private val fallbackChartModel by lazy {
+    createChartVisionModel(FALLBACK_MODEL)
+  }
+
   private val primaryAnalystModel by lazy {
     createAnalystModel(DEFAULT_PRIMARY_MODEL)
   }
@@ -138,19 +221,53 @@ class AutonomousAiAgent {
     createAnalystModel(FALLBACK_MODEL)
   }
 
+  private val primaryPingModel by lazy {
+    createPingModel(DEFAULT_PRIMARY_MODEL)
+  }
+
+  private val fallbackPingModel by lazy {
+    createPingModel(FALLBACK_MODEL)
+  }
+
   private fun agentSystemInstruction(): Content = content {
     text(
-      "You are the Autonomous AI Trading Agent for NEMOTRADE AI, an institutional cryptocurrency Spot quantitative analyst.\n" +
+      "You are the Autonomous AI Trading Agent for NEMOTRADE AI, an institutional cryptocurrency quantitative analyst with zero tolerance for errors or guesswork.\n" +
         "Strict rules:\n" +
-        "1. Binance Spot market ONLY — never propose futures, margin, short selling, or leverage.\n" +
-        "2. Compare all provided trading pairs across EMA trend alignment, RSI momentum, ATR volatility, 24h liquidity, and open positions.\n" +
-        "3. Capital preservation comes first: choose NO_TRADE whenever risk/reward, trend clarity, or liquidity is weak.\n" +
-        "4. Use exact prices from the live telemetry provided; never fabricate prices.\n" +
-        "5. Never ask for or output API keys or secrets."
+        "1. Automated execution in NEMOTRADE AI uses Binance Spot ONLY (BUY/SELL/NO_TRADE — never short or trade futures automatically).\n" +
+        "2. When analyzing Spot market telemetry, compare all pairs across EMA 9/21/50 trend stack, Higher-Timeframe bias, MACD histogram, RSI momentum, Bollinger Bands, ATR volatility, Quant Score, and 24h liquidity.\n" +
+        "3. Never chase overextended pumps against falling moving averages or lower-high breakdowns: capital preservation comes first — select NO_TRADE whenever setup quality or R:R < 1.8.\n" +
+        "4. Every BUY must strictly obey StopLoss < EntryPrice < TakeProfit; every SHORT/SELL setup must strictly obey TakeProfit < EntryPrice < StopLoss.\n" +
+        "5. Never fabricate prices or ask for/output API keys or secrets."
     )
   }
 
-  private fun createStructuredModel(modelName: String, temperature: Float = 0.2f): GenerativeModel {
+  private fun chartVisionSystemInstruction(): Content = content {
+    text(
+      "You are the NEMOTRADE AI Vision Quant Engine — an institutional chart-reading trading specialist.\n" +
+        "Analyze trading chart screenshots with extreme precision:\n" +
+        "1. Read the exact symbol, whether it is SPOT or PERP (check Perp badge, Mark Price, Long/Short vs Spot/Convert buttons), Last Price, MA60 value, 24h High/Low, price curve slope, lower highs/higher lows, and volume bars.\n" +
+        "2. Check if price is above or below MA60, whether volume spikes occurred on red sell-offs or green breakouts, and whether a bounce is weak or strong.\n" +
+        "3. On SPOT charts, valid active trades are BUY (only if reclaiming MA60 / bullish structure with clean R:R) or SELL/NO_TRADE (never invent SHORT execution for Spot). On PERP charts, decide LONG, SHORT, or NO_TRADE with surgical SL/TP levels anchored above/below MA60 and swing extremes.\n" +
+        "4. Geometry MUST be mathematically exact: BUY/LONG => StopLoss < EntryPrice < TakeProfit; SHORT/SELL => TakeProfit < EntryPrice < StopLoss; R:R >= 1.6."
+    )
+  }
+
+  private fun createPingModel(modelName: String): GenerativeModel {
+    val safeName = sanitizeSupportedModel(modelName)
+    return Firebase.ai.generativeModel(
+      modelName = safeName,
+      generationConfig = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = healthPingSchema
+        maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+          thinkingLevel = thinkingLevelFor(safeName)
+        }
+      }
+    )
+  }
+
+  private fun createStructuredModel(modelName: String, temperature: Float = 0.15f): GenerativeModel {
     val safeName = sanitizeSupportedModel(modelName)
     return Firebase.ai.generativeModel(
       modelName = safeName,
@@ -167,13 +284,30 @@ class AutonomousAiAgent {
     )
   }
 
+  private fun createChartVisionModel(modelName: String): GenerativeModel {
+    val safeName = sanitizeSupportedModel(modelName)
+    return Firebase.ai.generativeModel(
+      modelName = safeName,
+      generationConfig = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = chartVisionSchema
+        maxOutputTokens = 4096
+        temperature = 0.1f
+        thinkingConfig = thinkingConfig {
+          thinkingLevel = thinkingLevelFor(safeName)
+        }
+      },
+      systemInstruction = chartVisionSystemInstruction()
+    )
+  }
+
   private fun createAnalystModel(modelName: String): GenerativeModel {
     val safeName = sanitizeSupportedModel(modelName)
     return Firebase.ai.generativeModel(
       modelName = safeName,
       generationConfig = generationConfig {
         maxOutputTokens = 4096
-        temperature = 0.25f
+        temperature = 0.2f
         thinkingConfig = thinkingConfig {
           thinkingLevel = thinkingLevelFor(safeName)
         }
@@ -184,12 +318,12 @@ class AutonomousAiAgent {
 
   private fun isTransientAiFailure(e: Exception): Boolean {
     if (e is RequestTimeoutException || e is QuotaExceededException) return true
+    val msg = e.message.orEmpty().lowercase()
+    if ("app check" in msg || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) return false
     if (e is ServerException) {
-      val msg = e.message.orEmpty().lowercase()
-      if ("app check" in msg || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) return false
       return TRANSIENT_HTTP_REGEX.containsMatchIn(msg) || TRANSIENT_PHRASES.any { it in msg }
     }
-    return false
+    return TRANSIENT_HTTP_REGEX.containsMatchIn(msg) || TRANSIENT_PHRASES.any { it in msg }
   }
 
   private suspend fun <T> runWithFallback(
@@ -198,6 +332,9 @@ class AutonomousAiAgent {
     primaryName: String,
     block: suspend (GenerativeModel, String) -> T
   ): T {
+    if (primaryName == FALLBACK_MODEL) {
+      return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, FALLBACK_MODEL) }
+    }
     try {
       return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary, primaryName) }
     } catch (e: TimeoutCancellationException) {
@@ -215,28 +352,8 @@ class AutonomousAiAgent {
   suspend fun verifyConnectivity(configuredModel: String): AiConnectivityResult {
     val primaryName = sanitizeSupportedModel(configuredModel)
     val start = System.currentTimeMillis()
-    val pingPrimary = Firebase.ai.generativeModel(
-      modelName = primaryName,
-      generationConfig = generationConfig {
-        responseMimeType = "application/json"
-        responseSchema = healthPingSchema
-        maxOutputTokens = 1024
-        thinkingConfig = thinkingConfig {
-          thinkingLevel = thinkingLevelFor(primaryName)
-        }
-      }
-    )
-    val pingFallback = Firebase.ai.generativeModel(
-      modelName = FALLBACK_MODEL,
-      generationConfig = generationConfig {
-        responseMimeType = "application/json"
-        responseSchema = healthPingSchema
-        maxOutputTokens = 1024
-        thinkingConfig = thinkingConfig {
-          thinkingLevel = ThinkingLevel.MINIMAL
-        }
-      }
-    )
+    val pingPrimary = if (primaryName == DEFAULT_PRIMARY_MODEL) primaryPingModel else createPingModel(primaryName)
+    val pingFallback = fallbackPingModel
 
     val (modelUsed, raw) = runWithFallback(pingPrimary, pingFallback, primaryName) { model, name ->
       val buf = StringBuilder()
@@ -256,6 +373,126 @@ class AutonomousAiAgent {
       latencyMs = latency,
       modelUsed = modelUsed,
       message = "AI Agent active ($modelUsed • $status in ${latency}ms)"
+    )
+  }
+
+  suspend fun analyzeChartScreenshot(
+    bitmap: Bitmap,
+    userNote: String,
+    liveTickerContext: String,
+    minConfidence: Double,
+    minRiskRewardRatio: Double,
+    configuredModel: String
+  ): ChartVisionAnalysis {
+    val primaryName = sanitizeSupportedModel(configuredModel)
+    val primary = if (primaryName == DEFAULT_PRIMARY_MODEL) primaryChartModel else createChartVisionModel(primaryName)
+    val scaledBitmap = downscaleForVision(bitmap)
+
+    val instruction = buildString {
+      appendLine("Inspect this Binance/trading chart screenshot carefully and produce a zero-error directional verdict.")
+      if (userNote.isNotBlank()) {
+        appendLine("Trader Context Note: $userNote")
+      }
+      if (liveTickerContext.isNotBlank()) {
+        appendLine("Live Binance Spot Telemetry Match:\n$liveTickerContext")
+      }
+      appendLine("Minimum confidence threshold: $minConfidence | Minimum R:R threshold: $minRiskRewardRatio")
+      appendLine("Verify exact price vs MA60 slope, 24h High/Low position, lower highs/higher lows, and volume bars before deciding BUY, SELL, LONG, SHORT, or NO_TRADE.")
+    }
+
+    val prompt = content {
+      image(scaledBitmap)
+      text(instruction)
+    }
+
+    val start = System.currentTimeMillis()
+    val (modelUsed, jsonText) = runWithFallback(primary, fallbackChartModel, primaryName) { model, usedName ->
+      val buf = StringBuilder()
+      model.generateContentStream(prompt).collect { chunk ->
+        buf.append(chunk.text.orEmpty())
+      }
+      usedName to buf.toString()
+    }
+    val latencyMs = System.currentTimeMillis() - start
+
+    if (jsonText.isBlank()) {
+      throw IllegalStateException("Vision AI Agent returned an empty response.")
+    }
+
+    val json = JSONObject(jsonText)
+    val rawSymbol = json.optString("symbol", "UNKNOWN").uppercase().replace("/", "").trim()
+    val rawMarketType = json.optString("marketType", "SPOT").uppercase().let {
+      if (it == "PERP") "PERP" else "SPOT"
+    }
+    val detectedPrice = json.optDouble("detectedPrice", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    val detectedMa60 = json.optDouble("detectedMa60", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    var action = json.optString("action", "NO_TRADE").uppercase().trim()
+    val confidence = json.optDouble("confidence", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
+    val entryPrice = json.optDouble("entryPrice", detectedPrice).takeIf { it.isFinite() && it > 0.0 } ?: detectedPrice
+    val stopLoss = json.optDouble("stopLoss", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val takeProfit = json.optDouble("takeProfit", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val supportLevel = json.optDouble("supportLevel", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val resistanceLevel = json.optDouble("resistanceLevel", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+
+    val effectiveMinRr = minRiskRewardRatio.coerceAtLeast(1.5)
+    val geo = DeterministicRiskValidator.validateDirectionalGeometry(
+      action = action,
+      entryPrice = entryPrice,
+      stopLoss = stopLoss,
+      takeProfit = takeProfit,
+      minRiskRewardRatio = effectiveMinRr
+    )
+
+    var geometryVerified = geo.valid
+    var validationNote = geo.reason
+
+    if (action != "NO_TRADE") {
+      if (!geo.valid) {
+        action = "NO_TRADE"
+        geometryVerified = false
+        validationNote = "Safety Override -> NO_TRADE: ${geo.reason}"
+      } else if (confidence < minConfidence) {
+        action = "NO_TRADE"
+        geometryVerified = false
+        validationNote = "Confidence Gate -> NO_TRADE: ${(confidence * 100).toInt()}% < ${(minConfidence * 100).toInt()}% threshold."
+      }
+    }
+
+    val spotExecutionAction = when {
+      rawMarketType == "PERP" -> "NO_TRADE"
+      action == "LONG" -> "BUY"
+      action == "SHORT" -> "NO_TRADE"
+      action in listOf("BUY", "SELL") -> action
+      else -> "NO_TRADE"
+    }
+
+    if (rawMarketType == "PERP" && (action == "LONG" || action == "SHORT")) {
+      validationNote = "$validationNote | Perp signal (Spot execution disabled for safety)."
+    }
+
+    return ChartVisionAnalysis(
+      symbol = rawSymbol,
+      marketType = rawMarketType,
+      detectedPrice = detectedPrice,
+      detectedMa60 = detectedMa60,
+      action = action,
+      spotExecutionAction = spotExecutionAction,
+      confidence = confidence,
+      entryPrice = entryPrice,
+      stopLoss = stopLoss,
+      takeProfit = takeProfit,
+      riskRewardRatio = geo.riskRewardRatio,
+      supportLevel = supportLevel,
+      resistanceLevel = resistanceLevel,
+      patternDetected = json.optString("patternDetected", "Price action structure evaluated"),
+      volumeAnalysis = json.optString("volumeAnalysis", "Volume histogram evaluated"),
+      invalidationCondition = json.optString("invalidationCondition", "Close past Stop-Loss invalidates thesis."),
+      reasoning = json.optString("reasoning", "Chart vision evaluation completed."),
+      geometryVerified = geometryVerified,
+      validationNote = validationNote,
+      modelUsed = modelUsed,
+      latencyMs = latencyMs,
+      liveBinanceMatched = liveTickerContext.isNotBlank()
     )
   }
 
@@ -306,10 +543,22 @@ class AutonomousAiAgent {
                 put("quoteVolumeUsdt", c.quoteVolumeUsdt)
                 put("ema9", c.indicators.ema9)
                 put("ema21", c.indicators.ema21)
+                put("ema50", c.indicators.ema50)
                 put("rsi14", c.indicators.rsi14)
+                put("macdLine", c.indicators.macdLine)
+                put("macdSignal", c.indicators.macdSignal)
+                put("macdHistogram", c.indicators.macdHistogram)
+                put("bbUpper", c.indicators.bbUpper)
+                put("bbLower", c.indicators.bbLower)
+                put("bbPercentB", c.indicators.bbPercentB)
                 put("atr14", c.indicators.atr14)
+                put("atrPct", c.indicators.atrPct)
+                put("recentSupport", c.indicators.recentSupport)
+                put("recentResistance", c.indicators.recentResistance)
                 put("volumeRatio", c.indicators.volumeRatio)
+                put("quantScore", c.indicators.quantScore)
                 put("trendBias", c.indicators.trendBias)
+                put("higherTimeframeBias", c.higherTimeframeBias)
               }
             )
           }
@@ -317,7 +566,7 @@ class AutonomousAiAgent {
       )
     }
 
-    val prompt = "Analyze the live Binance Spot market telemetry below. Compare every pair, determine whether a high-conviction Spot entry or exit exists (or NO_TRADE if unfavorable), and return structured JSON matching the schema.\n$payload"
+    val prompt = "Analyze the multi-timeframe Binance Spot quantitative telemetry below. Compare every pair across EMA alignment, higherTimeframeBias, MACD histogram, RSI, Bollinger Bands, Quant Score (-100..+100), and volume liquidity. Only propose BUY if confluence is high and StopLoss < EntryPrice < TakeProfit; otherwise choose NO_TRADE.\n$payload"
 
     val start = System.currentTimeMillis()
     val (modelUsed, jsonText) = runWithFallback(primary, fallback, primaryName) { model, usedName ->
@@ -341,16 +590,32 @@ class AutonomousAiAgent {
       emptyList()
     }
 
+    var action = json.optString("action", "NO_TRADE").uppercase().trim()
+    val symbol = json.optString("symbol", candidates.firstOrNull()?.symbol ?: "BTCUSDT").uppercase().trim()
+    val confidence = json.optDouble("confidence", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
+    val entryPrice = json.optDouble("entryPrice", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val stopLoss = json.optDouble("stopLoss", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val takeProfit = json.optDouble("takeProfit", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    var reasoning = json.optString("reasoning", "AI quantitative evaluation complete.")
+
+    if (action == "BUY" && entryPrice > 0.0) {
+      val geo = DeterministicRiskValidator.validateDirectionalGeometry("BUY", entryPrice, stopLoss, takeProfit, 1.2)
+      if (!geo.valid && allowNoTrade) {
+        action = "NO_TRADE"
+        reasoning = "Self-check halted BUY (${geo.reason}). $reasoning"
+      }
+    }
+
     return AiTradeProposal(
-      action = json.optString("action", "NO_TRADE"),
-      symbol = json.optString("symbol", candidates.firstOrNull()?.symbol ?: "BTCUSDT"),
-      confidence = json.optDouble("confidence", 0.0).coerceIn(0.0, 1.0),
-      entryPrice = json.optDouble("entryPrice", 0.0).coerceAtLeast(0.0),
-      stopLoss = json.optDouble("stopLoss", 0.0).coerceAtLeast(0.0),
-      takeProfit = json.optDouble("takeProfit", 0.0).coerceAtLeast(0.0),
-      positionFraction = json.optDouble("positionFraction", 0.0).coerceIn(0.0, 0.5),
+      action = action,
+      symbol = symbol,
+      confidence = confidence,
+      entryPrice = entryPrice,
+      stopLoss = stopLoss,
+      takeProfit = takeProfit,
+      positionFraction = json.optDouble("positionFraction", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 0.5) ?: 0.0,
       technicalSummary = json.optString("technicalSummary", "Market telemetry scanned."),
-      reasoning = json.optString("reasoning", "AI quantitative evaluation complete."),
+      reasoning = reasoning,
       rejectedPairs = rejected,
       modelUsed = modelUsed,
       latencyMs = latencyMs
@@ -360,37 +625,45 @@ class AutonomousAiAgent {
   fun streamAnalystQuery(
     question: String,
     contextSummary: String,
+    history: List<AgentChatMessage>,
     configuredModel: String
   ): Flow<Pair<String, String>> = flow {
     val primaryName = sanitizeSupportedModel(configuredModel)
     val primary = if (primaryName == DEFAULT_PRIMARY_MODEL) primaryAnalystModel else createAnalystModel(primaryName)
-    val prompt = "Live Portfolio & Binance Spot Telemetry:\n$contextSummary\n\nTrader Question:\n$question\n\nProvide an actionable, disciplined Spot trading analysis referencing the real prices, RSI/EMA/ATR values, and risk constraints above."
+    val chatHistory = history.takeLast(8).map { msg ->
+      content(if (msg.isUser) "user" else "model") { text(msg.text) }
+    }
+    val turnMessage = "Live Portfolio & Binance Spot Telemetry:\n$contextSummary\n\nTrader Question:\n$question\n\nProvide a concise, actionable, disciplined analysis referencing exact prices, EMA/MACD/RSI/Bollinger/ATR values, support/resistance, and strict R:R constraints above."
 
-    try {
-      withTimeout(PRIMARY_TIMEOUT_MS) {
-        val acc = StringBuilder()
-        primary.generateContentStream(prompt).collect { chunk ->
-          val delta = chunk.text
-          if (!delta.isNullOrEmpty()) {
-            acc.append(delta)
-            emit(primaryName to acc.toString())
+    if (primaryName != FALLBACK_MODEL) {
+      try {
+        withTimeout(PRIMARY_TIMEOUT_MS) {
+          val chat = primary.startChat(history = chatHistory)
+          val acc = StringBuilder()
+          chat.sendMessageStream(turnMessage).collect { chunk ->
+            val delta = chunk.text
+            if (!delta.isNullOrEmpty()) {
+              acc.append(delta)
+              emit(primaryName to acc.toString())
+            }
           }
         }
+        return@flow
+      } catch (e: TimeoutCancellationException) {
+        currentCoroutineContext().ensureActive()
+        Log.w(TAG, "Analyst stream primary timed out; falling back to $FALLBACK_MODEL", e)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        if (!isTransientAiFailure(e)) throw e
+        Log.w(TAG, "Analyst stream hit transient failure; falling back to $FALLBACK_MODEL", e)
       }
-      return@flow
-    } catch (e: TimeoutCancellationException) {
-      currentCoroutineContext().ensureActive()
-      Log.w(TAG, "Analyst stream primary timed out; falling back to $FALLBACK_MODEL", e)
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Exception) {
-      if (!isTransientAiFailure(e)) throw e
-      Log.w(TAG, "Analyst stream hit transient failure; falling back to $FALLBACK_MODEL", e)
     }
 
     withTimeout(FALLBACK_TIMEOUT_MS) {
+      val chat = fallbackAnalystModel.startChat(history = chatHistory)
       val acc = StringBuilder()
-      fallbackAnalystModel.generateContentStream(prompt).collect { chunk ->
+      chat.sendMessageStream(turnMessage).collect { chunk ->
         val delta = chunk.text
         if (!delta.isNullOrEmpty()) {
           acc.append(delta)

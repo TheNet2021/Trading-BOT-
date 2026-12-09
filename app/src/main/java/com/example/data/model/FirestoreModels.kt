@@ -35,7 +35,7 @@ data class UserProfile(
 @IgnoreExtraProperties
 data class TradingConfig(
   val userId: String = "",
-  val allocatedCapitalUsdt: Double = 1000.0,
+  val allocatedCapitalUsdt: Double = 0.0,
   val tradingMode: String = "PAPER",
   val maxRiskPerTradePct: Double = 1.5,
   val maxDailyLossPct: Double = 5.0,
@@ -51,7 +51,7 @@ data class TradingConfig(
 ) {
   fun toCreateMap(): Map<String, Any> = mapOf(
     "userId" to userId,
-    "allocatedCapitalUsdt" to allocatedCapitalUsdt.coerceIn(10.0, 10_000_000.0),
+    "allocatedCapitalUsdt" to allocatedCapitalUsdt.coerceIn(0.0, 10_000_000.0),
     "tradingMode" to tradingMode,
     "maxRiskPerTradePct" to maxRiskPerTradePct.coerceIn(0.1, 10.0),
     "maxDailyLossPct" to maxDailyLossPct.coerceIn(0.5, 25.0),

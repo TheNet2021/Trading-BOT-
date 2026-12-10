@@ -16,6 +16,7 @@ val CairoFamily = FontFamily(Font(R.font.cairo, FontWeight.Normal))
 fun nemotradeTypography(isArabic: Boolean): Typography {
   val displayFamily = if (isArabic) CairoFamily else SpaceGroteskFamily
   val bodyFamily = if (isArabic) CairoFamily else PlusJakartaFamily
+  val monoFamily = if (isArabic) CairoFamily else JetBrainsMonoFamily
 
   return Typography(
     displaySmall = TextStyle(
@@ -23,49 +24,59 @@ fun nemotradeTypography(isArabic: Boolean): Typography {
       fontWeight = FontWeight.Bold,
       fontSize = 30.sp,
       lineHeight = 36.sp,
-      letterSpacing = (-0.5).sp
+      letterSpacing = (-0.6).sp,
+      fontFeatureSettings = "tnum"
     ),
     headlineMedium = TextStyle(
       fontFamily = displayFamily,
       fontWeight = FontWeight.Bold,
       fontSize = 24.sp,
-      lineHeight = 30.sp
+      lineHeight = 30.sp,
+      letterSpacing = (-0.3).sp
     ),
     titleLarge = TextStyle(
       fontFamily = displayFamily,
       fontWeight = FontWeight.SemiBold,
-      fontSize = 19.sp,
-      lineHeight = 25.sp
+      fontSize = 18.sp,
+      lineHeight = 24.sp
     ),
     titleMedium = TextStyle(
       fontFamily = bodyFamily,
       fontWeight = FontWeight.SemiBold,
-      fontSize = 16.sp,
-      lineHeight = 22.sp
+      fontSize = 15.sp,
+      lineHeight = 21.sp
     ),
     bodyLarge = TextStyle(
       fontFamily = bodyFamily,
       fontWeight = FontWeight.Normal,
-      fontSize = 15.sp,
-      lineHeight = 22.sp
+      fontSize = 14.sp,
+      lineHeight = 21.sp
     ),
     bodyMedium = TextStyle(
       fontFamily = bodyFamily,
       fontWeight = FontWeight.Normal,
       fontSize = 13.sp,
-      lineHeight = 19.sp
+      lineHeight = 18.sp
+    ),
+    labelLarge = TextStyle(
+      fontFamily = bodyFamily,
+      fontWeight = FontWeight.SemiBold,
+      fontSize = 13.sp,
+      lineHeight = 18.sp
     ),
     labelMedium = TextStyle(
-      fontFamily = if (isArabic) CairoFamily else JetBrainsMonoFamily,
+      fontFamily = monoFamily,
       fontWeight = FontWeight.Medium,
       fontSize = 12.sp,
-      lineHeight = 16.sp
+      lineHeight = 16.sp,
+      fontFeatureSettings = "tnum"
     ),
     labelSmall = TextStyle(
-      fontFamily = if (isArabic) CairoFamily else JetBrainsMonoFamily,
+      fontFamily = monoFamily,
       fontWeight = FontWeight.Medium,
       fontSize = 11.sp,
-      lineHeight = 14.sp
+      lineHeight = 14.sp,
+      fontFeatureSettings = "tnum"
     )
   )
 }

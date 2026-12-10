@@ -1,6 +1,7 @@
 package com.example.ui.navigation
 
-import android.app.Application
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -8,14 +9,21 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -42,8 +50,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -59,6 +69,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.local.AppPreferencesStore
+import com.example.data.local.LocalPinSession
 import com.example.data.local.NemotradeDatabase
 import com.example.data.model.AiConfig
 import com.example.data.model.BinanceStatus
@@ -66,27 +77,39 @@ import com.example.data.model.EngineState
 import com.example.data.model.TradingConfig
 import com.example.data.model.UserProfile
 import com.example.data.repository.MarketDataRepository
+import com.example.data.repository.TradingFeaturesRepository
 import com.example.data.repository.TradingRepository
 import com.example.domain.stringsFor
 import com.example.ui.TradingViewModel
 import com.example.ui.UiState
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
-import com.example.ui.screens.AiAgentConfigScreen
-import com.example.ui.screens.AiAgentScreen
-import com.example.ui.screens.AiDecisionLogsScreen
-import com.example.ui.screens.BinanceConnectionScreen
-import com.example.ui.screens.CapitalManagementScreen
-import com.example.ui.screens.ControlHubScreen
-import com.example.ui.screens.DashboardScreen
-import com.example.ui.screens.LiveMarketsScreen
-import com.example.ui.screens.PortfolioScreen
-import com.example.ui.screens.RiskManagementScreen
-import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.TradingHistoryScreen
+import com.example.ui.screens.ai.AiCenterScreen
+import com.example.ui.screens.home.HomeDashboardScreen
+import com.example.ui.screens.markets.CoinDetailScreen
+import com.example.ui.screens.markets.MarketsExplorerScreen
+import com.example.ui.screens.notifications.NotificationsScreen
+import com.example.ui.screens.portfolio.PortfolioAssetScreen
+import com.example.ui.screens.settings.AiAgentConfigScreen
+import com.example.ui.screens.settings.BinanceConnectionScreen
+import com.example.ui.screens.settings.CapitalManagementScreen
+import com.example.ui.screens.settings.ControlHubScreen
+import com.example.ui.screens.settings.RiskManagementScreen
+import com.example.ui.screens.settings.SettingsScreen
+import com.example.ui.screens.strategies.AiDecisionLogsScreen
+import com.example.ui.screens.strategies.StrategiesScreen
+import com.example.ui.screens.strategies.TradingHistoryScreen
+import com.example.ui.screens.tools.ToolsHubScreen
+import com.example.ui.screens.trade.TradeTerminalScreen
 import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.DeepBlack
+import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.LossCrimson
 import com.example.ui.theme.NemotradeTheme
+import com.example.ui.theme.ProfitEmerald
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.ThemeAccentPreset
+import com.example.ui.theme.WarningAmber
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -94,66 +117,115 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun AppRoot() {
+  val context = LocalContext.current
+  val prefsStore = remember(context) { AppPreferencesStore(context.applicationContext) }
+  val savedLang by prefsStore.languageFlow.collectAsStateWithLifecycle(initialValue = "en")
+  val rootScope = rememberCoroutineScope()
+
   var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-  var preAuthLanguage by remember { mutableStateOf("en") }
+  var isPinUnlocked by remember { mutableStateOf(false) }
+  var isGoogleSessionActive by remember { mutableStateOf(false) }
 
   DisposableEffect(Unit) {
     val listener = FirebaseAuth.AuthStateListener { auth ->
       currentUser = auth.currentUser
+      if (auth.currentUser == null) isGoogleSessionActive = false
     }
     Firebase.auth.addAuthStateListener(listener)
     onDispose { Firebase.auth.removeAuthStateListener(listener) }
   }
 
-  val user = currentUser
-  if (user == null) {
-    NemotradeTheme(isArabic = preAuthLanguage == "ar") {
+  val activeUid: String? = when {
+    currentUser != null && (isGoogleSessionActive || isPinUnlocked) -> currentUser!!.uid
+    isPinUnlocked -> LocalPinSession.LOCAL_PIN_USER_ID
+    else -> null
+  }
+
+  if (activeUid == null) {
+    NemotradeTheme(isArabic = savedLang == "ar") {
       AuthScreen(
-        language = preAuthLanguage,
-        onLanguageChanged = { preAuthLanguage = it },
-        onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+        language = savedLang,
+        onLanguageChanged = { lang -> rootScope.launch { prefsStore.setLanguage(lang) } },
+        onAuthSuccess = {
+          currentUser = Firebase.auth.currentUser
+          isGoogleSessionActive = true
+        },
+        onPinLoginSuccess = { isPinUnlocked = true }
       )
     }
   } else {
-    val uid = user.uid
-    key(uid) {
+    key(activeUid) {
       val vm: TradingViewModel = viewModel(
-        key = uid,
+        key = activeUid,
         factory = viewModelFactory {
           initializer {
             val app = checkNotNull(this[APPLICATION_KEY])
             val db = NemotradeDatabase.getInstance(app)
-            val tradingRepo = TradingRepository(app)
-            val marketRepo = MarketDataRepository(db.tickerDao())
-            val prefsStore = AppPreferencesStore(app)
-            TradingViewModel(tradingRepo, marketRepo, prefsStore, uid)
+            TradingViewModel(
+              tradingRepo = TradingRepository(app),
+              featuresRepo = TradingFeaturesRepository(app),
+              marketRepo = MarketDataRepository(db.tickerDao()),
+              notificationDao = db.notificationDao(),
+              prefsStore = AppPreferencesStore(app),
+              currentUserId = activeUid
+            )
           }
         }
       )
-      AuthenticatedAppShell(vm = vm)
+      AuthenticatedAppShell(
+        vm = vm,
+        onSignedOut = {
+          isPinUnlocked = false
+          isGoogleSessionActive = false
+          currentUser = null
+        }
+      )
     }
   }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AuthenticatedAppShell(vm: TradingViewModel) {
+private fun AuthenticatedAppShell(
+  vm: TradingViewModel,
+  onSignedOut: () -> Unit
+) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val credentialManager = remember { CredentialManager.create(context) }
 
   val language by vm.languageState.collectAsStateWithLifecycle()
   val backendUrl by vm.backendUrlState.collectAsStateWithLifecycle()
+  val accentPresetId by vm.accentPresetState.collectAsStateWithLifecycle()
+  val currencyDisplay by vm.currencyDisplayState.collectAsStateWithLifecycle()
+  val notificationsEnabled by vm.notificationsEnabledState.collectAsStateWithLifecycle()
+  val widgetOrder by vm.widgetOrderState.collectAsStateWithLifecycle()
+  val hiddenWidgets by vm.hiddenWidgetsState.collectAsStateWithLifecycle()
+
   val profileState by vm.profileState.collectAsStateWithLifecycle()
   val tradingConfigState by vm.tradingConfigState.collectAsStateWithLifecycle()
   val aiConfigState by vm.aiConfigState.collectAsStateWithLifecycle()
   val binanceStatusState by vm.binanceStatusState.collectAsStateWithLifecycle()
   val engineState by vm.engineState.collectAsStateWithLifecycle()
   val positionsState by vm.livePositionsState.collectAsStateWithLifecycle()
+  val openOrdersState by vm.openOrdersState.collectAsStateWithLifecycle()
   val tradesState by vm.tradesState.collectAsStateWithLifecycle()
   val decisionsState by vm.decisionsState.collectAsStateWithLifecycle()
   val backtestsState by vm.backtestsState.collectAsStateWithLifecycle()
+  val alertsState by vm.alertsState.collectAsStateWithLifecycle()
+  val journalState by vm.journalState.collectAsStateWithLifecycle()
+  val strategiesState by vm.strategiesState.collectAsStateWithLifecycle()
+  val notifications by vm.notificationsState.collectAsStateWithLifecycle()
+
   val tickers by vm.tickersState.collectAsStateWithLifecycle()
+  val explorerTickers by vm.explorerTickersState.collectAsStateWithLifecycle()
+  val orderBook by vm.orderBookState.collectAsStateWithLifecycle()
+  val recentTrades by vm.recentTradesState.collectAsStateWithLifecycle()
+  val fundingRates by vm.fundingRatesState.collectAsStateWithLifecycle()
+  val fundingRatesError by vm.fundingRatesError.collectAsStateWithLifecycle()
+  val correlationState by vm.toolsCoordinator.correlationState.collectAsStateWithLifecycle()
+  val volatilitySnapshot by vm.toolsCoordinator.volatilitySnapshot.collectAsStateWithLifecycle()
+
   val activeFeedHost by vm.activeFeedHost.collectAsStateWithLifecycle()
   val lastFeedError by vm.lastFeedError.collectAsStateWithLifecycle()
   val binanceBalances by vm.binanceBalances.collectAsStateWithLifecycle()
@@ -161,6 +233,7 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
   val realBinanceTotalSpotUsdt by vm.realBinanceTotalSpotUsdt.collectAsStateWithLifecycle()
   val lastMarketSyncMs by vm.lastMarketSyncMs.collectAsStateWithLifecycle()
   val isWebSocketConnected by vm.isWebSocketConnected.collectAsStateWithLifecycle()
+
   val aiStreamState by vm.aiStreamState.collectAsStateWithLifecycle()
   val chatHistory by vm.chatHistory.collectAsStateWithLifecycle()
   val chartVisionState by vm.chartVisionState.collectAsStateWithLifecycle()
@@ -175,7 +248,7 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
   val strings = stringsFor(language)
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
-  val currentRoute = backStackEntry?.destination?.route ?: "dashboard"
+  val currentRoute = backStackEntry?.destination?.route ?: "home"
   val snackbarHostState = remember { SnackbarHostState() }
 
   LaunchedEffect(actionBanner) {
@@ -186,13 +259,13 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
     }
   }
 
-  val topLevelRoutes = setOf("dashboard", "agent", "markets", "portfolio", "hub")
+  val topLevelRoutes = setOf("home", "markets", "trade", "agent", "portfolio")
   val navItems = listOf(
-    Triple("dashboard", strings.navDashboard, Icons.Default.Dashboard),
-    Triple("agent", strings.navAgent, Icons.Default.Psychology),
+    Triple("home", strings.navHome, Icons.Default.Dashboard),
     Triple("markets", strings.navMarkets, Icons.AutoMirrored.Filled.ShowChart),
-    Triple("portfolio", strings.navPortfolio, Icons.Default.AccountBalanceWallet),
-    Triple("hub", strings.navMore, Icons.Default.Tune)
+    Triple("trade", strings.navTrade, Icons.Default.CandlestickChart),
+    Triple("agent", strings.navAiCenter, Icons.Default.Psychology),
+    Triple("portfolio", strings.navPortfolio, Icons.Default.AccountBalanceWallet)
   )
 
   val profile = (profileState as? UiState.Success)?.data ?: UserProfile()
@@ -201,9 +274,14 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
   val binanceStatus = (binanceStatusState as? UiState.Success)?.data ?: BinanceStatus()
   val engine = (engineState as? UiState.Success)?.data ?: EngineState()
   val positions = (positionsState as? UiState.Success)?.data ?: emptyList()
+  val openOrders = (openOrdersState as? UiState.Success)?.data ?: emptyList()
   val trades = (tradesState as? UiState.Success)?.data ?: emptyList()
   val decisions = (decisionsState as? UiState.Success)?.data ?: emptyList()
   val backtests = (backtestsState as? UiState.Success)?.data ?: emptyList()
+  val alerts = (alertsState as? UiState.Success)?.data ?: emptyList()
+  val journalEntries = (journalState as? UiState.Success)?.data ?: emptyList()
+  val strategies = (strategiesState as? UiState.Success)?.data ?: emptyList()
+  val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
 
   val isInitialLoading = profileState is UiState.Loading && tradingConfigState is UiState.Loading
 
@@ -215,7 +293,10 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
     }
   }
 
-  NemotradeTheme(isArabic = strings.isArabic) {
+  NemotradeTheme(
+    isArabic = strings.isArabic,
+    accentPreset = ThemeAccentPreset.fromId(accentPresetId)
+  ) {
     CompositionLocalProvider(
       LocalLayoutDirection provides if (strings.isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
     ) {
@@ -228,35 +309,75 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
           topBar = {
             TopAppBar(
               title = {
-                Text(
-                  text = when (currentRoute) {
-                    "dashboard" -> strings.appName
-                    "agent" -> strings.screenAiAgent
-                    "markets" -> strings.screenLiveMarkets
-                    "portfolio" -> strings.screenPortfolio
-                    "hub" -> strings.navMore
-                    "history" -> strings.screenTradingHistory
-                    "decisions" -> strings.screenAiDecisionLogs
-                    "binance" -> strings.screenBinanceConnection
-                    "ai_config" -> strings.screenAiAgentConfig
-                    "capital" -> strings.screenCapitalManagement
-                    "risk" -> strings.screenRiskManagement
-                    "settings" -> strings.screenAppSettings
-                    else -> strings.appName
-                  },
-                  fontWeight = FontWeight.Bold
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Box(
+                    modifier = Modifier
+                      .size(8.dp)
+                      .clip(CircleShape)
+                      .background(if (isWebSocketConnected) ProfitEmerald else WarningAmber)
+                  )
+                  Text(
+                    text = when (currentRoute) {
+                      "home" -> strings.appName
+                      "markets" -> strings.screenLiveMarkets
+                      "coin_detail" -> "$selectedSymbol • ${strings.screenCoinDetail}"
+                      "trade" -> strings.screenTradeTerminal
+                      "agent" -> strings.screenAiAgent
+                      "portfolio" -> strings.screenPortfolio
+                      "strategies" -> strings.screenStrategies
+                      "tools" -> strings.screenTools
+                      "notifications" -> strings.screenNotifications
+                      "hub" -> strings.navMore
+                      "history" -> strings.screenTradingHistory
+                      "decisions" -> strings.screenAiDecisionLogs
+                      "binance" -> strings.screenBinanceConnection
+                      "ai_config" -> strings.screenAiAgentConfig
+                      "capital" -> strings.screenCapitalManagement
+                      "risk" -> strings.screenRiskManagement
+                      "settings" -> strings.screenAppSettings
+                      else -> strings.appName
+                    },
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                  )
+                }
               },
               navigationIcon = {
                 if (currentRoute !in topLevelRoutes) {
                   IconButton(onClick = { navController.popBackStack() }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
                   }
                 }
               },
-              colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = DeepBlack
-              )
+              actions = {
+                IconButton(
+                  onClick = { navController.navigate("notifications") },
+                  modifier = Modifier.testTag("topbar_notifications_btn")
+                ) {
+                  BadgedBox(
+                    badge = {
+                      if (unreadCount > 0) {
+                        Badge(containerColor = LossCrimson) { Text("$unreadCount") }
+                      }
+                    }
+                  ) {
+                    Icon(Icons.Default.Notifications, contentDescription = "Notifications", tint = TextPrimary)
+                  }
+                }
+                IconButton(
+                  onClick = { navController.navigate("hub") },
+                  modifier = Modifier.testTag("topbar_hub_btn")
+                ) {
+                  Icon(Icons.Default.Tune, contentDescription = "Control Hub", tint = ElectricBlue)
+                }
+                IconButton(
+                  onClick = { navController.navigate("settings") },
+                  modifier = Modifier.testTag("topbar_settings_btn")
+                ) {
+                  Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextPrimary)
+                }
+              },
+              colors = TopAppBarDefaults.topAppBarColors(containerColor = DeepBlack)
             )
           },
           bottomBar = {
@@ -267,18 +388,15 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
                     selected = currentRoute == route,
                     onClick = { navigateSingleTop(route) },
                     icon = { Icon(icon, contentDescription = label) },
-                    label = { Text(label, maxLines = 1) }
+                    label = { Text(label, maxLines = 1) },
+                    modifier = Modifier.testTag("nav_tab_$route")
                   )
                 }
               }
             }
           }
         ) { innerPadding ->
-          Row(
-            modifier = Modifier
-              .fillMaxSize()
-              .padding(innerPadding)
-          ) {
+          Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             if (useRail) {
               NavigationRail(containerColor = DarkNavySurface) {
                 navItems.forEach { (route, label, icon) ->
@@ -292,111 +410,209 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
               }
             }
 
-            Box(
-              modifier = Modifier
-                .fillMaxSize(),
-              contentAlignment = Alignment.TopCenter
-            ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
               if (isInitialLoading) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                  CircularProgressIndicator()
-                }
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
               } else {
-                Box(modifier = Modifier.widthIn(max = 860.dp).fillMaxSize()) {
-                  NavHost(
-                    navController = navController,
-                    startDestination = "dashboard"
-                  ) {
-                    composable("dashboard") {
-                      DashboardScreen(
+                Box(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
+                  NavHost(navController = navController, startDestination = "home") {
+                    composable("home") {
+                      HomeDashboardScreen(
                         profile = profile,
                         tradingConfig = tradingConfig,
+                        aiConfig = aiConfig,
                         engineState = engine,
                         binanceStatus = binanceStatus,
                         positions = positions,
+                        openOrders = openOrders,
                         trades = trades,
                         decisions = decisions,
                         tickers = tickers,
+                        realBinanceFreeUsdt = realBinanceFreeUsdt,
+                        realBinanceTotalSpotUsdt = realBinanceTotalSpotUsdt,
+                        lastMarketSyncMs = lastMarketSyncMs,
+                        isWebSocketConnected = isWebSocketConnected,
+                        currencyDisplay = currencyDisplay,
+                        widgetOrder = widgetOrder,
+                        hiddenWidgets = hiddenWidgets,
                         isBusy = isBusy,
                         strings = strings,
                         onStartAi = { vm.startAiEngine() },
                         onStopAi = { vm.stopAiEngine(false) },
                         onEmergencyStop = { vm.stopAiEngine(true) },
-                        onSelectMode = { mode ->
-                          vm.updateTradingConfig(tradingConfig.copy(tradingMode = mode))
-                        },
+                        onSelectMode = { mode -> vm.updateTradingConfig(tradingConfig.copy(tradingMode = mode)) },
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
-                        onNavigateRoute = { route -> navController.navigate(route) },
-                        aiConfig = aiConfig,
-                        realBinanceFreeUsdt = realBinanceFreeUsdt,
-                        realBinanceTotalSpotUsdt = realBinanceTotalSpotUsdt,
-                        lastMarketSyncMs = lastMarketSyncMs,
-                        isWebSocketConnected = isWebSocketConnected,
                         onSyncRealCapital = { vm.syncAllocatedCapitalToRealBinance() },
-                        onResetCapital = { vm.resetAllocatedCapitalToZero() }
-                      )
-                    }
-                    composable("agent") {
-                      AiAgentScreen(
-                        aiConfig = aiConfig,
-                        engineState = engine,
-                        indicatorSnapshot = indicatorSnapshot,
-                        decisions = decisions,
-                        aiStreamState = aiStreamState,
-                        isBusy = isBusy,
-                        strings = strings,
-                        onAnalyzeNow = { vm.analyzeMarketsNow() },
-                        onAskAgent = { q -> vm.askAiAgent(q) },
-                        onOpenConfig = { navController.navigate("ai_config") },
-                        chatHistory = chatHistory,
-                        onClearChat = { vm.clearAiChat() },
-                        chartVisionState = chartVisionState,
-                        selectedChartBitmap = selectedChartBitmap,
-                        onAnalyzeChartUri = { uri, note -> vm.analyzeChartScreenshotUri(context, uri, note) },
-                        onClearChartVision = { vm.clearChartVisionAnalysis() }
+                        onResetCapital = { vm.resetAllocatedCapitalToZero() },
+                        onOpenCoinDetail = { sym ->
+                          vm.selectSymbolAndInterval(sym)
+                          navController.navigate("coin_detail")
+                        },
+                        onNavigateRoute = { route ->
+                          if (route in topLevelRoutes) navigateSingleTop(route) else navController.navigate(route)
+                        },
+                        onMoveWidget = { id, up -> vm.moveDashboardWidget(id, up) },
+                        onToggleWidget = { id -> vm.toggleDashboardWidget(id) }
                       )
                     }
                     composable("markets") {
-                      LiveMarketsScreen(
+                      MarketsExplorerScreen(
+                        tickers = tickers,
+                        explorerTickers = explorerTickers,
+                        watchlistPairs = tradingConfig.watchlistPairs,
+                        activeFeedHost = activeFeedHost,
+                        lastFeedError = lastFeedError,
+                        lastMarketSyncMs = lastMarketSyncMs,
+                        isWebSocketConnected = isWebSocketConnected,
+                        strings = strings,
+                        onToggleFavorite = { sym -> vm.toggleFavoritePair(sym) },
+                        onOpenCoinDetail = { sym ->
+                          vm.selectSymbolAndInterval(sym)
+                          navController.navigate("coin_detail")
+                        },
+                        onRefreshMarkets = { vm.refreshMarketsNow() }
+                      )
+                    }
+                    composable("coin_detail") {
+                      val coinTicker = tickers.find { it.symbol == selectedSymbol } ?: explorerTickers.find { it.symbol == selectedSymbol }
+                      CoinDetailScreen(
+                        symbol = selectedSymbol,
+                        ticker = coinTicker,
+                        isFavorite = selectedSymbol in tradingConfig.watchlistPairs,
+                        selectedInterval = selectedInterval,
+                        candles = candles,
+                        indicatorSnapshot = indicatorSnapshot,
+                        volatility = volatilitySnapshot,
+                        onSelectInterval = { tf -> vm.selectSymbolAndInterval(selectedSymbol, tf) },
+                        onToggleFavorite = { vm.toggleFavoritePair(selectedSymbol) },
+                        onCreateAlert = { px, cond, note -> vm.createPriceAlert(selectedSymbol, px, cond, note) },
+                        onOpenTradeTerminal = { navigateSingleTop("trade") },
+                        onAskAiAboutCoin = {
+                          vm.askAiAgent("Provide a crisp multi-timeframe technical & risk assessment for $selectedSymbol Spot right now.")
+                          navigateSingleTop("agent")
+                        }
+                      )
+                    }
+                    composable("trade") {
+                      TradeTerminalScreen(
                         selectedSymbol = selectedSymbol,
                         selectedInterval = selectedInterval,
                         candles = candles,
                         indicatorSnapshot = indicatorSnapshot,
                         tickers = tickers,
-                        activeFeedHost = activeFeedHost,
-                        lastFeedError = lastFeedError,
-                        strings = strings,
+                        explorerTickers = explorerTickers,
+                        orderBook = orderBook,
+                        recentTrades = recentTrades,
+                        tradingConfig = tradingConfig,
+                        engineState = engine,
+                        positions = positions,
+                        openOrders = openOrders,
+                        trades = trades,
+                        isBusy = isBusy,
                         onSelectSymbolAndInterval = { sym, tf -> vm.selectSymbolAndInterval(sym, tf) },
-                        onRefreshMarkets = { vm.refreshMarketsNow() },
-                        watchlistPairs = tradingConfig.watchlistPairs,
-                        onUpdateWatchlistPairs = { pairs -> vm.updateWatchlistPairs(pairs) },
-                        lastMarketSyncMs = lastMarketSyncMs,
-                        isWebSocketConnected = isWebSocketConnected
+                        onPlaceOrder = { sym, side, type, notional, limit, stop, sl, tp ->
+                          vm.placeManualSpotOrder(sym, side, type, notional, limit, stop, sl, tp)
+                        },
+                        onCancelOrder = { id -> vm.cancelOpenOrder(id) },
+                        onCreatePriceAlert = { px, cond, note -> vm.createPriceAlert(selectedSymbol, px, cond, note) }
+                      )
+                    }
+                    composable("agent") {
+                      AiCenterScreen(
+                        aiConfig = aiConfig,
+                        engineState = engine,
+                        indicatorSnapshot = indicatorSnapshot,
+                        volatility = volatilitySnapshot,
+                        decisions = decisions,
+                        aiStreamState = aiStreamState,
+                        chatHistory = chatHistory,
+                        chartVisionState = chartVisionState,
+                        selectedChartBitmap = selectedChartBitmap,
+                        isBusy = isBusy,
+                        strings = strings,
+                        onAnalyzeNow = { vm.analyzeMarketsNow() },
+                        onAskAgent = { q -> vm.askAiAgent(q) },
+                        onClearChat = { vm.clearAiChat() },
+                        onAnalyzeChartUri = { uri, note -> vm.analyzeChartScreenshotUri(context, uri, note) },
+                        onClearChartVision = { vm.clearChartVisionAnalysis() },
+                        onOpenConfig = { navController.navigate("ai_config") }
                       )
                     }
                     composable("portfolio") {
-                      PortfolioScreen(
+                      PortfolioAssetScreen(
                         tradingConfig = tradingConfig,
                         engineState = engine,
                         binanceStatus = binanceStatus,
                         binanceBalances = binanceBalances,
                         positions = positions,
+                        trades = trades,
+                        tickers = tickers,
+                        realBinanceFreeUsdt = realBinanceFreeUsdt,
+                        realBinanceTotalSpotUsdt = realBinanceTotalSpotUsdt,
+                        currencyDisplay = currencyDisplay,
                         isBusy = isBusy,
                         strings = strings,
                         onSyncBalances = { vm.syncBinanceBalances() },
                         onOpenBinanceSetup = { navController.navigate("binance") },
-                        onClosePosition = { pos -> vm.closePositionManually(pos) },
-                        realBinanceFreeUsdt = realBinanceFreeUsdt,
-                        realBinanceTotalSpotUsdt = realBinanceTotalSpotUsdt,
-                        lastMarketSyncMs = lastMarketSyncMs,
-                        isWebSocketConnected = isWebSocketConnected
+                        onOpenTradeTerminal = { navigateSingleTop("trade") },
+                        onOpenHistory = { navController.navigate("history") },
+                        onClosePosition = { pos -> vm.closePositionManually(pos) }
+                      )
+                    }
+                    composable("strategies") {
+                      StrategiesScreen(
+                        strategies = strategies,
+                        backtests = backtests,
+                        watchlistPairs = tradingConfig.watchlistPairs,
+                        isBusy = isBusy,
+                        strings = strings,
+                        onRunBacktest = { st -> vm.runStrategyBacktest(st) },
+                        onToggleStrategy = { id, active -> vm.toggleStrategyActive(id, active) },
+                        onDeleteStrategy = { id -> vm.deleteStrategy(id) },
+                        onPromoteBacktest = { id -> vm.promoteBacktest(id) },
+                        onOpenTradeLogs = { navController.navigate("history") },
+                        onOpenAiLogs = { navController.navigate("decisions") }
+                      )
+                    }
+                    composable("tools") {
+                      ToolsHubScreen(
+                        selectedSymbol = selectedSymbol,
+                        selectedInterval = selectedInterval,
+                        tickers = tickers,
+                        candles = candles,
+                        indicatorSnapshot = indicatorSnapshot,
+                        volatilitySnapshot = volatilitySnapshot,
+                        correlationState = correlationState,
+                        fundingRates = fundingRates,
+                        fundingRatesError = fundingRatesError,
+                        alerts = alerts,
+                        journalEntries = journalEntries,
+                        watchlistPairs = tradingConfig.watchlistPairs,
+                        allocatedCapitalUsdt = tradingConfig.allocatedCapitalUsdt,
+                        strings = strings,
+                        onSelectSymbolAndInterval = { sym, tf -> vm.selectSymbolAndInterval(sym, tf) },
+                        onFetchFundingRates = { vm.fetchFundingRates() },
+                        onComputeCorrelation = { syms, tf -> vm.computeCorrelation(syms, tf) },
+                        onCreateAlert = { sym, px, cond, note -> vm.createPriceAlert(sym, px, cond, note) },
+                        onDeleteAlert = { id -> vm.deletePriceAlert(id) },
+                        onSaveJournal = { entry -> vm.saveJournalEntry(entry) },
+                        onDeleteJournal = { id -> vm.deleteJournalEntry(id) }
+                      )
+                    }
+                    composable("notifications") {
+                      NotificationsScreen(
+                        notifications = notifications,
+                        strings = strings,
+                        onMarkAllRead = { vm.markAllNotificationsRead() },
+                        onClearAll = { vm.clearNotifications() },
+                        onOpenSymbol = { sym ->
+                          vm.selectSymbolAndInterval(sym)
+                          navController.navigate("coin_detail")
+                        }
                       )
                     }
                     composable("hub") {
-                      ControlHubScreen(
-                        strings = strings,
-                        onNavigate = { route -> navController.navigate(route) }
-                      )
+                      ControlHubScreen(strings = strings, onNavigate = { route -> navController.navigate(route) })
                     }
                     composable("history") {
                       TradingHistoryScreen(trades = trades, strings = strings)
@@ -453,20 +669,22 @@ private fun AuthenticatedAppShell(vm: TradingViewModel) {
                       SettingsScreen(
                         profile = profile,
                         language = language,
+                        accentPreset = accentPresetId,
+                        currencyDisplay = currencyDisplay,
+                        notificationsEnabled = notificationsEnabled,
                         backendUrl = backendUrl.ifBlank { profile.backendBaseUrl },
-                        backtests = backtests,
-                        isBusy = isBusy,
                         strings = strings,
                         onLanguageChanged = { lang -> vm.setLanguage(lang) },
+                        onAccentChanged = { preset -> vm.setAccentPreset(preset) },
+                        onCurrencyChanged = { curr -> vm.setCurrencyDisplay(curr) },
+                        onNotificationsChanged = { enabled -> vm.setNotificationsEnabled(enabled) },
                         onSaveBackendUrl = { url -> vm.saveBackendUrl(url) },
-                        onRunWalkForward = { sym, tf -> vm.runWalkForwardValidation(sym, tf) },
-                        onPromoteBacktest = { id -> vm.promoteBacktest(id) },
+                        onOpenBinance = { navController.navigate("binance") },
                         onSignOut = {
-                          scope.launch {
-                            signOutUser(credentialManager, scope) {}
+                          signOutUser(credentialManager, scope) {
+                            onSignedOut()
                           }
-                        },
-                        watchlistPairs = tradingConfig.watchlistPairs
+                        }
                       )
                     }
                   }

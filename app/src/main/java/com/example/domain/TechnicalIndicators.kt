@@ -1,6 +1,7 @@
 package com.example.domain
 
 import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.sqrt
 
@@ -20,6 +21,8 @@ data class IndicatorSnapshot(
   val ema9: Double,
   val ema21: Double,
   val ema50: Double,
+  val sma20: Double = 0.0,
+  val vwap: Double = 0.0,
   val macdLine: Double,
   val macdSignal: Double,
   val atr14: Double,
@@ -35,10 +38,48 @@ data class IndicatorSnapshot(
   val quantScore: Int = 0
 )
 
+data class BollingerPoint(val upper: Double, val middle: Double, val lower: Double)
+
+data class MacdPoint(val line: Double, val signal: Double, val histogram: Double)
+
+data class VolatilitySnapshot(
+  val symbol: String,
+  val atr14: Double,
+  val atrPct: Double,
+  val bbWidthPct: Double,
+  val annualizedVolPct: Double,
+  val regime: String
+)
+
+data class StrategyRuleConfig(
+  val name: String = "EMA Cross + RSI Filter",
+  val fastEma: Int = 9,
+  val slowEma: Int = 21,
+  val rsiBuyMax: Double = 68.0,
+  val requireMacdPositive: Boolean = true,
+  val requirePriceAboveVwap: Boolean = false,
+  val stopLossPct: Double = 2.0,
+  val takeProfitPct: Double = 4.5
+)
+
+data class WalkForwardSummary(
+  val strategyName: String,
+  val symbol: String,
+  val timeframe: String,
+  val inSampleReturnPct: Double,
+  val outOfSampleReturnPct: Double,
+  val winRatePct: Double,
+  val maxDrawdownPct: Double,
+  val sharpeRatio: Double,
+  val tradesCount: Int,
+  val walkForwardPassed: Boolean
+)
+
 object TechnicalIndicators {
   fun computeEma(values: List<Double>, period: Int): List<Double> {
     if (values.isEmpty()) return emptyList()
-    val k = 2.0 / (period + 1.0)
+    val safePeriod = period.coerceAtLeast(1)
+    val k = 2.0 / (safePeriod + 1.0)
     val result = MutableList(values.size) { values[0] }
     for (i in 1 until values.size) {
       result[i] = values[i] * k + result[i - 1] * (1.0 - k)
@@ -46,26 +87,96 @@ object TechnicalIndicators {
     return result
   }
 
-  fun computeRsi14(closes: List<Double>): Double {
-    if (closes.size < 15) return 50.0
+  fun computeSma(values: List<Double>, period: Int): List<Double> {
+    if (values.isEmpty()) return emptyList()
+    val p = period.coerceAtLeast(1)
+    var sum = 0.0
+    return values.mapIndexed { idx, v ->
+      sum += v
+      if (idx >= p) sum -= values[idx - p]
+      val count = minOf(idx + 1, p)
+      sum / count
+    }
+  }
+
+  fun computeVwap(candles: List<CandleBar>): List<Double> {
+    if (candles.isEmpty()) return emptyList()
+    var cumPv = 0.0
+    var cumVol = 0.0
+    return candles.map { bar ->
+      val typical = (bar.high + bar.low + bar.close) / 3.0
+      val vol = bar.volume.coerceAtLeast(0.0)
+      cumPv += typical * vol
+      cumVol += vol
+      if (cumVol > 0.0) cumPv / cumVol else typical
+    }
+  }
+
+  fun computeRsiSeries(closes: List<Double>, period: Int = 14): List<Double> {
+    if (closes.isEmpty()) return emptyList()
+    val result = MutableList(closes.size) { 50.0 }
+    if (closes.size <= period) return result
     var gains = 0.0
     var losses = 0.0
-    for (i in 1..14) {
+    for (i in 1..period) {
       val diff = closes[i] - closes[i - 1]
       if (diff >= 0) gains += diff else losses += abs(diff)
     }
-    var avgGain = gains / 14.0
-    var avgLoss = losses / 14.0
-    for (i in 15 until closes.size) {
+    var avgGain = gains / period
+    var avgLoss = losses / period
+    result[period] = if (avgLoss == 0.0) 100.0 else 100.0 - (100.0 / (1.0 + avgGain / avgLoss))
+    for (i in (period + 1) until closes.size) {
       val diff = closes[i] - closes[i - 1]
       val g = if (diff > 0) diff else 0.0
       val l = if (diff < 0) abs(diff) else 0.0
-      avgGain = (avgGain * 13.0 + g) / 14.0
-      avgLoss = (avgLoss * 13.0 + l) / 14.0
+      avgGain = (avgGain * (period - 1) + g) / period
+      avgLoss = (avgLoss * (period - 1) + l) / period
+      result[i] = if (avgLoss == 0.0) 100.0 else 100.0 - (100.0 / (1.0 + avgGain / avgLoss))
     }
-    if (avgLoss == 0.0) return 100.0
-    val rs = avgGain / avgLoss
-    return 100.0 - (100.0 / (1.0 + rs))
+    return result
+  }
+
+  fun computeRsi14(closes: List<Double>): Double = computeRsiSeries(closes, 14).lastOrNull() ?: 50.0
+
+  fun computeMacdSeries(closes: List<Double>): List<MacdPoint> {
+    if (closes.isEmpty()) return emptyList()
+    val ema12 = computeEma(closes, 12)
+    val ema26 = computeEma(closes, 26)
+    val line = ema12.mapIndexed { idx, v -> v - ema26[idx] }
+    val signal = computeEma(line, 9)
+    return line.mapIndexed { idx, l ->
+      val s = signal[idx]
+      MacdPoint(line = l, signal = s, histogram = l - s)
+    }
+  }
+
+  fun computeBollingerSeries(
+    closes: List<Double>,
+    period: Int = 20,
+    stdMult: Double = 2.0
+  ): List<BollingerPoint> {
+    if (closes.isEmpty()) return emptyList()
+    val p = period.coerceAtLeast(2)
+    return closes.indices.map { i ->
+      val start = max(0, i - p + 1)
+      val window = closes.subList(start, i + 1)
+      val mid = window.average()
+      val variance = if (window.size > 1) {
+        window.sumOf { (it - mid) * (it - mid) } / window.size
+      } else 0.0
+      val std = sqrt(variance)
+      BollingerPoint(mid + stdMult * std, mid, mid - stdMult * std)
+    }
+  }
+
+  fun computeBollingerBands(
+    closes: List<Double>,
+    period: Int = 20,
+    stdMult: Double = 2.0
+  ): Triple<Double, Double, Double> {
+    val last = computeBollingerSeries(closes, period, stdMult).lastOrNull()
+      ?: return Triple(0.0, 0.0, 0.0)
+    return Triple(last.upper, last.middle, last.lower)
   }
 
   fun computeAtr14(candles: List<CandleBar>): Double {
@@ -83,15 +194,88 @@ object TechnicalIndicators {
     return atr
   }
 
-  fun computeBollingerBands(closes: List<Double>, period: Int = 20, stdMult: Double = 2.0): Triple<Double, Double, Double> {
-    if (closes.isEmpty()) return Triple(0.0, 0.0, 0.0)
-    val window = closes.takeLast(period)
-    val mid = window.average()
-    val variance = if (window.size > 1) {
-      window.sumOf { (it - mid) * (it - mid) } / window.size
+  fun computeVolatility(symbol: String, candles: List<CandleBar>, timeframe: String = "1h"): VolatilitySnapshot {
+    if (candles.size < 16) {
+      return VolatilitySnapshot(symbol, 0.0, 0.0, 0.0, 0.0, "INSUFFICIENT_DATA")
+    }
+    val closes = candles.map { it.close }
+    val last = closes.last().coerceAtLeast(1e-9)
+    val atr14 = computeAtr14(candles)
+    val atrPct = (atr14 / last) * 100.0
+    val (upper, mid, lower) = computeBollingerBands(closes)
+    val bbWidthPct = if (mid > 0.0) ((upper - lower) / mid) * 100.0 else 0.0
+
+    val logReturns = (1 until closes.size).mapNotNull { i ->
+      val prev = closes[i - 1]
+      val cur = closes[i]
+      if (prev > 0.0 && cur > 0.0) ln(cur / prev) else null
+    }
+    val mean = if (logReturns.isEmpty()) 0.0 else logReturns.average()
+    val std = if (logReturns.size > 1) {
+      sqrt(logReturns.sumOf { (it - mean) * (it - mean) } / (logReturns.size - 1))
     } else 0.0
-    val std = sqrt(variance)
-    return Triple(mid + stdMult * std, mid, mid - stdMult * std)
+    val barsPerYear = when (timeframe) {
+      "1m" -> 525_600.0
+      "5m" -> 105_120.0
+      "15m" -> 35_040.0
+      "4h" -> 2_190.0
+      "1d" -> 365.0
+      else -> 8_760.0
+    }
+    val annualizedVolPct = std * sqrt(barsPerYear) * 100.0
+    val regime = when {
+      atrPct < 0.8 -> "LOW"
+      atrPct < 2.2 -> "NORMAL"
+      atrPct < 4.5 -> "HIGH"
+      else -> "EXTREME"
+    }
+    return VolatilitySnapshot(symbol, atr14, atrPct, bbWidthPct, annualizedVolPct, regime)
+  }
+
+  fun computePearsonCorrelationMatrix(
+    seriesBySymbol: Map<String, List<CandleBar>>
+  ): Map<Pair<String, String>, Double> {
+    val returnsMap = seriesBySymbol.mapValues { (_, bars) ->
+      val closes = bars.map { it.close }
+      (1 until closes.size).map { i ->
+        val p = closes[i - 1]
+        if (p > 0.0) (closes[i] - p) / p else 0.0
+      }
+    }
+    val symbols = returnsMap.keys.toList()
+    val out = linkedMapOf<Pair<String, String>, Double>()
+    for (a in symbols) {
+      for (b in symbols) {
+        if (a == b) {
+          out[a to b] = 1.0
+        } else {
+          val ra = returnsMap[a].orEmpty()
+          val rb = returnsMap[b].orEmpty()
+          val n = minOf(ra.size, rb.size)
+          if (n < 10) {
+            out[a to b] = 0.0
+          } else {
+            val xa = ra.takeLast(n)
+            val xb = rb.takeLast(n)
+            val ma = xa.average()
+            val mb = xb.average()
+            var num = 0.0
+            var da = 0.0
+            var db = 0.0
+            for (k in 0 until n) {
+              val va = xa[k] - ma
+              val vb = xb[k] - mb
+              num += va * vb
+              da += va * va
+              db += vb * vb
+            }
+            val denom = sqrt(da * db)
+            out[a to b] = if (denom > 1e-12) (num / denom).coerceIn(-1.0, 1.0) else 0.0
+          }
+        }
+      }
+    }
+    return out
   }
 
   fun analyze(symbol: String, candles: List<CandleBar>): IndicatorSnapshot {
@@ -100,12 +284,9 @@ object TechnicalIndicators {
     val ema9 = computeEma(closes, 9).lastOrNull() ?: last
     val ema21 = computeEma(closes, 21).lastOrNull() ?: last
     val ema50 = computeEma(closes, 50).lastOrNull() ?: last
-    val ema12 = computeEma(closes, 12)
-    val ema26 = computeEma(closes, 26)
-    val macdSeries = ema12.mapIndexed { idx, v -> v - (ema26.getOrNull(idx) ?: v) }
-    val macdLine = macdSeries.lastOrNull() ?: 0.0
-    val macdSignal = computeEma(macdSeries, 9).lastOrNull() ?: 0.0
-    val macdHist = macdLine - macdSignal
+    val sma20 = computeSma(closes, 20).lastOrNull() ?: last
+    val vwap = computeVwap(candles).lastOrNull() ?: last
+    val macdPoint = computeMacdSeries(closes).lastOrNull() ?: MacdPoint(0.0, 0.0, 0.0)
     val rsi14 = computeRsi14(closes)
     val atr14 = computeAtr14(candles)
     val atrPct = if (last > 0.0) (atr14 / last) * 100.0 else 0.0
@@ -125,7 +306,7 @@ object TechnicalIndicators {
     if (ema9 > ema21) score += 20 else score -= 20
     if (ema21 > ema50) score += 20 else score -= 20
     if (last > ema50) score += 15 else score -= 15
-    if (macdHist > 0) score += 15 else score -= 15
+    if (macdPoint.histogram > 0) score += 15 else score -= 15
     if (rsi14 in 48.0..66.0 && ema9 > ema21) score += 15
     else if (rsi14 in 34.0..52.0 && ema9 < ema21) score -= 15
     else if (rsi14 > 74.0) score -= 15
@@ -136,8 +317,8 @@ object TechnicalIndicators {
     score = score.coerceIn(-100, 100)
 
     val bias = when {
-      ema9 > ema21 && ema21 > ema50 && macdLine > macdSignal -> "BULLISH"
-      ema9 < ema21 && ema21 < ema50 && macdLine < macdSignal -> "BEARISH"
+      ema9 > ema21 && ema21 > ema50 && macdPoint.line > macdPoint.signal -> "BULLISH"
+      ema9 < ema21 && ema21 < ema50 && macdPoint.line < macdPoint.signal -> "BEARISH"
       else -> "NEUTRAL"
     }
     return IndicatorSnapshot(
@@ -147,12 +328,14 @@ object TechnicalIndicators {
       ema9 = ema9,
       ema21 = ema21,
       ema50 = ema50,
-      macdLine = macdLine,
-      macdSignal = macdSignal,
+      sma20 = sma20,
+      vwap = vwap,
+      macdLine = macdPoint.line,
+      macdSignal = macdPoint.signal,
       atr14 = atr14,
       volumeRatio = volRatio,
       trendBias = bias,
-      macdHistogram = macdHist,
+      macdHistogram = macdPoint.histogram,
       bbUpper = bbUpper,
       bbLower = bbLower,
       bbPercentB = bbPercentB,
@@ -173,14 +356,37 @@ object TechnicalIndicators {
     stopLossPct: Double = 2.0,
     takeProfitPct: Double = 4.5
   ): WalkForwardSummary {
+    return runCustomStrategySimulation(
+      candles = candles,
+      symbol = symbol,
+      timeframe = timeframe,
+      rule = StrategyRuleConfig(
+        name = strategyName,
+        fastEma = fastPeriod,
+        slowEma = slowPeriod,
+        stopLossPct = stopLossPct,
+        takeProfitPct = takeProfitPct
+      )
+    )
+  }
+
+  fun runCustomStrategySimulation(
+    candles: List<CandleBar>,
+    symbol: String,
+    timeframe: String,
+    rule: StrategyRuleConfig
+  ): WalkForwardSummary {
     require(candles.size >= 60) { "Need at least 60 candles for walk-forward backtest" }
     val split = (candles.size * 0.7).toInt()
-    val inSample = simulate(candles.subList(0, split), fastPeriod, slowPeriod, stopLossPct, takeProfitPct)
+    val inSample = simulate(candles.subList(0, split), rule)
     val outStart = max(0, split - 25)
-    val outSample = simulate(candles.subList(outStart, candles.size), fastPeriod, slowPeriod, stopLossPct, takeProfitPct)
-    val passed = outSample.returnPct > 0.0 && outSample.sharpeRatio >= 0.8 && outSample.maxDrawdownPct <= 15.0 && outSample.tradesCount >= 2
+    val outSample = simulate(candles.subList(outStart, candles.size), rule)
+    val passed = outSample.returnPct > 0.0 &&
+      outSample.sharpeRatio >= 0.8 &&
+      outSample.maxDrawdownPct <= 15.0 &&
+      outSample.tradesCount >= 2
     return WalkForwardSummary(
-      strategyName = strategyName,
+      strategyName = rule.name,
       symbol = symbol,
       timeframe = timeframe,
       inSampleReturnPct = inSample.returnPct,
@@ -203,14 +409,15 @@ object TechnicalIndicators {
 
   private fun simulate(
     candles: List<CandleBar>,
-    fastPeriod: Int,
-    slowPeriod: Int,
-    stopLossPct: Double,
-    takeProfitPct: Double
+    rule: StrategyRuleConfig
   ): SegmentStats {
     val closes = candles.map { it.close }
-    val fast = computeEma(closes, fastPeriod)
-    val slow = computeEma(closes, slowPeriod)
+    val fast = computeEma(closes, rule.fastEma)
+    val slow = computeEma(closes, rule.slowEma)
+    val rsiSeries = computeRsiSeries(closes, 14)
+    val macdSeries = computeMacdSeries(closes)
+    val vwapSeries = computeVwap(candles)
+
     val fee = 0.001
     var equity = 1000.0
     var peak = equity
@@ -220,17 +427,20 @@ object TechnicalIndicators {
     var wins = 0
     val returns = mutableListOf<Double>()
 
-    for (i in max(slowPeriod, 15) until candles.size) {
+    for (i in max(rule.slowEma, 15) until candles.size) {
       val c = candles[i]
       if (!inPos) {
-        val rsi = computeRsi14(closes.subList(0, i + 1))
-        if (fast[i] > slow[i] && fast[i - 1] <= slow[i - 1] && rsi <= 68.0) {
+        val emaCross = fast[i] > slow[i] && fast[i - 1] <= slow[i - 1]
+        val rsiOk = rsiSeries[i] <= rule.rsiBuyMax
+        val macdOk = !rule.requireMacdPositive || macdSeries[i].histogram >= 0.0
+        val vwapOk = !rule.requirePriceAboveVwap || c.close >= vwapSeries[i]
+        if (emaCross && rsiOk && macdOk && vwapOk) {
           inPos = true
           entry = c.close * (1.0 + fee)
         }
       } else {
-        val sl = entry * (1.0 - stopLossPct / 100.0)
-        val tp = entry * (1.0 + takeProfitPct / 100.0)
+        val sl = entry * (1.0 - rule.stopLossPct / 100.0)
+        val tp = entry * (1.0 + rule.takeProfitPct / 100.0)
         val exit: Double? = when {
           c.low <= sl -> sl * (1.0 - fee)
           c.high >= tp -> tp * (1.0 - fee)
@@ -260,16 +470,3 @@ object TechnicalIndicators {
     return SegmentStats(retPct, winRate, maxDd, sharpe, returns.size)
   }
 }
-
-data class WalkForwardSummary(
-  val strategyName: String,
-  val symbol: String,
-  val timeframe: String,
-  val inSampleReturnPct: Double,
-  val outOfSampleReturnPct: Double,
-  val winRatePct: Double,
-  val maxDrawdownPct: Double,
-  val sharpeRatio: Double,
-  val tradesCount: Int,
-  val walkForwardPassed: Boolean
-)

@@ -1,16 +1,237 @@
 package com.example
 
-import org.junit.Assert.*
+import com.example.data.local.LocalPinSession
+import com.example.data.local.LocalPinTradingStore
+import com.example.data.model.AiConfig
+import com.example.data.model.PriceAlert
+import com.example.data.model.TradingConfig
+import com.example.data.remote.NetworkFactory
+import com.example.data.repository.BinanceStreamParser
+import com.example.domain.AutonomousAiAgent
+import com.example.domain.CandleBar
+import com.example.domain.DeterministicRiskValidator
+import com.example.domain.RiskEvaluationInput
+import com.example.domain.StrategyRuleConfig
+import com.example.domain.TechnicalIndicators
+import com.example.domain.TradingCalculators
+import com.example.domain.formatCompactChartPrice
+import com.example.domain.formatCryptoPrice
+import com.example.domain.stringsFor
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.sin
 
-/**
- * Example local unit test, which will execute on the development machine (host).
- *
- * See [testing documentation](http://d.android.com/tools/testing).
- */
 class ExampleUnitTest {
+
   @Test
-  fun addition_isCorrect() {
-    assertEquals(4, 2 + 2)
+  fun `bilingual strings support English and Arabic navigation and labels`() {
+    val en = stringsFor("en")
+    val ar = stringsFor("ar")
+    assertFalse(en.isArabic)
+    assertTrue(ar.isArabic)
+    assertEquals("Home", en.navHome)
+    assertEquals("Trade", en.navTrade)
+    assertEquals("AI Center", en.navAiCenter)
+    assertEquals("START AI", en.startAi)
+    assertTrue(ar.startAi.contains("تشغيل"))
+  }
+
+  @Test
+  fun `deterministic risk validator enforces capital cap, live lock, and emergency halt`() {
+    val base = RiskEvaluationInput(
+      action = "BUY",
+      symbol = "BTCUSDT",
+      confidence = 0.85,
+      entryPrice = 95000.0,
+      stopLoss = 93000.0,
+      takeProfit = 100000.0,
+      positionFraction = 0.25,
+      allocatedCapitalUsdt = 2000.0,
+      usedCapitalUsdt = 0.0,
+      dailyPnlUsdt = 0.0,
+      openPositionsCount = 0,
+      openSymbols = emptyList(),
+      maxRiskPerTradePct = 1.5,
+      maxDailyLossPct = 5.0,
+      maxOpenPositions = 4,
+      maxExposurePct = 60.0,
+      minRiskRewardRatio = 1.8,
+      engineStatus = "RUNNING",
+      tradingMode = "PAPER",
+      liveModeUnlocked = false
+    )
+
+    val ok = DeterministicRiskValidator.evaluate(base)
+    assertTrue(ok.approved)
+    assertTrue(ok.notionalUsdt <= 2000.0)
+    assertTrue(ok.riskRewardRatio >= 1.8)
+
+    val emergency = DeterministicRiskValidator.evaluate(base.copy(engineStatus = "EMERGENCY_HALT"))
+    assertFalse(emergency.approved)
+
+    val liveLocked = DeterministicRiskValidator.evaluate(base.copy(tradingMode = "LIVE", liveModeUnlocked = false))
+    assertFalse(liveLocked.approved)
+  }
+
+  @Test
+  fun `technical indicators, vwap, volatility, correlation, and custom strategy backtest compute accurately`() {
+    val barsA = mutableListOf<CandleBar>()
+    val barsB = mutableListOf<CandleBar>()
+    var priceA = 100.0
+    var priceB = 50.0
+    for (i in 0 until 120) {
+      val nextA = priceA + sin(i / 5.0) * 2.0 + 0.15
+      val nextB = priceB + sin(i / 5.0) * 1.1 + 0.08
+      barsA.add(CandleBar(1700000000000L + i * 3600_000L, priceA, maxOf(priceA, nextA) + 1.0, minOf(priceA, nextA) - 1.0, nextA, 1200.0 + (i % 7) * 100.0))
+      barsB.add(CandleBar(1700000000000L + i * 3600_000L, priceB, maxOf(priceB, nextB) + 0.5, minOf(priceB, nextB) - 0.5, nextB, 800.0 + (i % 5) * 50.0))
+      priceA = nextA
+      priceB = nextB
+    }
+    val snap = TechnicalIndicators.analyze("BTCUSDT", barsA)
+    assertTrue(snap.rsi14 in 0.0..100.0)
+    assertTrue(snap.vwap > 0.0)
+    assertTrue(snap.sma20 > 0.0)
+
+    val vol = TechnicalIndicators.computeVolatility("BTCUSDT", barsA, "1h")
+    assertTrue(vol.atr14 > 0.0)
+    assertTrue(vol.annualizedVolPct > 0.0)
+
+    val corr = TechnicalIndicators.computePearsonCorrelationMatrix(mapOf("BTCUSDT" to barsA, "ETHUSDT" to barsB))
+    assertEquals(1.0, corr["BTCUSDT" to "BTCUSDT"] ?: 0.0, 0.001)
+    assertTrue((corr["BTCUSDT" to "ETHUSDT"] ?: 0.0) > 0.85)
+
+    val bt = TechnicalIndicators.runCustomStrategySimulation(
+      candles = barsA,
+      symbol = "BTCUSDT",
+      timeframe = "1h",
+      rule = StrategyRuleConfig(name = "Custom EMA", fastEma = 9, slowEma = 21, rsiBuyMax = 70.0, requireMacdPositive = false, requirePriceAboveVwap = false)
+    )
+    assertEquals("BTCUSDT", bt.symbol)
+  }
+
+  @Test
+  fun `trading calculators produce deterministic spot risk, pnl, rr, fee, breakeven, and fibonacci math`() {
+    val size = TradingCalculators.calculatePositionSize(1000.0, 2.0, 100.0, 95.0)
+    assertEquals(20.0, size.riskAmountUsdt, 0.001)
+    assertEquals(4.0, size.assetQuantity, 0.001)
+    assertEquals(400.0, size.positionNotionalUsdt, 0.001)
+
+    val pnl = TradingCalculators.calculatePnl(isLong = true, entryPrice = 100.0, exitPrice = 110.0, quantity = 2.0, feeRatePct = 0.10)
+    assertEquals(20.0, pnl.grossPnlUsdt, 0.001)
+    assertTrue(pnl.totalFeesUsdt > 0.4)
+    assertEquals(pnl.grossPnlUsdt - pnl.totalFeesUsdt, pnl.netPnlUsdt, 0.001)
+
+    val rr = TradingCalculators.calculateRiskReward(100.0, 95.0, 115.0)
+    assertEquals(3.0, rr.ratio, 0.001)
+    assertEquals(25.0, rr.requiredWinRatePct, 0.01)
+
+    val compound = TradingCalculators.calculateCompound(1000.0, 10.0, 2, 0.0)
+    assertEquals(1210.0, compound.finalBalance, 0.01)
+
+    val fee = TradingCalculators.calculateTradingFee(500.0, 0.10)
+    assertEquals(0.5, fee.feeUsdt, 0.001)
+
+    val liq = TradingCalculators.estimateLiquidationPrice(true, 100.0, 10.0, 0.5)
+    assertTrue(liq.estimatedLiquidationPrice in 90.0..91.0)
+
+    val be = TradingCalculators.calculateBreakEven(100.0, 0.10, 0.10)
+    assertTrue(be.breakEvenPrice > 100.19 && be.breakEvenPrice < 100.22)
+
+    val fib = TradingCalculators.calculateFibonacci(200.0, 100.0, isUptrend = true)
+    val halfLevel = fib.levels.first { it.first.contains("50.0") }.second
+    assertEquals(150.0, halfLevel, 0.01)
+  }
+
+  @Test
+  fun `binance public market endpoints prioritize vision host to prevent HTTP 451`() {
+    assertEquals("https://data-api.binance.vision/", NetworkFactory.PUBLIC_MARKET_HOSTS.first())
+    assertEquals("https://testnet.binance.vision/", NetworkFactory.TESTNET_MARKET_HOSTS.first())
+    assertTrue(NetworkFactory.publicMarketApis(testnet = false).size >= 4)
+  }
+
+  @Test
+  fun `autonomous ai agent sanitizes legacy nvidia models and defaults to gemini-4-hydrogen`() {
+    assertEquals("gemini-4-hydrogen", AutonomousAiAgent.sanitizeSupportedModel("nvidia/llama-3.1-nemotron-ultra-253b-v1"))
+    assertEquals("gemini-3.5-flash-lite", AutonomousAiAgent.sanitizeSupportedModel("gemini-3.5-flash-lite"))
+    val defaults = AiConfig()
+    assertEquals("gemini-4-hydrogen", defaults.modelId)
+    assertEquals("firebase-ai-logic", defaults.endpointHost)
+  }
+
+  @Test
+  fun `directional geometry validator verifies LONG SHORT BUY SELL and rejects inverted SL TP`() {
+    val validLong = DeterministicRiskValidator.validateDirectionalGeometry("LONG", 458.0, 452.0, 470.0, 1.8)
+    assertTrue(validLong.valid)
+    assertTrue(validLong.riskRewardRatio >= 1.8)
+
+    val validShort = DeterministicRiskValidator.validateDirectionalGeometry("SHORT", 0.003807, 0.003880, 0.003650, 1.8)
+    assertTrue(validShort.valid)
+    assertTrue(validShort.riskRewardRatio >= 1.8)
+
+    val invalidShort = DeterministicRiskValidator.validateDirectionalGeometry("SHORT", 0.003807, 0.003700, 0.003900, 1.5)
+    assertFalse(invalidShort.valid)
+
+    val invalidBuy = DeterministicRiskValidator.validateDirectionalGeometry("BUY", 100.0, 102.0, 110.0, 1.5)
+    assertFalse(invalidBuy.valid)
+  }
+
+  @Test
+  fun `binance websocket stream parsers decode ticker, sub-cent precision, kline, and zero capital defaults`() {
+    assertEquals(0.0, TradingConfig().allocatedCapitalUsdt, 0.0001)
+
+    val wsUrl = BinanceStreamParser.buildCombinedStreamUrl(
+      symbols = listOf("BTCUSDT", "HOMEUSDT"),
+      activeSymbol = "HOMEUSDT",
+      interval = "15m",
+      testnet = false
+    )
+    assertTrue(wsUrl.startsWith("wss://data-stream.binance.vision/stream?streams="))
+    assertTrue(wsUrl.contains("btcusdt@ticker"))
+    assertTrue(wsUrl.contains("homeusdt@kline_15m"))
+
+    val tickerJson = """
+      {"stream":"homeusdt@ticker","data":{"e":"24hrTicker","E":1765300000000,"s":"HOMEUSDT","P":"16.03","c":"0.003807","o":"0.003281","h":"0.004213","l":"0.003249","q":"18060000.0"}}
+    """.trimIndent()
+    val parsedTicker = BinanceStreamParser.parseTickerStreamMessage(tickerJson)
+    assertNotNull(parsedTicker)
+    assertEquals("HOMEUSDT", parsedTicker!!.symbol)
+    assertEquals(0.003807, parsedTicker.lastPrice, 0.000001)
+    assertEquals(16.03, parsedTicker.priceChangePercent, 0.001)
+
+    assertEquals("$0.003807", formatCryptoPrice(0.003807))
+    assertEquals("$0.003807", formatCompactChartPrice(0.003807))
+    assertEquals("$457.80", formatCryptoPrice(457.80))
+
+    val klineJson = """
+      {"stream":"bnbusdt@kline_1h","data":{"e":"kline","E":1765300001000,"s":"BNBUSDT","k":{"t":1765299600000,"i":"1h","o":"456.00","c":"457.80","h":"458.20","l":"455.50","v":"12450.5"}}}
+    """.trimIndent()
+    val parsedKline = BinanceStreamParser.parseKlineStreamMessage(klineJson)
+    assertNotNull(parsedKline)
+    assertEquals("BNBUSDT", parsedKline!!.first)
+    assertEquals("1h", parsedKline.second)
+    assertEquals(457.80, parsedKline.third.close, 0.001)
+  }
+
+  @Test
+  fun `4-digit access code login accepts 1995 and rejects invalid PINs`() {
+    assertTrue(LocalPinSession.isValidAccessPin("1995"))
+    assertFalse(LocalPinSession.isValidAccessPin("0000"))
+    assertFalse(LocalPinSession.isValidAccessPin("1994"))
+    assertFalse(LocalPinSession.isValidAccessPin("199"))
+    assertFalse(LocalPinSession.isValidAccessPin("19955"))
+    assertFalse(LocalPinSession.isValidAccessPin(""))
+
+    assertTrue(LocalPinSession.isLocalUser(LocalPinSession.LOCAL_PIN_USER_ID))
+    assertFalse(LocalPinSession.isLocalUser("firebase_uid_abc"))
+
+    assertEquals(0.0, LocalPinTradingStore.tradingConfig.value.allocatedCapitalUsdt, 0.0001)
+    assertTrue(LocalPinTradingStore.profile.value.displayName.contains("1995"))
+    val alertId = LocalPinTradingStore.createPriceAlert(PriceAlert(symbol = "BTCUSDT", targetPrice = 100000.0, condition = "ABOVE"))
+    assertTrue(LocalPinTradingStore.alerts.value.any { it.id == alertId })
+    LocalPinTradingStore.deleteAlert(alertId)
+    assertFalse(LocalPinTradingStore.alerts.value.any { it.id == alertId })
   }
 }

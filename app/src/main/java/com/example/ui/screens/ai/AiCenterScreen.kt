@@ -1,0 +1,344 @@
+package com.example.ui.screens.ai
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ImageSearch
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.model.AiConfig
+import com.example.data.model.AiDecisionLog
+import com.example.data.model.EngineState
+import com.example.domain.AgentChatMessage
+import com.example.domain.AppStrings
+import com.example.domain.IndicatorSnapshot
+import com.example.domain.VolatilitySnapshot
+import com.example.domain.formatCryptoPrice
+import com.example.ui.AiStreamState
+import com.example.ui.ChartVisionUiState
+import com.example.ui.components.GlowHeroCard
+import com.example.ui.components.MetricKeyValueRow
+import com.example.ui.components.SegmentedTabRow
+import com.example.ui.components.StatusPill
+import com.example.ui.components.TerminalCard
+import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.ElectricPurple
+import com.example.ui.theme.LossCrimson
+import com.example.ui.theme.ProfitEmerald
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WarningAmber
+
+@Composable
+fun AiCenterScreen(
+  aiConfig: AiConfig,
+  engineState: EngineState,
+  indicatorSnapshot: IndicatorSnapshot?,
+  volatility: VolatilitySnapshot?,
+  decisions: List<AiDecisionLog>,
+  aiStreamState: AiStreamState,
+  chatHistory: List<AgentChatMessage>,
+  chartVisionState: ChartVisionUiState,
+  selectedChartBitmap: android.graphics.Bitmap?,
+  isBusy: Boolean,
+  strings: AppStrings,
+  onAnalyzeNow: () -> Unit,
+  onAskAgent: (String) -> Unit,
+  onClearChat: () -> Unit,
+  onAnalyzeChartUri: (Uri, String) -> Unit,
+  onClearChartVision: () -> Unit,
+  onOpenConfig: () -> Unit
+) {
+  var activeSubTab by remember { mutableStateOf("ANALYSIS") }
+  var chartNote by remember { mutableStateOf("") }
+  var chatInput by remember { mutableStateOf("") }
+
+  val photoPicker = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.PickVisualMedia()
+  ) { uri ->
+    if (uri != null) onAnalyzeChartUri(uri, chartNote)
+  }
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp)
+  ) {
+    item {
+      GlowHeroCard {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(strings.screenAiAgent, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+            Text(
+              "Gemini Quant Engine (${aiConfig.modelId}) • ${aiConfig.connectionStatus}",
+              style = MaterialTheme.typography.labelSmall,
+              color = ElectricBlue
+            )
+          }
+          IconButton(onClick = onOpenConfig) {
+            Icon(Icons.Default.Settings, contentDescription = "AI Config", tint = ElectricBlue)
+          }
+        }
+        Text(
+          "Zero-fabrication policy: AI decisions verify live Binance telemetry & R:R geometry. Forecasts are probabilistic, not guaranteed.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = TextSecondary
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(
+            onClick = onAnalyzeNow,
+            enabled = !isBusy,
+            modifier = Modifier.weight(1f).height(48.dp).testTag("ai_scan_now_button"),
+            colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple)
+          ) {
+            Icon(Icons.Default.AutoAwesome, contentDescription = null)
+            Text(strings.scanMarketsNow, fontWeight = FontWeight.Bold)
+          }
+          OutlinedButton(
+            onClick = {
+              photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            modifier = Modifier.height(48.dp).testTag("ai_chart_vision_button")
+          ) {
+            Icon(Icons.Default.ImageSearch, contentDescription = "Scan Chart Image", tint = ElectricBlue)
+            Text("Vision")
+          }
+        }
+      }
+    }
+
+    item {
+      SegmentedTabRow(
+        options = listOf("ANALYSIS" to "Quant Signals", "VISION" to "Chart Vision", "CHAT" to "AI Chat"),
+        selectedKey = activeSubTab,
+        onSelect = { activeSubTab = it }
+      )
+    }
+
+    when (activeSubTab) {
+      "ANALYSIS" -> {
+        if (indicatorSnapshot != null) {
+          item {
+            TerminalCard {
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Live Technical & Sentiment Matrix (${indicatorSnapshot.symbol})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                StatusPill(
+                  text = "${indicatorSnapshot.trendBias} (${indicatorSnapshot.quantScore})",
+                  color = if (indicatorSnapshot.quantScore >= 0) ProfitEmerald else LossCrimson
+                )
+              }
+              MetricKeyValueRow("RSI (14) / Momentum", "${"%.1f".format(indicatorSnapshot.rsi14)} • MACD ${"%.5f".format(indicatorSnapshot.macdHistogram)}")
+              MetricKeyValueRow("Support / Resistance", "${formatCryptoPrice(indicatorSnapshot.recentSupport)} / ${formatCryptoPrice(indicatorSnapshot.recentResistance)}")
+              if (volatility != null) {
+                MetricKeyValueRow("Volatility Regime", "${volatility.regime} (ATR ${"%.2f".format(volatility.atrPct)}%)")
+              }
+            }
+          }
+        }
+
+        if (decisions.isEmpty()) {
+          item {
+            TerminalCard {
+              Text("No structured signals generated yet. Tap Analyze Markets Now to scan your watchlist.", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+            }
+          }
+        } else {
+          items(decisions.take(15), key = { it.id }) { dec ->
+            val actColor = when (dec.action) {
+              "BUY", "LONG" -> ProfitEmerald
+              "SELL", "SHORT" -> LossCrimson
+              else -> WarningAmber
+            }
+            TerminalCard(borderColor = actColor.copy(alpha = 0.45f)) {
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("${dec.symbol} • ${dec.action}", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                  StatusPill("${(dec.confidence * 100).toInt()}%", ElectricBlue)
+                  StatusPill(if (dec.riskApproved) "VALIDATED" else "BLOCKED", if (dec.riskApproved) ProfitEmerald else WarningAmber)
+                }
+              }
+              MetricKeyValueRow("Entry Zone", formatCryptoPrice(dec.entryPrice))
+              MetricKeyValueRow("Stop-Loss / Take-Profit", "${formatCryptoPrice(dec.stopLoss)} / ${formatCryptoPrice(dec.takeProfit)}")
+              MetricKeyValueRow("Risk : Reward", "1 : ${"%.2f".format(dec.riskRewardRatio)}")
+              Text(dec.technicalSummary, style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
+              Text(dec.reasoning, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+              if (dec.rejectionReason.isNotBlank()) {
+                Text("Guard Note: ${dec.rejectionReason}", style = MaterialTheme.typography.labelSmall, color = WarningAmber)
+              }
+            }
+          }
+        }
+      }
+
+      "VISION" -> {
+        item {
+          TerminalCard {
+            Text("Multimodal Chart Screenshot Reader", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            OutlinedTextField(
+              value = chartNote,
+              onValueChange = { chartNote = it },
+              label = { Text("Optional context (timeframe, Spot/Perp)") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Button(
+                onClick = {
+                  photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                modifier = Modifier.weight(1f)
+              ) { Text("Pick Chart Image") }
+              if (selectedChartBitmap != null) {
+                OutlinedButton(onClick = onClearChartVision) { Text("Clear") }
+              }
+            }
+            if (selectedChartBitmap != null) {
+              Image(
+                bitmap = selectedChartBitmap.asImageBitmap(),
+                contentDescription = "Selected Trading Chart",
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(190.dp)
+                  .clip(RoundedCornerShape(12.dp)),
+                contentScale = ContentScale.Fit
+              )
+            }
+            when (chartVisionState) {
+              ChartVisionUiState.Idle -> Text("Upload any Binance or TradingView chart to inspect MA slope, S/R, volume, and verified SL/TP geometry.", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+              ChartVisionUiState.Analyzing -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                Text("Analyzing chart pattern & validating geometry...", color = ElectricBlue)
+              }
+              is ChartVisionUiState.Error -> Text(chartVisionState.message, color = LossCrimson)
+              is ChartVisionUiState.Success -> {
+                val res = chartVisionState.analysis
+                MetricKeyValueRow("Pair / Market", "${res.symbol} (${res.marketType})")
+                MetricKeyValueRow("Verdict / Confidence", "${res.action} (${(res.confidence * 100).toInt()}%)", if (res.geometryVerified) ProfitEmerald else WarningAmber)
+                MetricKeyValueRow("Entry / SL / TP", "${formatCryptoPrice(res.entryPrice)} / ${formatCryptoPrice(res.stopLoss)} / ${formatCryptoPrice(res.takeProfit)}")
+                MetricKeyValueRow("S/R & R:R", "${formatCryptoPrice(res.supportLevel)} - ${formatCryptoPrice(res.resistanceLevel)} (1:${"%.2f".format(res.riskRewardRatio)})")
+                Text("Pattern: ${res.patternDetected}", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
+                Text("Invalidation: ${res.invalidationCondition}", style = MaterialTheme.typography.labelSmall, color = WarningAmber)
+                Text(res.reasoning, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+              }
+            }
+          }
+        }
+      }
+
+      "CHAT" -> {
+        item {
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            listOf(
+              "Evaluate focus coin trend, S/R, and R:R",
+              "Should I enter Spot right now or stay flat?",
+              "Review portfolio risk & daily drawdown"
+            ).forEach { prompt ->
+              AssistChip(onClick = { onAskAgent(prompt) }, label = { Text(prompt) })
+            }
+          }
+        }
+
+        items(chatHistory, key = { it.id }) { msg ->
+          TerminalCard(
+            borderColor = if (msg.isUser) ElectricBlue.copy(alpha = 0.5f) else ElectricPurple.copy(alpha = 0.5f),
+            padding = 12.dp
+          ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+              Text(if (msg.isUser) "You" else "NEMOTRADE AI", style = MaterialTheme.typography.labelSmall, color = if (msg.isUser) ElectricBlue else ElectricPurple)
+              if (msg.modelUsed.isNotBlank()) Text(msg.modelUsed, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+            }
+            Text(msg.text, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+          }
+        }
+
+        if (aiStreamState is AiStreamState.Streaming) {
+          item {
+            TerminalCard(borderColor = ElectricPurple, padding = 12.dp) {
+              Text("Streaming (${aiStreamState.modelUsed})...", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
+              Text(aiStreamState.text, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+            }
+          }
+        } else if (aiStreamState is AiStreamState.Loading) {
+          item { CircularProgressIndicator(modifier = Modifier.size(24.dp)) }
+        } else if (aiStreamState is AiStreamState.Error) {
+          item { Text(aiStreamState.message, color = LossCrimson) }
+        }
+
+        item {
+          Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+              value = chatInput,
+              onValueChange = { chatInput = it },
+              placeholder = { Text("Ask Quant AI about setups, risk, levels...") },
+              modifier = Modifier.weight(1f),
+              singleLine = true
+            )
+            IconButton(
+              onClick = {
+                val q = chatInput
+                chatInput = ""
+                onAskAgent(q)
+              },
+              enabled = aiStreamState !is AiStreamState.Loading
+            ) {
+              Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send Question", tint = ElectricPurple)
+            }
+          }
+          if (chatHistory.isNotEmpty()) {
+            TextButton(onClick = onClearChat) { Text("Clear Chat History", color = TextMuted) }
+          }
+        }
+      }
+    }
+  }
+}

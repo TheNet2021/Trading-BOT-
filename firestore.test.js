@@ -102,10 +102,16 @@ test("Authenticated owner: valid Kotlin-mirrored UserProfile & TradingConfig suc
     })
   );
 
-  // Reject capital below minimum bound
+  // Allow 0 USDT reset (no fake default balance), reject negative capital
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("configs").doc("trading").update({
+      allocatedCapitalUsdt: 0.0,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).collection("configs").doc("trading").update({
-      allocatedCapitalUsdt: 2.0,
+      allocatedCapitalUsdt: -1.0,
       updatedAt: new Date(Date.now() - 1000),
     })
   );
@@ -184,6 +190,27 @@ test("AI Decisions, Trades, and Backtests enforce strict schema & immutability",
     })
   );
 
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_decisions").doc("dec_vision_1").set({
+      userId: ALICE_UID,
+      symbol: "HOMEUSDT",
+      action: "SHORT",
+      mode: "VISION_PERP",
+      confidence: 0.84,
+      entryPrice: 0.003807,
+      stopLoss: 0.003880,
+      takeProfit: 0.003650,
+      riskRewardRatio: 2.15,
+      positionFraction: 0.0,
+      technicalSummary: "Falling MA60 rejection and lower-high breakdown.",
+      reasoning: "Price rejected MA60 on Perp chart.",
+      riskApproved: true,
+      rejectionReason: "",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
   // Trades are immutable ledger records (no updates)
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("trades").doc("tr_1").set({
@@ -233,3 +260,90 @@ test("AI Decisions, Trades, and Backtests enforce strict schema & immutability",
     })
   );
 });
+
+test("Orders, Price Alerts, Journal, and Custom Strategies enforce strict owner scoping and schema", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 3000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("orders").doc("ord_1").set({
+      userId: ALICE_UID,
+      symbol: "BTCUSDT",
+      side: "BUY",
+      mode: "PAPER",
+      orderType: "LIMIT",
+      limitPrice: 92000.0,
+      stopPrice: 0.0,
+      quantity: 0.01,
+      notionalUsdt: 920.0,
+      stopLoss: 89500.0,
+      takeProfit: 97000.0,
+      status: "OPEN",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("orders").doc("ord_1").update({
+      status: "CANCELED",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("orders").doc("ord_1").get()
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("alerts").doc("al_1").set({
+      userId: ALICE_UID,
+      symbol: "SOLUSDT",
+      targetPrice: 225.0,
+      condition: "ABOVE",
+      active: true,
+      triggeredAtMs: 0,
+      note: "Breakout level",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("journal").doc("jr_1").set({
+      userId: ALICE_UID,
+      symbol: "ETHUSDT",
+      side: "BUY",
+      entryPrice: 3100.0,
+      exitPrice: 3250.0,
+      pnlUsdt: 45.0,
+      setupTag: "EMA9 Reclaim",
+      emotionTag: "Disciplined",
+      notes: "Waited for 1h close above EMA21.",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("strategies").doc("st_1").set({
+      userId: ALICE_UID,
+      name: "Momentum Spot",
+      description: "EMA 9/21 + MACD + RSI <= 65",
+      symbol: "BTCUSDT",
+      timeframe: "1h",
+      fastEma: 9,
+      slowEma: 21,
+      rsiBuyMax: 65.0,
+      requireMacd: true,
+      requireVwap: false,
+      stopLossPct: 2.0,
+      takeProfitPct: 4.5,
+      active: true,
+      lastReturnPct: 6.4,
+      winRatePct: 58.5,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+});
+

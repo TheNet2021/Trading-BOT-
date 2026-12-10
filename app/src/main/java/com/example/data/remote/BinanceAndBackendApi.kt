@@ -26,6 +26,31 @@ data class BinanceTicker24hDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class BinanceOrderBookDto(
+  val lastUpdateId: Long = 0L,
+  val bids: List<List<String>> = emptyList(),
+  val asks: List<List<String>> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class BinancePublicTradeDto(
+  val id: Long = 0L,
+  val price: String = "0",
+  val qty: String = "0",
+  val time: Long = 0L,
+  val isBuyerMaker: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceFundingRateDto(
+  val symbol: String = "",
+  val markPrice: String = "0",
+  val indexPrice: String = "0",
+  val lastFundingRate: String = "0",
+  val nextFundingTime: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
 data class BinanceBalanceDto(
   val asset: String = "",
   val free: Double = 0.0,
@@ -43,12 +68,32 @@ interface PublicBinanceSpotApi {
   @GET("api/v3/ticker/24hr")
   suspend fun getTickers24h(@Query("symbols") symbolsJson: String): List<BinanceTicker24hDto>
 
+  @GET("api/v3/ticker/24hr")
+  suspend fun getAllTickers24h(): List<BinanceTicker24hDto>
+
   @GET("api/v3/klines")
   suspend fun getKlines(
     @Query("symbol") symbol: String,
     @Query("interval") interval: String = "1h",
     @Query("limit") limit: Int = 90
   ): List<List<Any>>
+
+  @GET("api/v3/depth")
+  suspend fun getOrderBook(
+    @Query("symbol") symbol: String,
+    @Query("limit") limit: Int = 20
+  ): BinanceOrderBookDto
+
+  @GET("api/v3/trades")
+  suspend fun getRecentTrades(
+    @Query("symbol") symbol: String,
+    @Query("limit") limit: Int = 30
+  ): List<BinancePublicTradeDto>
+}
+
+interface PublicBinanceFuturesApi {
+  @GET("fapi/v1/premiumIndex")
+  suspend fun getPremiumIndex(): List<BinanceFundingRateDto>
 }
 
 @JsonClass(generateAdapter = true)
@@ -225,7 +270,6 @@ interface NemotradeBackendApi {
 }
 
 object NetworkFactory {
-  // Official Binance Spot public market hosts; data-api.binance.vision avoids HTTP 451 geo-blocks on US IPs
   val PUBLIC_MARKET_HOSTS = listOf(
     "https://data-api.binance.vision/",
     "https://api-gcp.binance.com/",
@@ -236,6 +280,11 @@ object NetworkFactory {
 
   val TESTNET_MARKET_HOSTS = listOf(
     "https://testnet.binance.vision/"
+  )
+
+  val FUTURES_PUBLIC_HOSTS = listOf(
+    "https://fapi.binance.com/",
+    "https://fapi.binance.me/"
   )
 
   const val STREAM_VISION_BASE = "wss://data-stream.binance.vision/stream"
@@ -270,10 +319,24 @@ object NetworkFactory {
     }
   }
 
+  private val futuresApisByHost: Map<String, PublicBinanceFuturesApi> by lazy {
+    FUTURES_PUBLIC_HOSTS.associateWith { host ->
+      Retrofit.Builder()
+        .baseUrl(host)
+        .client(okHttp)
+        .addConverterFactory(MoshiConverterFactory.create(moshi))
+        .build()
+        .create(PublicBinanceFuturesApi::class.java)
+    }
+  }
+
   fun publicMarketApis(testnet: Boolean = false): List<Pair<String, PublicBinanceSpotApi>> {
     val hosts = if (testnet) TESTNET_MARKET_HOSTS else PUBLIC_MARKET_HOSTS
     return hosts.mapNotNull { host -> publicApisByHost[host]?.let { host to it } }
   }
+
+  fun publicFuturesApis(): List<Pair<String, PublicBinanceFuturesApi>> =
+    FUTURES_PUBLIC_HOSTS.mapNotNull { host -> futuresApisByHost[host]?.let { host to it } }
 
   fun createBackendApi(baseUrl: String): NemotradeBackendApi? {
     val clean = baseUrl.trim().let { if (it.endsWith("/")) it else "$it/" }

@@ -46,7 +46,7 @@ service cloud.firestore {
 
     function isValidTradingConfig(data, userId) {
       return data.userId == userId &&
-             data.allocatedCapitalUsdt is number && data.allocatedCapitalUsdt >= 10 && data.allocatedCapitalUsdt <= 10000000 &&
+             data.allocatedCapitalUsdt is number && data.allocatedCapitalUsdt >= 0 && data.allocatedCapitalUsdt <= 10000000 &&
              data.tradingMode is string && data.tradingMode in ['PAPER', 'TESTNET', 'LIVE'] &&
              data.maxRiskPerTradePct is number && data.maxRiskPerTradePct >= 0.1 && data.maxRiskPerTradePct <= 10.0 &&
              data.maxDailyLossPct is number && data.maxDailyLossPct >= 0.5 && data.maxDailyLossPct <= 25.0 &&
@@ -128,8 +128,8 @@ service cloud.firestore {
     function isValidAiDecisionLog(data, userId) {
       return data.userId == userId &&
              data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 20 &&
-             data.action is string && data.action in ['BUY', 'SELL', 'HOLD', 'NO_TRADE'] &&
-             data.mode is string && data.mode in ['PAPER', 'TESTNET', 'LIVE'] &&
+             data.action is string && data.action in ['BUY', 'SELL', 'LONG', 'SHORT', 'HOLD', 'NO_TRADE'] &&
+             data.mode is string && data.mode in ['PAPER', 'TESTNET', 'LIVE', 'VISION_SPOT', 'VISION_PERP'] &&
              data.confidence is number && data.confidence >= 0 && data.confidence <= 1 &&
              data.entryPrice is number && data.entryPrice >= 0 &&
              data.stopLoss is number && data.stopLoss >= 0 &&
@@ -158,6 +158,61 @@ service cloud.firestore {
              data.notes is string && data.notes.size() <= 500;
     }
 
+    function isValidOpenOrder(data, userId) {
+      return data.userId == userId &&
+             data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 20 &&
+             data.side is string && data.side in ['BUY', 'SELL'] &&
+             data.mode is string && data.mode in ['PAPER', 'TESTNET', 'LIVE'] &&
+             data.orderType is string && data.orderType in ['LIMIT', 'STOP_LIMIT'] &&
+             data.limitPrice is number && data.limitPrice > 0 &&
+             data.stopPrice is number && data.stopPrice >= 0 &&
+             data.quantity is number && data.quantity > 0 &&
+             data.notionalUsdt is number && data.notionalUsdt > 0 &&
+             data.stopLoss is number && data.stopLoss >= 0 &&
+             data.takeProfit is number && data.takeProfit >= 0 &&
+             data.status is string && data.status in ['OPEN', 'FILLED', 'CANCELED'];
+    }
+
+    function isValidPriceAlert(data, userId) {
+      return data.userId == userId &&
+             data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 20 &&
+             data.targetPrice is number && data.targetPrice > 0 &&
+             data.condition is string && data.condition in ['ABOVE', 'BELOW'] &&
+             data.active is bool &&
+             data.triggeredAtMs is int && data.triggeredAtMs >= 0 &&
+             data.note is string && data.note.size() <= 160;
+    }
+
+    function isValidJournalEntry(data, userId) {
+      return data.userId == userId &&
+             data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 20 &&
+             data.side is string && data.side in ['BUY', 'SELL'] &&
+             data.entryPrice is number && data.entryPrice > 0 &&
+             data.exitPrice is number && data.exitPrice >= 0 &&
+             data.pnlUsdt is number &&
+             data.setupTag is string && data.setupTag.size() <= 60 &&
+             data.emotionTag is string && data.emotionTag.size() <= 40 &&
+             data.notes is string && data.notes.size() <= 800;
+    }
+
+    function isValidTradingStrategy(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.description is string && data.description.size() <= 240 &&
+             data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 20 &&
+             data.timeframe is string && data.timeframe.size() >= 2 && data.timeframe.size() <= 10 &&
+             data.fastEma is int && data.fastEma >= 2 && data.fastEma <= 50 &&
+             data.slowEma is int && data.slowEma >= 5 && data.slowEma <= 200 &&
+             data.rsiBuyMax is number && data.rsiBuyMax >= 20 && data.rsiBuyMax <= 90 &&
+             data.requireMacd is bool &&
+             data.requireVwap is bool &&
+             data.stopLossPct is number && data.stopLossPct >= 0.3 && data.stopLossPct <= 15.0 &&
+             data.takeProfitPct is number && data.takeProfitPct >= 0.5 && data.takeProfitPct <= 50.0 &&
+             data.active is bool &&
+             data.lastReturnPct is number &&
+             data.winRatePct is number && data.winRatePct >= 0 && data.winRatePct <= 100;
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -172,7 +227,6 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'language', 'backendBaseUrl', 'liveModeUnlocked', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(userId);
 
-      // Server-only encrypted Binance API vault: NEVER readable or writable by Android client SDKs
       match /vault/{vaultId} {
         allow read, write: if false;
       }
@@ -290,6 +344,67 @@ service cloud.firestore {
                          hasValidTimestampsOnUpdate(incoming(), existing()) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['promotedToPaper', 'notes', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(backtestId);
+      }
+
+      match /orders/{orderId} {
+        allow get: if isOwner(userId) && isValidId(orderId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(orderId) &&
+                         incoming().keys().hasAll(['userId', 'symbol', 'side', 'mode', 'orderType', 'limitPrice', 'stopPrice', 'quantity', 'notionalUsdt', 'stopLoss', 'takeProfit', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'symbol', 'side', 'mode', 'orderType', 'limitPrice', 'stopPrice', 'quantity', 'notionalUsdt', 'stopLoss', 'takeProfit', 'status', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidOpenOrder(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(orderId) &&
+                         existing().status == 'OPEN' &&
+                         isValidOpenOrder(incoming(), userId) &&
+                         hasValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(orderId);
+      }
+
+      match /alerts/{alertId} {
+        allow get: if isOwner(userId) && isValidId(alertId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(alertId) &&
+                         incoming().keys().hasAll(['userId', 'symbol', 'targetPrice', 'condition', 'active', 'triggeredAtMs', 'note', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'symbol', 'targetPrice', 'condition', 'active', 'triggeredAtMs', 'note', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidPriceAlert(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(alertId) &&
+                         isValidPriceAlert(incoming(), userId) &&
+                         hasValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['active', 'triggeredAtMs', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(alertId);
+      }
+
+      match /journal/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(entryId) &&
+                         incoming().keys().hasAll(['userId', 'symbol', 'side', 'entryPrice', 'exitPrice', 'pnlUsdt', 'setupTag', 'emotionTag', 'notes', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'symbol', 'side', 'entryPrice', 'exitPrice', 'pnlUsdt', 'setupTag', 'emotionTag', 'notes', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidJournalEntry(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(entryId) &&
+                         isValidJournalEntry(incoming(), userId) &&
+                         hasValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['exitPrice', 'pnlUsdt', 'setupTag', 'emotionTag', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(entryId);
+      }
+
+      match /strategies/{strategyId} {
+        allow get: if isOwner(userId) && isValidId(strategyId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(strategyId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'description', 'symbol', 'timeframe', 'fastEma', 'slowEma', 'rsiBuyMax', 'requireMacd', 'requireVwap', 'stopLossPct', 'takeProfitPct', 'active', 'lastReturnPct', 'winRatePct', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'description', 'symbol', 'timeframe', 'fastEma', 'slowEma', 'rsiBuyMax', 'requireMacd', 'requireVwap', 'stopLossPct', 'takeProfitPct', 'active', 'lastReturnPct', 'winRatePct', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestampsOnCreate(incoming()) &&
+                         isValidTradingStrategy(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(strategyId) &&
+                         isValidTradingStrategy(incoming(), userId) &&
+                         hasValidTimestampsOnUpdate(incoming(), existing()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['active', 'lastReturnPct', 'winRatePct', 'stopLossPct', 'takeProfitPct', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(strategyId);
       }
     }
   }

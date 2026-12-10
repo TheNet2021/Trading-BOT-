@@ -239,3 +239,78 @@ data class BacktestReport(
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class OpenOrder(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val symbol: String = "",
+  val side: String = "BUY",
+  val mode: String = "PAPER",
+  val orderType: String = "LIMIT",
+  val limitPrice: Double = 0.0,
+  val stopPrice: Double = 0.0,
+  val quantity: Double = 0.0,
+  val notionalUsdt: Double = 0.0,
+  val stopLoss: Double = 0.0,
+  val takeProfit: Double = 0.0,
+  val status: String = "OPEN",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PriceAlert(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val symbol: String = "",
+  val targetPrice: Double = 0.0,
+  val condition: String = "ABOVE",
+  val active: Boolean = true,
+  val triggeredAtMs: Long = 0L,
+  val note: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class JournalEntry(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val symbol: String = "",
+  val side: String = "BUY",
+  val entryPrice: Double = 0.0,
+  val exitPrice: Double = 0.0,
+  val pnlUsdt: Double = 0.0,
+  val setupTag: String = "Breakout",
+  val emotionTag: String = "Disciplined",
+  val notes: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class TradingStrategy(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val name: String = "",
+  val description: String = "",
+  val symbol: String = "BTCUSDT",
+  val timeframe: String = "1h",
+  val fastEma: Long = 9L,
+  val slowEma: Long = 21L,
+  val rsiBuyMax: Double = 68.0,
+  val requireMacd: Boolean = true,
+  val requireVwap: Boolean = false,
+  val stopLossPct: Double = 2.0,
+  val takeProfitPct: Double = 4.5,
+  val active: Boolean = false,
+  val lastReturnPct: Double = 0.0,
+  val winRatePct: Double = 0.0,
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+)

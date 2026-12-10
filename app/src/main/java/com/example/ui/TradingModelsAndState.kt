@@ -1,0 +1,110 @@
+package com.example.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Log
+import com.example.domain.AutonomousAiAgent
+import com.example.domain.ChartVisionAnalysis
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import org.json.JSONObject
+import retrofit2.HttpException
+
+sealed interface UiState<out T> {
+  data object Loading : UiState<Nothing>
+  data class Success<T>(val data: T) : UiState<T>
+  data class Error(val message: String) : UiState<Nothing>
+}
+
+sealed interface AiStreamState {
+  data object Idle : AiStreamState
+  data object Loading : AiStreamState
+  data class Streaming(val modelUsed: String, val text: String) : AiStreamState
+  data class Success(val modelUsed: String, val text: String) : AiStreamState
+  data class Error(val message: String) : AiStreamState
+}
+
+sealed interface ChartVisionUiState {
+  data object Idle : ChartVisionUiState
+  data object Analyzing : ChartVisionUiState
+  data class Success(val analysis: ChartVisionAnalysis) : ChartVisionUiState
+  data class Error(val message: String) : ChartVisionUiState
+}
+
+data class CorrelationMatrixState(
+  val isLoading: Boolean = false,
+  val symbols: List<String> = emptyList(),
+  val matrix: Map<Pair<String, String>, Double> = emptyMap(),
+  val error: String? = null
+)
+
+fun <T> Flow<T>.toUiState(scope: CoroutineScope, tag: String): StateFlow<UiState<T>> {
+  return this
+    .map<T, UiState<T>> { UiState.Success(it) }
+    .catch { error ->
+      val firestoreError = generateSequence(error) { it.cause }
+        .filterIsInstance<FirebaseFirestoreException>()
+        .firstOrNull()
+      if (firestoreError == null && error is CancellationException) throw error
+      val rootError = firestoreError ?: error
+      Log.w("TradingVM", "Error observing $tag", rootError)
+      emit(UiState.Error(rootError.message ?: "Failed to load $tag"))
+    }
+    .stateIn(
+      scope = scope,
+      started = SharingStarted.WhileSubscribed(5000L),
+      initialValue = UiState.Loading
+    )
+}
+
+fun formatNetworkThrowable(t: Throwable): String {
+  if (t is HttpException) {
+    val code = t.code()
+    val errJson = try {
+      val raw = t.response()?.errorBody()?.string().orEmpty()
+      if (raw.startsWith("{")) JSONObject(raw).optString("error", raw) else raw
+    } catch (_: Exception) {
+      ""
+    }
+    if (code == 451 || errJson.contains("451") || errJson.contains("restricted location", ignoreCase = true)) {
+      return "Binance HTTP 451: Cloud Backend IP is in a geo-restricted region. Deploy /backend to Cloud Run in europe-west2 or asia-southeast1."
+    }
+    return if (errJson.isNotBlank()) "HTTP $code: $errJson" else "HTTP $code error from server"
+  }
+  val msg = t.localizedMessage ?: t.message ?: "Unexpected error"
+  if (msg.contains("451")) {
+    return "Binance HTTP 451: geo-restricted region. Deploy Cloud Run backend in europe-west2 or asia-southeast1."
+  }
+  return msg
+}
+
+fun decodeScaledBitmapFromUri(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+  val resolver = context.contentResolver
+  val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+  resolver.openInputStream(uri)?.use { stream ->
+    BitmapFactory.decodeStream(stream, null, bounds)
+  }
+  if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+  var sampleSize = 1
+  while (bounds.outWidth / sampleSize > maxDim * 2 || bounds.outHeight / sampleSize > maxDim * 2) {
+    sampleSize *= 2
+  }
+  val decodeOpts = BitmapFactory.Options().apply {
+    inSampleSize = sampleSize
+    inPreferredConfig = Bitmap.Config.ARGB_8888
+  }
+  val raw = resolver.openInputStream(uri)?.use { stream ->
+    BitmapFactory.decodeStream(stream, null, decodeOpts)
+  } ?: return null
+  return AutonomousAiAgent.downscaleForVision(raw)
+}

@@ -146,8 +146,8 @@
       "properties": {
         "userId": { "type": "string" },
         "symbol": { "type": "string" },
-        "action": { "type": "string", "enum": ["BUY", "SELL", "HOLD", "NO_TRADE"] },
-        "mode": { "type": "string", "enum": ["PAPER", "TESTNET", "LIVE"] },
+        "action": { "type": "string", "enum": ["BUY", "SELL", "LONG", "SHORT", "HOLD", "NO_TRADE"] },
+        "mode": { "type": "string", "enum": ["PAPER", "TESTNET", "LIVE", "VISION_SPOT", "VISION_PERP"] },
         "confidence": { "type": "number" },
         "entryPrice": { "type": "number" },
         "stopLoss": { "type": "number" },
@@ -185,44 +185,104 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "strategyName", "symbol", "timeframe", "inSampleReturnPct", "outOfSampleReturnPct", "winRatePct", "maxDrawdownPct", "sharpeRatio", "tradesCount", "walkForwardPassed", "promotedToPaper", "notes", "createdAt", "updatedAt"]
+    },
+    "OpenOrder": {
+      "title": "OpenOrder",
+      "description": "Pending Limit or Stop-Limit paper Spot order.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "side": { "type": "string", "enum": ["BUY", "SELL"] },
+        "mode": { "type": "string", "enum": ["PAPER", "TESTNET", "LIVE"] },
+        "orderType": { "type": "string", "enum": ["LIMIT", "STOP_LIMIT"] },
+        "limitPrice": { "type": "number" },
+        "stopPrice": { "type": "number" },
+        "quantity": { "type": "number" },
+        "notionalUsdt": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "takeProfit": { "type": "number" },
+        "status": { "type": "string", "enum": ["OPEN", "FILLED", "CANCELED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "side", "mode", "orderType", "limitPrice", "stopPrice", "quantity", "notionalUsdt", "stopLoss", "takeProfit", "status", "createdAt", "updatedAt"]
+    },
+    "PriceAlert": {
+      "title": "PriceAlert",
+      "description": "User price alert evaluated against live Binance Spot ticks.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "targetPrice": { "type": "number" },
+        "condition": { "type": "string", "enum": ["ABOVE", "BELOW"] },
+        "active": { "type": "boolean" },
+        "triggeredAtMs": { "type": "integer" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "targetPrice", "condition", "active", "triggeredAtMs", "note", "createdAt", "updatedAt"]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "Trader execution journal entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "side": { "type": "string", "enum": ["BUY", "SELL"] },
+        "entryPrice": { "type": "number" },
+        "exitPrice": { "type": "number" },
+        "pnlUsdt": { "type": "number" },
+        "setupTag": { "type": "string" },
+        "emotionTag": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "side", "entryPrice", "exitPrice", "pnlUsdt", "setupTag", "emotionTag", "notes", "createdAt", "updatedAt"]
+    },
+    "TradingStrategy": {
+      "title": "TradingStrategy",
+      "description": "User-built quantitative Spot strategy rule configuration.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "symbol": { "type": "string" },
+        "timeframe": { "type": "string" },
+        "fastEma": { "type": "integer" },
+        "slowEma": { "type": "integer" },
+        "rsiBuyMax": { "type": "number" },
+        "requireMacd": { "type": "boolean" },
+        "requireVwap": { "type": "boolean" },
+        "stopLossPct": { "type": "number" },
+        "takeProfitPct": { "type": "number" },
+        "active": { "type": "boolean" },
+        "lastReturnPct": { "type": "number" },
+        "winRatePct": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "description", "symbol", "timeframe", "fastEma", "slowEma", "rsiBuyMax", "requireMacd", "requireVwap", "stopLossPct", "takeProfitPct", "active", "lastReturnPct", "winRatePct", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
-    "/users/{userId}": {
-      "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Authenticated user profile and app preferences."
-    },
-    "/users/{userId}/configs/trading": {
-      "schema": { "$ref": "#/entities/TradingConfig" },
-      "description": "Capital allocation and deterministic risk limits."
-    },
-    "/users/{userId}/configs/ai": {
-      "schema": { "$ref": "#/entities/AiConfig" },
-      "description": "Autonomous Gemini AI Trading Agent inference settings."
-    },
-    "/users/{userId}/configs/binance": {
-      "schema": { "$ref": "#/entities/BinanceStatus" },
-      "description": "Binance Spot API non-secret connection status."
-    },
-    "/users/{userId}/configs/engine": {
-      "schema": { "$ref": "#/entities/EngineState" },
-      "description": "Autonomous engine runtime state."
-    },
-    "/users/{userId}/positions/{positionId}": {
-      "schema": { "$ref": "#/entities/SpotPosition" },
-      "description": "Spot positions scoped to user."
-    },
-    "/users/{userId}/trades/{tradeId}": {
-      "schema": { "$ref": "#/entities/TradeRecord" },
-      "description": "Executed trade history scoped to user."
-    },
-    "/users/{userId}/ai_decisions/{decisionId}": {
-      "schema": { "$ref": "#/entities/AiDecisionLog" },
-      "description": "AI market analysis and decision memory logs."
-    },
-    "/users/{userId}/backtests/{backtestId}": {
-      "schema": { "$ref": "#/entities/BacktestReport" },
-      "description": "Walk-forward backtest and validation reports."
-    }
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Authenticated user profile and app preferences." },
+    "/users/{userId}/configs/trading": { "schema": { "$ref": "#/entities/TradingConfig" }, "description": "Capital allocation and deterministic risk limits." },
+    "/users/{userId}/configs/ai": { "schema": { "$ref": "#/entities/AiConfig" }, "description": "Autonomous Gemini AI Trading Agent inference settings." },
+    "/users/{userId}/configs/binance": { "schema": { "$ref": "#/entities/BinanceStatus" }, "description": "Binance Spot API non-secret connection status." },
+    "/users/{userId}/configs/engine": { "schema": { "$ref": "#/entities/EngineState" }, "description": "Autonomous engine runtime state." },
+    "/users/{userId}/positions/{positionId}": { "schema": { "$ref": "#/entities/SpotPosition" }, "description": "Spot positions scoped to user." },
+    "/users/{userId}/trades/{tradeId}": { "schema": { "$ref": "#/entities/TradeRecord" }, "description": "Executed trade history scoped to user." },
+    "/users/{userId}/ai_decisions/{decisionId}": { "schema": { "$ref": "#/entities/AiDecisionLog" }, "description": "AI market analysis and decision memory logs." },
+    "/users/{userId}/backtests/{backtestId}": { "schema": { "$ref": "#/entities/BacktestReport" }, "description": "Walk-forward backtest and validation reports." },
+    "/users/{userId}/orders/{orderId}": { "schema": { "$ref": "#/entities/OpenOrder" }, "description": "Limit and stop-limit orders scoped to user." },
+    "/users/{userId}/alerts/{alertId}": { "schema": { "$ref": "#/entities/PriceAlert" }, "description": "User price alerts scoped to user." },
+    "/users/{userId}/journal/{entryId}": { "schema": { "$ref": "#/entities/JournalEntry" }, "description": "User trading journal scoped to user." },
+    "/users/{userId}/strategies/{strategyId}": { "schema": { "$ref": "#/entities/TradingStrategy" }, "description": "User custom Spot strategies scoped to user." }
   }
 }

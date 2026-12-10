@@ -22,12 +22,48 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import org.json.JSONObject
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import retrofit2.HttpException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
+data class OrderBookLevel(
+  val price: Double,
+  val quantity: Double,
+  val cumulativeQty: Double
+)
+
+data class OrderBookSnapshot(
+  val symbol: String,
+  val bids: List<OrderBookLevel>,
+  val asks: List<OrderBookLevel>,
+  val spreadPct: Double,
+  val updatedAtMs: Long
+)
+
+data class PublicMarketTrade(
+  val id: Long,
+  val price: Double,
+  val quantity: Double,
+  val timeMs: Long,
+  val isSellInitiated: Boolean
+)
+
+data class FundingRateItem(
+  val symbol: String,
+  val markPrice: Double,
+  val fundingRatePct: Double,
+  val nextFundingTimeMs: Long
+)
+
 object BinanceStreamParser {
+  private val moshi = Moshi.Builder().build()
+  private val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+  private val mapAdapter = moshi.adapter<Map<String, Any?>>(mapType)
+
+  @Suppress("UNCHECKED_CAST")
+  private fun asStringMap(value: Any?): Map<String, Any?>? = value as? Map<String, Any?>
 
   fun buildCombinedStreamUrl(
     symbols: List<String>,
@@ -49,24 +85,24 @@ object BinanceStreamParser {
 
   fun parseTickerStreamMessage(rawJson: String): CachedTickerEntity? {
     return try {
-      val root = JSONObject(rawJson)
-      val data = root.optJSONObject("data") ?: root
-      val eventType = data.optString("e")
+      val root = mapAdapter.fromJson(rawJson) ?: return null
+      val data = asStringMap(root["data"]) ?: root
+      val eventType = data["e"]?.toString().orEmpty()
       if (eventType != "24hrTicker" && eventType != "24hrMiniTicker") return null
 
-      val symbol = data.optString("s").uppercase()
+      val symbol = data["s"]?.toString()?.uppercase().orEmpty()
       if (symbol.isBlank()) return null
 
-      val lastPrice = data.optString("c").toDoubleOrNull() ?: return null
+      val lastPrice = data["c"]?.toString()?.toDoubleOrNull() ?: return null
       if (lastPrice <= 0.0) return null
 
-      val openPrice = data.optString("o").toDoubleOrNull() ?: 0.0
-      val pct = data.optString("P").toDoubleOrNull()
+      val openPrice = data["o"]?.toString()?.toDoubleOrNull() ?: 0.0
+      val pct = data["P"]?.toString()?.toDoubleOrNull()
         ?: if (openPrice > 0.0) ((lastPrice - openPrice) / openPrice) * 100.0 else 0.0
-      val highPrice = data.optString("h").toDoubleOrNull() ?: lastPrice
-      val lowPrice = data.optString("l").toDoubleOrNull() ?: lastPrice
-      val quoteVolume = data.optString("q").toDoubleOrNull() ?: 0.0
-      val eventTime = data.optLong("E").takeIf { it > 0L } ?: System.currentTimeMillis()
+      val highPrice = data["h"]?.toString()?.toDoubleOrNull() ?: lastPrice
+      val lowPrice = data["l"]?.toString()?.toDoubleOrNull() ?: lastPrice
+      val quoteVolume = data["q"]?.toString()?.toDoubleOrNull() ?: 0.0
+      val eventTime = (data["E"] as? Number)?.toLong()?.takeIf { it > 0L } ?: System.currentTimeMillis()
 
       CachedTickerEntity(
         symbol = symbol,
@@ -84,18 +120,18 @@ object BinanceStreamParser {
 
   fun parseKlineStreamMessage(rawJson: String): Triple<String, String, CandleBar>? {
     return try {
-      val root = JSONObject(rawJson)
-      val data = root.optJSONObject("data") ?: root
-      if (data.optString("e") != "kline") return null
-      val k = data.optJSONObject("k") ?: return null
-      val symbol = data.optString("s").ifBlank { k.optString("s") }.uppercase()
-      val interval = k.optString("i")
-      val openTime = k.optLong("t")
-      val open = k.optString("o").toDoubleOrNull() ?: return null
-      val high = k.optString("h").toDoubleOrNull() ?: return null
-      val low = k.optString("l").toDoubleOrNull() ?: return null
-      val close = k.optString("c").toDoubleOrNull() ?: return null
-      val volume = k.optString("v").toDoubleOrNull() ?: 0.0
+      val root = mapAdapter.fromJson(rawJson) ?: return null
+      val data = asStringMap(root["data"]) ?: root
+      if (data["e"]?.toString() != "kline") return null
+      val k = asStringMap(data["k"]) ?: return null
+      val symbol = (data["s"]?.toString()?.takeIf { it.isNotBlank() } ?: k["s"]?.toString().orEmpty()).uppercase()
+      val interval = k["i"]?.toString().orEmpty()
+      val openTime = (k["t"] as? Number)?.toLong() ?: k["t"]?.toString()?.toLongOrNull() ?: 0L
+      val open = k["o"]?.toString()?.toDoubleOrNull() ?: return null
+      val high = k["h"]?.toString()?.toDoubleOrNull() ?: return null
+      val low = k["l"]?.toString()?.toDoubleOrNull() ?: return null
+      val close = k["c"]?.toString()?.toDoubleOrNull() ?: return null
+      val volume = k["v"]?.toString()?.toDoubleOrNull() ?: 0.0
       if (symbol.isBlank() || interval.isBlank() || openTime <= 0L) return null
       Triple(symbol, interval, CandleBar(openTime, open, high, low, close, volume))
     } catch (_: Exception) {
@@ -106,7 +142,7 @@ object BinanceStreamParser {
   fun mergeCandleBar(
     existing: List<CandleBar>,
     liveBar: CandleBar,
-    maxBars: Int = 90
+    maxBars: Int = 180
   ): List<CandleBar> {
     if (existing.isEmpty()) return listOf(liveBar)
     val last = existing.last()
@@ -128,6 +164,21 @@ class MarketDataRepository(
 
   private val _liveTickers = MutableStateFlow<List<CachedTickerEntity>>(emptyList())
   val liveTickers = _liveTickers.asStateFlow()
+
+  private val _explorerTickers = MutableStateFlow<List<CachedTickerEntity>>(emptyList())
+  val explorerTickers = _explorerTickers.asStateFlow()
+
+  private val _orderBook = MutableStateFlow<OrderBookSnapshot?>(null)
+  val orderBook = _orderBook.asStateFlow()
+
+  private val _recentTrades = MutableStateFlow<List<PublicMarketTrade>>(emptyList())
+  val recentTrades = _recentTrades.asStateFlow()
+
+  private val _fundingRates = MutableStateFlow<List<FundingRateItem>>(emptyList())
+  val fundingRates = _fundingRates.asStateFlow()
+
+  private val _fundingRatesError = MutableStateFlow<String?>(null)
+  val fundingRatesError = _fundingRatesError.asStateFlow()
 
   private val _liveKlineTicks = MutableSharedFlow<Triple<String, String, CandleBar>>(extraBufferCapacity = 64)
   val liveKlineTicks = _liveKlineTicks.asSharedFlow()
@@ -193,8 +244,7 @@ class MarketDataRepository(
             val now = System.currentTimeMillis()
             BinanceStreamParser.parseTickerStreamMessage(text)?.let { entity ->
               memoryTickers[entity.symbol] = entity
-              _liveTickers.value = memoryTickers.values
-                .sortedByDescending { it.quoteVolume }
+              _liveTickers.value = memoryTickers.values.sortedByDescending { it.quoteVolume }
               _liveStreamTickMs.value = now
               _lastFeedError.value = null
               if (now - lastRoomFlushMs >= 1500L) {
@@ -276,10 +326,7 @@ class MarketDataRepository(
         throw e
       } catch (e: Exception) {
         lastException = e
-        if (shouldFailover(e)) {
-          Log.w("MarketDataRepo", "Market ticker host $host failed (${e.message}); trying next host")
-          continue
-        }
+        if (shouldFailover(e)) continue
         break
       }
     }
@@ -324,10 +371,121 @@ class MarketDataRepository(
     return Result.failure(IllegalStateException(readable, lastException))
   }
 
+  suspend fun fetchExplorerMarkets(): Result<List<CachedTickerEntity>> {
+    var lastException: Exception? = null
+    for ((_, api) in NetworkFactory.publicMarketApis(testnet = false)) {
+      try {
+        val now = System.currentTimeMillis()
+        val topUsdt = api.getAllTickers24h()
+          .asSequence()
+          .filter { it.symbol.endsWith("USDT") && !it.symbol.contains("UP") && !it.symbol.contains("DOWN") }
+          .mapNotNull { dto ->
+            val last = dto.lastPrice.toDoubleOrNull() ?: return@mapNotNull null
+            val vol = dto.quoteVolume.toDoubleOrNull() ?: 0.0
+            if (last <= 0.0 || vol < 2_000_000.0) return@mapNotNull null
+            CachedTickerEntity(
+              symbol = dto.symbol,
+              lastPrice = last,
+              priceChangePercent = dto.priceChangePercent.toDoubleOrNull() ?: 0.0,
+              quoteVolume = vol,
+              highPrice = dto.highPrice.toDoubleOrNull() ?: last,
+              lowPrice = dto.lowPrice.toDoubleOrNull() ?: last,
+              updatedAtMs = now
+            )
+          }
+          .sortedByDescending { it.quoteVolume }
+          .take(60)
+          .toList()
+        if (topUsdt.isNotEmpty()) {
+          _explorerTickers.value = topUsdt
+          return Result.success(topUsdt)
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        lastException = e
+      }
+    }
+    return Result.failure(IllegalStateException(formatError(lastException), lastException))
+  }
+
+  suspend fun fetchOrderBookAndTrades(symbol: String): Result<Unit> {
+    var lastException: Exception? = null
+    for ((_, api) in NetworkFactory.publicMarketApis(testnet = false)) {
+      try {
+        val depth = api.getOrderBook(symbol, limit = 16)
+        val tradesDto = api.getRecentTrades(symbol, limit = 24)
+        var bidAcc = 0.0
+        val bids = depth.bids.mapNotNull { row ->
+          if (row.size < 2) return@mapNotNull null
+          val p = row[0].toDoubleOrNull() ?: return@mapNotNull null
+          val q = row[1].toDoubleOrNull() ?: return@mapNotNull null
+          bidAcc += q
+          OrderBookLevel(p, q, bidAcc)
+        }
+        var askAcc = 0.0
+        val asks = depth.asks.mapNotNull { row ->
+          if (row.size < 2) return@mapNotNull null
+          val p = row[0].toDoubleOrNull() ?: return@mapNotNull null
+          val q = row[1].toDoubleOrNull() ?: return@mapNotNull null
+          askAcc += q
+          OrderBookLevel(p, q, askAcc)
+        }
+        val bestBid = bids.firstOrNull()?.price ?: 0.0
+        val bestAsk = asks.firstOrNull()?.price ?: 0.0
+        val spreadPct = if (bestBid > 0.0 && bestAsk > bestBid) ((bestAsk - bestBid) / bestBid) * 100.0 else 0.0
+        _orderBook.value = OrderBookSnapshot(symbol, bids, asks, spreadPct, System.currentTimeMillis())
+
+        _recentTrades.value = tradesDto.reversed().mapNotNull { t ->
+          val p = t.price.toDoubleOrNull() ?: return@mapNotNull null
+          val q = t.qty.toDoubleOrNull() ?: return@mapNotNull null
+          PublicMarketTrade(t.id, p, q, t.time, t.isBuyerMaker)
+        }
+        return Result.success(Unit)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        lastException = e
+      }
+    }
+    return Result.failure(IllegalStateException(formatError(lastException), lastException))
+  }
+
+  suspend fun fetchFundingRates(): Result<List<FundingRateItem>> {
+    var lastException: Exception? = null
+    for ((_, api) in NetworkFactory.publicFuturesApis()) {
+      try {
+        val list = api.getPremiumIndex()
+          .filter { it.symbol.endsWith("USDT") }
+          .mapNotNull { dto ->
+            val mark = dto.markPrice.toDoubleOrNull() ?: return@mapNotNull null
+            val rate = (dto.lastFundingRate.toDoubleOrNull() ?: return@mapNotNull null) * 100.0
+            FundingRateItem(dto.symbol, mark, rate, dto.nextFundingTime)
+          }
+          .sortedByDescending { kotlin.math.abs(it.fundingRatePct) }
+          .take(30)
+        _fundingRates.value = list
+        _fundingRatesError.value = null
+        return Result.success(list)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        lastException = e
+      }
+    }
+    val errMsg = if (lastException is HttpException && lastException.code() == 451) {
+      "Binance Futures public endpoint (fapi.binance.com) is geo-restricted (HTTP 451) from this region."
+    } else {
+      "Unable to reach Binance Futures funding feed: ${lastException?.localizedMessage ?: "Network unavailable"}"
+    }
+    _fundingRatesError.value = errMsg
+    return Result.failure(IllegalStateException(errMsg, lastException))
+  }
+
   suspend fun fetchKlines(
     symbol: String,
     interval: String = "1h",
-    limit: Int = 90,
+    limit: Int = 120,
     testnet: Boolean = false,
     backendFallback: (suspend () -> Pair<NemotradeBackendApi, Pair<String, String?>>)? = null
   ): Result<List<CandleBar>> {
@@ -354,10 +512,7 @@ class MarketDataRepository(
         throw e
       } catch (e: Exception) {
         lastException = e
-        if (shouldFailover(e)) {
-          Log.w("MarketDataRepo", "Kline host $host failed (${e.message}); trying next host")
-          continue
-        }
+        if (shouldFailover(e)) continue
         break
       }
     }

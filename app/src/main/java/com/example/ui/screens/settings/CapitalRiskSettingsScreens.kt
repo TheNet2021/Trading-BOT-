@@ -1,0 +1,355 @@
+package com.example.ui.screens.settings
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.data.model.TradingConfig
+import com.example.data.model.UserProfile
+import com.example.domain.AppStrings
+import com.example.ui.components.MetricKeyValueRow
+import com.example.ui.components.TerminalCard
+import com.example.ui.theme.DeepBlack
+import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.ElectricPurple
+import com.example.ui.theme.LossCrimson
+import com.example.ui.theme.ProfitEmerald
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.ThemeAccentPreset
+import com.example.ui.theme.WarningAmber
+
+@Composable
+fun CapitalManagementScreen(
+  profile: UserProfile,
+  tradingConfig: TradingConfig,
+  strings: AppStrings,
+  onSaveConfig: (TradingConfig) -> Unit,
+  onToggleLiveUnlock: (Boolean) -> Unit,
+  binanceConnected: Boolean,
+  realBinanceFreeUsdt: Double,
+  realBinanceTotalSpotUsdt: Double,
+  onSyncFromBinance: () -> Unit,
+  onResetToZero: () -> Unit,
+  onOpenBinanceConnection: () -> Unit,
+  onValidationError: (String) -> Unit
+) {
+  var allocationText by remember(tradingConfig.allocatedCapitalUsdt) {
+    mutableStateOf(if (tradingConfig.allocatedCapitalUsdt <= 0.0) "0" else "%.2f".format(tradingConfig.allocatedCapitalUsdt).trimEnd('0').trimEnd('.'))
+  }
+  var maxExposurePct by remember(tradingConfig.maxExposurePct) { mutableFloatStateOf(tradingConfig.maxExposurePct.toFloat()) }
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp)
+  ) {
+    item {
+      Text(strings.screenCapitalManagement, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+    }
+
+    item {
+      TerminalCard(borderColor = if (binanceConnected) ProfitEmerald.copy(alpha = 0.5f) else WarningAmber.copy(alpha = 0.45f)) {
+        Text("Real Binance Spot Balance", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        if (binanceConnected) {
+          MetricKeyValueRow("Free USDT", "$${"%,.2f".format(realBinanceFreeUsdt)}", ElectricBlue)
+          MetricKeyValueRow("Total Spot Equity", "$${"%,.2f".format(realBinanceTotalSpotUsdt)}", ProfitEmerald)
+          Button(
+            onClick = onSyncFromBinance,
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sync_real_binance_capital_button"),
+            colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = DeepBlack),
+            shape = RoundedCornerShape(14.dp)
+          ) {
+            Text("Use Real Binance Free USDT ($${"%,.2f".format(realBinanceFreeUsdt)})", fontWeight = FontWeight.Bold)
+          }
+        } else {
+          Text(
+            "Binance Spot API is not linked yet. Default capital is $0.00 (no fake balances). Connect Binance or set Paper capital below.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary
+          )
+          OutlinedButton(onClick = onOpenBinanceConnection, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+            Text(strings.screenBinanceConnection)
+          }
+        }
+      }
+    }
+
+    item {
+      TerminalCard {
+        Text("Allocated Capital Limit (USDT)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        OutlinedTextField(
+          value = allocationText,
+          onValueChange = { v -> allocationText = v.filter { it.isDigit() || it == '.' } },
+          label = { Text("Capital Limit (0 to clear or >= 10 USDT)") },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("capital_allocation_input")
+        )
+        val capVal = allocationText.toDoubleOrNull() ?: 0.0
+        Text("Max Portfolio Exposure: ${maxExposurePct.toInt()}% ($${"%,.2f".format(capVal * maxExposurePct / 100.0)} USDT)", style = MaterialTheme.typography.labelMedium)
+        Slider(value = maxExposurePct, onValueChange = { maxExposurePct = it }, valueRange = 10f..100f)
+
+        Button(
+          onClick = {
+            val parsed = allocationText.toDoubleOrNull()
+            if (parsed == null || (parsed > 0.0 && parsed < 10.0)) {
+              onValidationError("Enter 0 to clear capital or at least 10 USDT.")
+              return@Button
+            }
+            onSaveConfig(tradingConfig.copy(allocatedCapitalUsdt = parsed.coerceIn(0.0, 10_000_000.0), maxExposurePct = maxExposurePct.toDouble()))
+          },
+          modifier = Modifier.fillMaxWidth().height(50.dp).testTag("save_capital_button"),
+          colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
+          shape = RoundedCornerShape(14.dp)
+        ) {
+          Text(strings.saveSettings, fontWeight = FontWeight.Bold)
+        }
+        OutlinedButton(onClick = onResetToZero, modifier = Modifier.fillMaxWidth().height(48.dp).testTag("reset_capital_zero_button")) {
+          Text("Reset Allocation to $0.00 USDT")
+        }
+      }
+    }
+
+    item {
+      TerminalCard(borderColor = if (profile.liveModeUnlocked) LossCrimson.copy(alpha = 0.6f) else WarningAmber.copy(alpha = 0.5f)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              if (profile.liveModeUnlocked) strings.unlockLive else strings.lockLive,
+              style = MaterialTheme.typography.titleMedium,
+              color = if (profile.liveModeUnlocked) LossCrimson else WarningAmber
+            )
+            Text(strings.liveLockedNotice, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+          }
+          Switch(checked = profile.liveModeUnlocked, onCheckedChange = onToggleLiveUnlock, modifier = Modifier.testTag("live_unlock_switch"))
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun RiskManagementScreen(
+  tradingConfig: TradingConfig,
+  strings: AppStrings,
+  onSaveConfig: (TradingConfig) -> Unit
+) {
+  var maxRiskPerTrade by remember(tradingConfig.maxRiskPerTradePct) { mutableFloatStateOf(tradingConfig.maxRiskPerTradePct.toFloat()) }
+  var maxDailyLoss by remember(tradingConfig.maxDailyLossPct) { mutableFloatStateOf(tradingConfig.maxDailyLossPct.toFloat()) }
+  var maxOpenPos by remember(tradingConfig.maxOpenPositions) { mutableFloatStateOf(tradingConfig.maxOpenPositions.toFloat()) }
+  var minRR by remember(tradingConfig.minRiskRewardRatio) { mutableFloatStateOf(tradingConfig.minRiskRewardRatio.toFloat()) }
+  var slPct by remember(tradingConfig.stopLossDefaultPct) { mutableFloatStateOf(tradingConfig.stopLossDefaultPct.toFloat()) }
+  var tpPct by remember(tradingConfig.takeProfitDefaultPct) { mutableFloatStateOf(tradingConfig.takeProfitDefaultPct.toFloat()) }
+  var safetyPolicy by remember(tradingConfig.stopSafetyPolicy) { mutableStateOf(tradingConfig.stopSafetyPolicy) }
+
+  val riskDollar = tradingConfig.allocatedCapitalUsdt * (maxRiskPerTrade / 100.0)
+  val dailyBreakerDollar = tradingConfig.allocatedCapitalUsdt * (maxDailyLoss / 100.0)
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp)
+  ) {
+    item {
+      Text(strings.screenRiskManagement, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+    }
+    item {
+      TerminalCard {
+        MetricKeyValueRow("Max Risk / Trade", "$${"%.2f".format(riskDollar)} USDT (${"%.1f".format(maxRiskPerTrade)}%)", WarningAmber)
+        MetricKeyValueRow("Daily Circuit Breaker", "-$${"%.2f".format(dailyBreakerDollar)} USDT (${"%.1f".format(maxDailyLoss)}%)", LossCrimson)
+      }
+    }
+    item {
+      TerminalCard {
+        Text("Risk Per Trade: ${"%.1f".format(maxRiskPerTrade)}%", style = MaterialTheme.typography.labelMedium)
+        Slider(value = maxRiskPerTrade, onValueChange = { maxRiskPerTrade = it }, valueRange = 0.5f..5.0f)
+        Text("Max Daily Loss Limit: ${"%.1f".format(maxDailyLoss)}%", style = MaterialTheme.typography.labelMedium)
+        Slider(value = maxDailyLoss, onValueChange = { maxDailyLoss = it }, valueRange = 1.0f..15.0f)
+        Text("Max Open Positions: ${maxOpenPos.toInt()}", style = MaterialTheme.typography.labelMedium)
+        Slider(value = maxOpenPos, onValueChange = { maxOpenPos = it }, valueRange = 1f..10f)
+        Text("Min Risk/Reward Ratio: ${"%.2f".format(minRR)}x", style = MaterialTheme.typography.labelMedium)
+        Slider(value = minRR, onValueChange = { minRR = it }, valueRange = 1.2f..4.0f)
+        Text("Default SL ${"%.1f".format(slPct)}% | Default TP ${"%.1f".format(tpPct)}%", style = MaterialTheme.typography.labelMedium)
+        Slider(value = slPct, onValueChange = { slPct = it }, valueRange = 0.5f..10.0f)
+        Slider(value = tpPct, onValueChange = { tpPct = it }, valueRange = 1.0f..25.0f)
+
+        Text("STOP AI Position Safety Policy", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          listOf("KEEP_SL_TP", "HOLD_MANUAL", "CLOSE_ALL_MARKET").forEach { pol ->
+            FilterChip(selected = safetyPolicy == pol, onClick = { safetyPolicy = pol }, label = { Text(pol.replace("_", " ")) })
+          }
+        }
+        Button(
+          onClick = {
+            onSaveConfig(
+              tradingConfig.copy(
+                maxRiskPerTradePct = maxRiskPerTrade.toDouble(),
+                maxDailyLossPct = maxDailyLoss.toDouble(),
+                maxOpenPositions = maxOpenPos.toLong(),
+                minRiskRewardRatio = minRR.toDouble(),
+                stopLossDefaultPct = slPct.toDouble(),
+                takeProfitDefaultPct = tpPct.toDouble(),
+                stopSafetyPolicy = safetyPolicy
+              )
+            )
+          },
+          modifier = Modifier.fillMaxWidth().height(50.dp).testTag("save_risk_button"),
+          colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = DeepBlack),
+          shape = RoundedCornerShape(14.dp)
+        ) {
+          Text(strings.saveSettings, fontWeight = FontWeight.Bold)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun SettingsScreen(
+  profile: UserProfile,
+  language: String,
+  accentPreset: String,
+  currencyDisplay: String,
+  notificationsEnabled: Boolean,
+  backendUrl: String,
+  strings: AppStrings,
+  onLanguageChanged: (String) -> Unit,
+  onAccentChanged: (String) -> Unit,
+  onCurrencyChanged: (String) -> Unit,
+  onNotificationsChanged: (Boolean) -> Unit,
+  onSaveBackendUrl: (String) -> Unit,
+  onOpenBinance: () -> Unit,
+  onSignOut: () -> Unit
+) {
+  var urlInput by remember(backendUrl) { mutableStateOf(backendUrl) }
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp)
+  ) {
+    item {
+      Text(strings.screenAppSettings, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+    }
+
+    item {
+      TerminalCard {
+        Text("Profile & Account", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        MetricKeyValueRow("Trader", profile.displayName.ifBlank { "Trader" }, TextPrimary)
+        MetricKeyValueRow("Email", profile.email.ifBlank { "Signed in" }, ElectricBlue)
+        MetricKeyValueRow("Live Execution", if (profile.liveModeUnlocked) "UNLOCKED" else "SAFE LOCKED", if (profile.liveModeUnlocked) LossCrimson else ProfitEmerald)
+      }
+    }
+
+    item {
+      TerminalCard {
+        Text("Appearance & Theme Accent", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          ThemeAccentPreset.entries.forEach { preset ->
+            FilterChip(
+              selected = accentPreset == preset.id,
+              onClick = { onAccentChanged(preset.id) },
+              label = { Text(preset.label) },
+              modifier = Modifier.testTag("accent_${preset.id}")
+            )
+          }
+        }
+        Text(strings.languageLabel, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          FilterChip(selected = language == "en", onClick = { onLanguageChanged("en") }, label = { Text("English (LTR)") }, modifier = Modifier.testTag("lang_en_chip"))
+          FilterChip(selected = language == "ar", onClick = { onLanguageChanged("ar") }, label = { Text("العربية (RTL)") }, modifier = Modifier.testTag("lang_ar_chip"))
+        }
+        Text("Quote Display Currency", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          listOf("USDT", "USD").forEach { curr ->
+            FilterChip(selected = currencyDisplay == curr, onClick = { onCurrencyChanged(curr) }, label = { Text(curr) })
+          }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Text("Trade & Price Alert Notifications", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+          Switch(checked = notificationsEnabled, onCheckedChange = onNotificationsChanged)
+        }
+      }
+    }
+
+    item {
+      TerminalCard {
+        Text(strings.backendUrlLabel, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        OutlinedTextField(
+          value = urlInput,
+          onValueChange = { urlInput = it },
+          label = { Text("HTTPS Backend Endpoint") },
+          placeholder = { Text("https://nemotrade-backend-xyz.run.app") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("backend_url_input")
+        )
+        Text("Required only for Testnet/Live Binance API signing. Paper trading and Gemini AI run natively.", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+        Button(
+          onClick = { onSaveBackendUrl(urlInput) },
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_backend_url_button"),
+          colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple)
+        ) {
+          Text(strings.saveSettings)
+        }
+        OutlinedButton(onClick = onOpenBinance, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+          Icon(Icons.Default.Security, contentDescription = null)
+          Spacer(Modifier.width(6.dp))
+          Text(strings.screenBinanceConnection)
+        }
+      }
+    }
+
+    item {
+      TerminalCard {
+        MetricKeyValueRow("Architecture", "Binance Spot • Firebase AI Logic", ElectricBlue)
+        MetricKeyValueRow("Security", "App Check + Zero Keys in APK", ProfitEmerald)
+        OutlinedButton(
+          onClick = onSignOut,
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sign_out_button"),
+          colors = ButtonDefaults.outlinedButtonColors(contentColor = LossCrimson)
+        ) {
+          Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = strings.signOut)
+          Spacer(Modifier.width(8.dp))
+          Text(strings.signOut)
+        }
+      }
+    }
+  }
+}

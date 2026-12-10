@@ -1,0 +1,244 @@
+package com.example.ui.screens.markets
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.local.CachedTickerEntity
+import com.example.domain.AppStrings
+import com.example.domain.formatCryptoPrice
+import com.example.domain.formatSyncAgeLabel
+import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.LiveStreamPill
+import com.example.ui.components.PriceFlashText
+import com.example.ui.components.SegmentedTabRow
+import com.example.ui.components.StatusPill
+import com.example.ui.components.TerminalCard
+import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.LossCrimson
+import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.ProfitEmerald
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WarningAmber
+import kotlinx.coroutines.delay
+
+@Composable
+fun MarketsExplorerScreen(
+  tickers: List<CachedTickerEntity>,
+  explorerTickers: List<CachedTickerEntity>,
+  watchlistPairs: List<String>,
+  activeFeedHost: String,
+  lastFeedError: String?,
+  lastMarketSyncMs: Long,
+  isWebSocketConnected: Boolean,
+  strings: AppStrings,
+  onToggleFavorite: (String) -> Unit,
+  onOpenCoinDetail: (String) -> Unit,
+  onRefreshMarkets: () -> Unit
+) {
+  var searchQuery by remember { mutableStateOf("") }
+  var selectedTab by remember { mutableStateOf("ALL") }
+  var sortBy by remember { mutableStateOf("VOL") }
+  var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+  LaunchedEffect(Unit) {
+    while (true) {
+      nowMs = System.currentTimeMillis()
+      delay(1000L)
+    }
+  }
+
+  // Merge WebSocket watchlist tickers + full Binance Spot top explorer pairs without duplicates
+  val combinedTickers = remember(tickers, explorerTickers) {
+    val map = linkedMapOf<String, CachedTickerEntity>()
+    tickers.forEach { map[it.symbol] = it }
+    explorerTickers.forEach { if (!map.containsKey(it.symbol)) map[it.symbol] = it }
+    map.values.toList()
+  }
+
+  val filtered = remember(combinedTickers, searchQuery, selectedTab, sortBy, watchlistPairs) {
+    val q = searchQuery.trim().uppercase()
+    val step1 = combinedTickers.filter { t ->
+      q.isBlank() || t.symbol.contains(q)
+    }
+    val step2 = when (selectedTab) {
+      "FAV" -> step1.filter { it.symbol in watchlistPairs }
+      "GAINERS" -> step1.filter { it.priceChangePercent > 0 }.sortedByDescending { it.priceChangePercent }
+      "LOSERS" -> step1.filter { it.priceChangePercent < 0 }.sortedBy { it.priceChangePercent }
+      "TRENDING" -> step1.sortedByDescending { kotlin.math.abs(it.priceChangePercent) * kotlin.math.ln(it.quoteVolume.coerceAtLeast(10.0)) }
+      else -> step1
+    }
+    when {
+      selectedTab in listOf("GAINERS", "LOSERS", "TRENDING") -> step2
+      sortBy == "CHG" -> step2.sortedByDescending { it.priceChangePercent }
+      sortBy == "PRICE" -> step2.sortedByDescending { it.lastPrice }
+      else -> step2.sortedByDescending { it.quoteVolume }
+    }
+  }
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp)
+  ) {
+    item {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Column {
+          Text(strings.screenLiveMarkets, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+          Text(
+            "Binance Spot • $activeFeedHost (${combinedTickers.size} pairs)",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary
+          )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          LiveStreamPill(isWebSocketConnected, formatSyncAgeLabel(lastMarketSyncMs, nowMs))
+          IconButton(onClick = onRefreshMarkets, modifier = Modifier.testTag("refresh_markets_button")) {
+            Icon(Icons.Default.Refresh, contentDescription = "Refresh Markets", tint = ElectricBlue)
+          }
+        }
+      }
+    }
+
+    if (!lastFeedError.isNullOrBlank()) {
+      item {
+        TerminalCard(borderColor = LossCrimson.copy(alpha = 0.55f), padding = 12.dp) {
+          Text(lastFeedError, style = MaterialTheme.typography.bodyMedium, color = LossCrimson)
+        }
+      }
+    }
+
+    item {
+      OutlinedTextField(
+        value = searchQuery,
+        onValueChange = { searchQuery = it },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        placeholder = { Text("Search symbol (BTC, ETH, SOL, HOME...)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("markets_search_input"),
+        shape = RoundedCornerShape(14.dp)
+      )
+    }
+
+    item {
+      SegmentedTabRow(
+        options = listOf(
+          "ALL" to "All",
+          "FAV" to "Favorites",
+          "GAINERS" to "Gainers",
+          "LOSERS" to "Losers",
+          "TRENDING" to "Hot"
+        ),
+        selectedKey = selectedTab,
+        onSelect = { selectedTab = it }
+      )
+    }
+
+    item {
+      Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text("Sort:", style = MaterialTheme.typography.labelMedium, color = TextMuted)
+        listOf("VOL" to "24h Volume", "CHG" to "24h %", "PRICE" to "Last Price").forEach { (key, label) ->
+          FilterChip(selected = sortBy == key, onClick = { sortBy = key }, label = { Text(label) })
+        }
+      }
+    }
+
+    if (filtered.isEmpty()) {
+      item {
+        EmptyStatePanel(
+          title = "No matching Binance Spot pairs",
+          subtitle = "Adjust your search filter or refresh live market data.",
+          actionLabel = "Refresh Live Tickers",
+          onAction = onRefreshMarkets
+        )
+      }
+    } else {
+      items(filtered, key = { it.symbol }) { ticker ->
+        val isFav = ticker.symbol in watchlistPairs
+        val isPos = ticker.priceChangePercent >= 0
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(ObsidianSurface)
+            .clickable { onOpenCoinDetail(ticker.symbol) }
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("market_row_${ticker.symbol}"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconButton(onClick = { onToggleFavorite(ticker.symbol) }, modifier = Modifier.size(36.dp)) {
+              Icon(
+                imageVector = if (isFav) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                contentDescription = "Favorite ${ticker.symbol}",
+                tint = if (isFav) WarningAmber else TextMuted,
+                modifier = Modifier.size(20.dp)
+              )
+            }
+            Column {
+              Text(ticker.symbol, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+              Text(
+                "Vol $${"%.1f".format(ticker.quoteVolume / 1_000_000.0)}M • H ${formatCryptoPrice(ticker.highPrice)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted
+              )
+            }
+          }
+          Column(horizontalAlignment = Alignment.End) {
+            PriceFlashText(ticker.lastPrice, formatCryptoPrice(ticker.lastPrice), style = MaterialTheme.typography.titleMedium)
+            StatusPill(
+              text = "${if (isPos) "+" else ""}${"%.2f".format(ticker.priceChangePercent)}%",
+              color = if (isPos) ProfitEmerald else LossCrimson
+            )
+          }
+        }
+      }
+    }
+  }
+}

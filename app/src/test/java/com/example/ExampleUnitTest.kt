@@ -1,9 +1,6 @@
 package com.example
 
-import com.example.data.local.LocalPinSession
-import com.example.data.local.LocalPinTradingStore
 import com.example.data.model.AiConfig
-import com.example.data.model.PriceAlert
 import com.example.data.model.TradingConfig
 import com.example.data.remote.NetworkFactory
 import com.example.data.repository.BinanceStreamParser
@@ -216,22 +213,12 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun `4-digit access code login accepts 1995 and rejects invalid PINs`() {
-    assertTrue(LocalPinSession.isValidAccessPin("1995"))
-    assertFalse(LocalPinSession.isValidAccessPin("0000"))
-    assertFalse(LocalPinSession.isValidAccessPin("1994"))
-    assertFalse(LocalPinSession.isValidAccessPin("199"))
-    assertFalse(LocalPinSession.isValidAccessPin("19955"))
-    assertFalse(LocalPinSession.isValidAccessPin(""))
-
-    assertTrue(LocalPinSession.isLocalUser(LocalPinSession.LOCAL_PIN_USER_ID))
-    assertFalse(LocalPinSession.isLocalUser("firebase_uid_abc"))
-
-    assertEquals(0.0, LocalPinTradingStore.tradingConfig.value.allocatedCapitalUsdt, 0.0001)
-    assertTrue(LocalPinTradingStore.profile.value.displayName.contains("1995"))
-    val alertId = LocalPinTradingStore.createPriceAlert(PriceAlert(symbol = "BTCUSDT", targetPrice = 100000.0, condition = "ABOVE"))
-    assertTrue(LocalPinTradingStore.alerts.value.any { it.id == alertId })
-    LocalPinTradingStore.deleteAlert(alertId)
-    assertFalse(LocalPinTradingStore.alerts.value.any { it.id == alertId })
+  fun `backend api factory enforces https and accepts cloudflare workers dev urls`() {
+    val workerApi = NetworkFactory.createBackendApi("https://nemotrade-ai-worker.example.workers.dev")
+    assertNotNull(workerApi)
+    val insecureApi = NetworkFactory.createBackendApi("http://evil.example.com")
+    assertEquals(null, insecureApi)
+    val blankApi = NetworkFactory.createBackendApi("   ")
+    assertEquals(null, blankApi)
   }
 }

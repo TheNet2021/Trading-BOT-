@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.model.TradingConfig
 import com.example.data.model.UserProfile
@@ -249,16 +250,21 @@ fun SettingsScreen(
   currencyDisplay: String,
   notificationsEnabled: Boolean,
   backendUrl: String,
+  workerToken: String = "",
+  workerHealthSummary: String? = null,
   strings: AppStrings,
   onLanguageChanged: (String) -> Unit,
   onAccentChanged: (String) -> Unit,
   onCurrencyChanged: (String) -> Unit,
   onNotificationsChanged: (Boolean) -> Unit,
   onSaveBackendUrl: (String) -> Unit,
+  onSaveWorkerToken: (String) -> Unit = {},
+  onTestWorkerHealth: () -> Unit = {},
   onOpenBinance: () -> Unit,
   onSignOut: () -> Unit
 ) {
   var urlInput by remember(backendUrl) { mutableStateOf(backendUrl) }
+  var tokenInput by remember(workerToken) { mutableStateOf(workerToken) }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -316,17 +322,42 @@ fun SettingsScreen(
           value = urlInput,
           onValueChange = { urlInput = it },
           label = { Text("HTTPS Backend Endpoint") },
-          placeholder = { Text("https://nemotrade-backend-xyz.run.app") },
+          placeholder = { Text("https://nemotrade-ai-worker.<name>.workers.dev") },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("backend_url_input")
         )
-        Text("Required only for Testnet/Live Binance API signing. Paper trading and Gemini AI run natively.", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+        OutlinedTextField(
+          value = tokenInput,
+          onValueChange = { tokenInput = it },
+          label = { Text("Worker Access Token (Optional fallback)") },
+          placeholder = { Text("Matches Cloudflare WORKER_ACCESS_TOKEN secret") },
+          visualTransformation = PasswordVisualTransformation(),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("worker_token_input")
+        )
+        Text(
+          "Required only for Testnet/Live Binance API signing. Paper trading and Gemini AI run natively.",
+          style = MaterialTheme.typography.labelSmall,
+          color = TextMuted
+        )
+        if (!workerHealthSummary.isNullOrBlank()) {
+          Text(workerHealthSummary, style = MaterialTheme.typography.labelMedium, color = ElectricBlue)
+        }
         Button(
-          onClick = { onSaveBackendUrl(urlInput) },
+          onClick = {
+            onSaveBackendUrl(urlInput)
+            onSaveWorkerToken(tokenInput)
+          },
           modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_backend_url_button"),
           colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple)
         ) {
           Text(strings.saveSettings)
+        }
+        OutlinedButton(
+          onClick = onTestWorkerHealth,
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("test_worker_health_button")
+        ) {
+          Text("Test Cloudflare Worker Health")
         }
         OutlinedButton(onClick = onOpenBinance, modifier = Modifier.fillMaxWidth().height(48.dp)) {
           Icon(Icons.Default.Security, contentDescription = null)

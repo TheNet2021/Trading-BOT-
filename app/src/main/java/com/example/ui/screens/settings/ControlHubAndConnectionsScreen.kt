@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AiConfig
 import com.example.data.model.BinanceStatus
 import com.example.data.remote.BinanceBalanceDto
+import com.example.data.remote.BinanceDiagnosticsResponse
 import com.example.domain.AppStrings
 import com.example.domain.AutonomousAiAgent
 import com.example.ui.components.MetricKeyValueRow
@@ -137,11 +138,13 @@ fun BinanceConnectionScreen(
   binanceStatus: BinanceStatus,
   backendUrl: String,
   binanceBalances: List<BinanceBalanceDto>,
+  diagnostics: BinanceDiagnosticsResponse? = null,
   isBusy: Boolean,
   strings: AppStrings,
   onConnectBinance: (apiKey: String, apiSecret: String, env: String) -> Unit,
   onDisconnectBinance: () -> Unit,
   onSyncBalances: () -> Unit,
+  onRunDiagnostics: () -> Unit = {},
   onOpenSettings: () -> Unit
 ) {
   var apiKey by remember { mutableStateOf("") }
@@ -160,9 +163,9 @@ fun BinanceConnectionScreen(
     if (backendUrl.isBlank()) {
       item {
         TerminalCard(borderColor = WarningAmber.copy(alpha = 0.65f)) {
-          Text("Cloud Backend Required for Authenticated Orders", style = MaterialTheme.typography.titleMedium, color = WarningAmber)
+          Text("Cloudflare Worker Required for Authenticated Orders", style = MaterialTheme.typography.titleMedium, color = WarningAmber)
           Text(
-            "Public Binance Spot market streams work immediately without a backend. Authenticated Spot keys & orders require your Cloud Run backend (deployed in europe-west2 or asia-southeast1) so secrets never live in the APK.",
+            "Public Binance Spot market streams work immediately without a backend. Authenticated Spot keys & orders require your free Cloudflare Worker endpoint so secrets stay strictly server-side.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
           )
@@ -192,6 +195,39 @@ fun BinanceConnectionScreen(
         MetricKeyValueRow("Spot Trading Permission", if (binanceStatus.spotPermissionVerified) "VERIFIED" else "PENDING", if (binanceStatus.spotPermissionVerified) ProfitEmerald else TextMuted)
         MetricKeyValueRow("Withdrawals Blocked", if (binanceStatus.withdrawalsDisabledVerified) "VERIFIED DISABLED" else "REQUIRED", ProfitEmerald)
         Text(binanceStatus.lastSyncMessage, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        if (diagnostics != null) {
+          MetricKeyValueRow(
+            "Cloudflare Edge PoP",
+            "${diagnostics.cloudflareColo} (${diagnostics.cloudflareCountry})",
+            ElectricBlue
+          )
+          MetricKeyValueRow(
+            "Trading Reachable",
+            if (diagnostics.tradingReachable) "YES (${diagnostics.environment})" else "BLOCKED",
+            if (diagnostics.tradingReachable) ProfitEmerald else LossCrimson
+          )
+          if (diagnostics.geoRestrictedDetected) {
+            Text(
+              "HTTP 451 geo-restriction detected from this Cloudflare PoP. Public market data & Spot Testnet remain available.",
+              style = MaterialTheme.typography.labelMedium,
+              color = WarningAmber
+            )
+          }
+          diagnostics.hosts.forEach { host ->
+            MetricKeyValueRow(
+              host.host.removePrefix("https://"),
+              "HTTP ${host.httpStatus} • ${host.latencyMs}ms",
+              if (host.ok) ProfitEmerald else if (host.geoRestricted451) WarningAmber else LossCrimson
+            )
+          }
+        }
+        OutlinedButton(
+          onClick = onRunDiagnostics,
+          enabled = !isBusy && backendUrl.isNotBlank(),
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_diagnostics_button")
+        ) {
+          Text("Run Cloudflare -> Binance Diagnostics")
+        }
       }
     }
 

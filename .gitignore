@@ -19,6 +19,8 @@ debug.keystore
 .android-preview/
 *-debug.log
 backend/dist/
+backend/dist-worker/
+backend/.wrangler/
 backend/node_modules/
 backend/.env
 .build-outputs/

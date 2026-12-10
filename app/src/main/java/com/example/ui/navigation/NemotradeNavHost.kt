@@ -69,7 +69,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.local.AppPreferencesStore
-import com.example.data.local.LocalPinSession
 import com.example.data.local.NemotradeDatabase
 import com.example.data.model.AiConfig
 import com.example.data.model.BinanceStatus
@@ -125,8 +124,6 @@ fun AppRoot() {
 
   val hasFirebase = remember(context) { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }
   var currentUser by remember { mutableStateOf(if (hasFirebase) Firebase.auth.currentUser else null) }
-  var isPinUnlocked by remember { mutableStateOf(false) }
-  var isGoogleSessionActive by remember { mutableStateOf(false) }
 
   DisposableEffect(hasFirebase) {
     if (!hasFirebase) {
@@ -134,35 +131,27 @@ fun AppRoot() {
     } else {
       val listener = FirebaseAuth.AuthStateListener { auth ->
         currentUser = auth.currentUser
-        if (auth.currentUser == null) isGoogleSessionActive = false
       }
       Firebase.auth.addAuthStateListener(listener)
       onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
   }
 
-  val activeUid: String? = when {
-    currentUser != null && (isGoogleSessionActive || isPinUnlocked) -> currentUser!!.uid
-    isPinUnlocked -> LocalPinSession.LOCAL_PIN_USER_ID
-    else -> null
-  }
-
-  if (activeUid == null) {
+  val user = currentUser
+  if (user == null) {
     NemotradeTheme(isArabic = savedLang == "ar") {
       AuthScreen(
         language = savedLang,
         onLanguageChanged = { lang -> rootScope.launch { prefsStore.setLanguage(lang) } },
         onAuthSuccess = {
           currentUser = if (hasFirebase) Firebase.auth.currentUser else null
-          isGoogleSessionActive = true
-        },
-        onPinLoginSuccess = { isPinUnlocked = true }
+        }
       )
     }
   } else {
-    key(activeUid) {
+    key(user.uid) {
       val vm: TradingViewModel = viewModel(
-        key = activeUid,
+        key = user.uid,
         factory = viewModelFactory {
           initializer {
             val app = checkNotNull(this[APPLICATION_KEY])
@@ -173,7 +162,7 @@ fun AppRoot() {
               marketRepo = MarketDataRepository(db.tickerDao()),
               notificationDao = db.notificationDao(),
               prefsStore = AppPreferencesStore(app),
-              currentUserId = activeUid
+              currentUserId = user.uid
             )
           }
         }
@@ -181,8 +170,6 @@ fun AppRoot() {
       AuthenticatedAppShell(
         vm = vm,
         onSignedOut = {
-          isPinUnlocked = false
-          isGoogleSessionActive = false
           currentUser = null
         }
       )
@@ -202,6 +189,9 @@ private fun AuthenticatedAppShell(
 
   val language by vm.languageState.collectAsStateWithLifecycle()
   val backendUrl by vm.backendUrlState.collectAsStateWithLifecycle()
+  val workerToken by vm.workerTokenState.collectAsStateWithLifecycle()
+  val workerHealthSummary by vm.workerHealthSummary.collectAsStateWithLifecycle()
+  val binanceDiagnostics by vm.binanceDiagnostics.collectAsStateWithLifecycle()
   val accentPresetId by vm.accentPresetState.collectAsStateWithLifecycle()
   val currencyDisplay by vm.currencyDisplayState.collectAsStateWithLifecycle()
   val notificationsEnabled by vm.notificationsEnabledState.collectAsStateWithLifecycle()
@@ -631,11 +621,13 @@ private fun AuthenticatedAppShell(
                         binanceStatus = binanceStatus,
                         backendUrl = backendUrl.ifBlank { profile.backendBaseUrl },
                         binanceBalances = binanceBalances,
+                        diagnostics = binanceDiagnostics,
                         isBusy = isBusy,
                         strings = strings,
                         onConnectBinance = { key, sec, env -> vm.connectBinanceSpot(key, sec, env) },
                         onDisconnectBinance = { vm.disconnectBinance() },
                         onSyncBalances = { vm.syncBinanceBalances() },
+                        onRunDiagnostics = { vm.runBinanceDiagnostics() },
                         onOpenSettings = { navController.navigate("settings") }
                       )
                     }
@@ -679,12 +671,16 @@ private fun AuthenticatedAppShell(
                         currencyDisplay = currencyDisplay,
                         notificationsEnabled = notificationsEnabled,
                         backendUrl = backendUrl.ifBlank { profile.backendBaseUrl },
+                        workerToken = workerToken,
+                        workerHealthSummary = workerHealthSummary,
                         strings = strings,
                         onLanguageChanged = { lang -> vm.setLanguage(lang) },
                         onAccentChanged = { preset -> vm.setAccentPreset(preset) },
                         onCurrencyChanged = { curr -> vm.setCurrencyDisplay(curr) },
                         onNotificationsChanged = { enabled -> vm.setNotificationsEnabled(enabled) },
                         onSaveBackendUrl = { url -> vm.saveBackendUrl(url) },
+                        onSaveWorkerToken = { token -> vm.saveWorkerToken(token) },
+                        onTestWorkerHealth = { vm.testBackendHealth() },
                         onOpenBinance = { navController.navigate("binance") },
                         onSignOut = {
                           signOutUser(credentialManager, scope) {

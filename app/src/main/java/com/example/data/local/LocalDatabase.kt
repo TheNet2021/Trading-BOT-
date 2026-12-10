@@ -137,6 +137,7 @@ class AppPreferencesStore(context: Context) {
   private val appContext = context.applicationContext
   private val keyLanguage = stringPreferencesKey("language")
   private val keyBackendUrl = stringPreferencesKey("backend_url")
+  private val keyWorkerToken = stringPreferencesKey("worker_access_token")
   private val keyCapitalResetMigrated = booleanPreferencesKey("stale_capital_reset_v2")
   private val keyAccentPreset = stringPreferencesKey("theme_accent_preset")
   private val keyCurrencyDisplay = stringPreferencesKey("currency_display")
@@ -146,6 +147,7 @@ class AppPreferencesStore(context: Context) {
 
   val languageFlow: Flow<String> = appContext.dataStore.data.map { it[keyLanguage] ?: "en" }
   val backendUrlFlow: Flow<String> = appContext.dataStore.data.map { it[keyBackendUrl] ?: "" }
+  val workerTokenFlow: Flow<String> = appContext.dataStore.data.map { it[keyWorkerToken] ?: "" }
   val capitalResetMigratedFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyCapitalResetMigrated] ?: false }
   val accentPresetFlow: Flow<String> = appContext.dataStore.data.map { it[keyAccentPreset] ?: "CYBER_VIOLET" }
   val currencyDisplayFlow: Flow<String> = appContext.dataStore.data.map { it[keyCurrencyDisplay] ?: "USDT" }
@@ -167,6 +169,10 @@ class AppPreferencesStore(context: Context) {
 
   suspend fun setBackendUrl(url: String) {
     appContext.dataStore.edit { it[keyBackendUrl] = url.trim() }
+  }
+
+  suspend fun setWorkerToken(token: String) {
+    appContext.dataStore.edit { it[keyWorkerToken] = token.trim() }
   }
 
   suspend fun setCapitalResetMigrated(done: Boolean) {

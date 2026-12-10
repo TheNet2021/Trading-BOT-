@@ -1,20 +1,17 @@
-import { z } from "zod";
 import { TechnicalSnapshot } from "./technicalAnalysis";
 
-export const AiDecisionSchema = z.object({
-  action: z.enum(["BUY", "SELL", "HOLD", "NO_TRADE"]),
-  symbol: z.string().min(3).max(20),
-  confidence: z.number().min(0).max(1),
-  entryPrice: z.number().nonnegative(),
-  stopLoss: z.number().nonnegative(),
-  takeProfit: z.number().nonnegative(),
-  positionFraction: z.number().min(0).max(1),
-  technicalSummary: z.string().min(5).max(600),
-  reasoning: z.string().min(5).max(1200),
-  rejectedPairs: z.array(z.string()).max(15).default([]),
-});
-
-export type AiDecision = z.infer<typeof AiDecisionSchema>;
+export interface AiDecision {
+  action: "BUY" | "SELL" | "HOLD" | "NO_TRADE";
+  symbol: string;
+  confidence: number;
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit: number;
+  positionFraction: number;
+  technicalSummary: string;
+  reasoning: string;
+  rejectedPairs: string[];
+}
 
 export interface AiPromptContext {
   snapshots: TechnicalSnapshot[];
@@ -28,8 +25,8 @@ export interface AiPromptContext {
 
 export const DEFAULT_PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen";
 export const FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
-const PRIMARY_TIMEOUT_MS = 25_000;
-const FALLBACK_TIMEOUT_MS = 35_000;
+const PRIMARY_TIMEOUT_MS = 22_000;
+const FALLBACK_TIMEOUT_MS = 28_000;
 
 export class GeminiAgentClient {
   private readonly primaryModel: string;
@@ -76,20 +73,11 @@ export class GeminiAgentClient {
 
       const res = await fetch(endpoint, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: systemInstruction }],
-          },
-          contents: [
-            {
-              role: "user",
-              parts: [{ text: userText }],
-            },
-          ],
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          contents: [{ role: "user", parts: [{ text: userText }] }],
           generationConfig: {
             temperature,
             maxOutputTokens,
@@ -111,11 +99,7 @@ export class GeminiAgentClient {
       }
 
       const json = (await res.json()) as {
-        candidates?: Array<{
-          content?: {
-            parts?: Array<{ text?: string }>;
-          };
-        }>;
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       };
       const text =
         json.candidates?.[0]?.content?.parts
@@ -144,11 +128,7 @@ export class GeminiAgentClient {
         maxOutputTokens,
         PRIMARY_TIMEOUT_MS
       );
-      return {
-        text: primary.text,
-        modelUsed: this.primaryModel,
-        latencyMs: Date.now() - start,
-      };
+      return { text: primary.text, modelUsed: this.primaryModel, latencyMs: Date.now() - start };
     } catch (err) {
       const status = (err as { status?: number })?.status;
       const isAbort = err instanceof Error && err.name === "AbortError";
@@ -164,11 +144,7 @@ export class GeminiAgentClient {
         maxOutputTokens,
         FALLBACK_TIMEOUT_MS
       );
-      return {
-        text: fallback.text,
-        modelUsed: FALLBACK_GEMINI_MODEL,
-        latencyMs: Date.now() - start,
-      };
+      return { text: fallback.text, modelUsed: FALLBACK_GEMINI_MODEL, latencyMs: Date.now() - start };
     }
   }
 
@@ -177,7 +153,7 @@ export class GeminiAgentClient {
       return {
         ok: false,
         latencyMs: 0,
-        message: "GEMINI_API_KEY is not configured in server environment secrets.",
+        message: "Server GEMINI_API_KEY secret is not configured. Android AI Center continues working independently via Firebase AI Logic.",
       };
     }
     const start = Date.now();
@@ -186,13 +162,9 @@ export class GeminiAgentClient {
         'Respond strictly with valid JSON: {"status":"ready"}',
         "Confirm autonomous quantitative agent readiness.",
         0.0,
-        512
+        256
       );
-      return {
-        ok: true,
-        latencyMs: result.latencyMs,
-        message: `Connected to ${result.modelUsed}`,
-      };
+      return { ok: true, latencyMs: result.latencyMs, message: `Connected to ${result.modelUsed}` };
     } catch (err) {
       return {
         ok: false,
@@ -207,7 +179,7 @@ export class GeminiAgentClient {
     temperature = 0.2
   ): Promise<{ decision: AiDecision; modelUsed: string; latencyMs: number }> {
     if (!this.apiKey) {
-      throw new Error("GEMINI_API_KEY is missing on server; cannot execute AI Trading Agent inference.");
+      throw new Error("Server GEMINI_API_KEY secret is not configured on Cloudflare Worker.");
     }
 
     const systemPrompt = [
@@ -219,7 +191,7 @@ export class GeminiAgentClient {
       '  {"action":"BUY|SELL|HOLD|NO_TRADE","symbol":"BTCUSDT","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"technicalSummary":"...","reasoning":"...","rejectedPairs":["..."]}',
       "- Choose NO_TRADE whenever setup quality, liquidity, or risk/reward is unfavorable.",
       `- Minimum confidence required for entry: ${ctx.minConfidence}.`,
-      "- Never invent prices; use the exact lastPrice and ATR/EMA levels from the provided market telemetry.",
+      "- Never invent prices; use exact lastPrice and ATR/EMA levels from provided telemetry.",
     ].join("\n");
 
     const userPayload = {
@@ -235,7 +207,7 @@ export class GeminiAgentClient {
       systemPrompt,
       JSON.stringify(userPayload),
       temperature,
-      4096
+      2048
     );
 
     const parsed = this.extractAndValidateJson(text);
@@ -248,8 +220,49 @@ export class GeminiAgentClient {
     if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
       throw new Error("AI Agent response did not contain a valid JSON object.");
     }
-    const candidate = rawContent.slice(startIdx, endIdx + 1);
-    const obj = JSON.parse(candidate);
-    return AiDecisionSchema.parse(obj);
+    const raw = JSON.parse(rawContent.slice(startIdx, endIdx + 1)) as Record<string, unknown>;
+    const action = String(raw.action || "");
+    if (!["BUY", "SELL", "HOLD", "NO_TRADE"].includes(action)) {
+      throw new Error(`Invalid AI action: ${action}`);
+    }
+    const symbol = String(raw.symbol || "").toUpperCase();
+    if (!/^[A-Z0-9]{3,20}$/.test(symbol)) {
+      throw new Error(`Invalid AI symbol: ${symbol}`);
+    }
+    const confidence = Number(raw.confidence);
+    const entryPrice = Number(raw.entryPrice);
+    const stopLoss = Number(raw.stopLoss);
+    const takeProfit = Number(raw.takeProfit);
+    const positionFraction = Number(raw.positionFraction);
+    if (
+      !Number.isFinite(confidence) ||
+      confidence < 0 ||
+      confidence > 1 ||
+      !Number.isFinite(entryPrice) ||
+      entryPrice < 0 ||
+      !Number.isFinite(stopLoss) ||
+      stopLoss < 0 ||
+      !Number.isFinite(takeProfit) ||
+      takeProfit < 0 ||
+      !Number.isFinite(positionFraction) ||
+      positionFraction < 0 ||
+      positionFraction > 1
+    ) {
+      throw new Error("Invalid numeric bounds in AI decision payload.");
+    }
+    return {
+      action: action as AiDecision["action"],
+      symbol,
+      confidence,
+      entryPrice,
+      stopLoss,
+      takeProfit,
+      positionFraction,
+      technicalSummary: String(raw.technicalSummary || "Analyzed.").slice(0, 600),
+      reasoning: String(raw.reasoning || "Quantitative evaluation.").slice(0, 1200),
+      rejectedPairs: Array.isArray(raw.rejectedPairs)
+        ? raw.rejectedPairs.map((x) => String(x)).slice(0, 15)
+        : [],
+    };
   }
 }

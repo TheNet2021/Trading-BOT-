@@ -57,11 +57,7 @@ data class AppStrings(
   val disconnectBinance: String,
   val noDataYet: String,
   val spotOnlyBadge: String,
-  val withdrawalsDisabledBadge: String,
-  val pinTitle: String,
-  val pinSubtitle: String,
-  val pinInvalidError: String,
-  val pinOrDivider: String
+  val withdrawalsDisabledBadge: String
 )
 
 fun stringsFor(lang: String): AppStrings {
@@ -116,18 +112,14 @@ fun stringsFor(lang: String): AppStrings {
       binanceSpotOnlyNote = "التداول الفوري Spot فقط — بدون عقود آجلة أو رافعة مالية أو صلاحية سحب.",
       aiAgentSecurityNote = "يعمل الذكاء الاصطناعي عبر Firebase AI Logic، وتُحفظ مفاتيح Binance حصرياً على الخادم السحابي.",
       languageLabel = "لغة الواجهة",
-      backendUrlLabel = "رابط الخادم السحابي (Cloud Run / Functions)",
+      backendUrlLabel = "رابط Cloudflare Worker السحابي (مجاني)",
       saveSettings = "حفظ الإعدادات",
       testConnection = "اختبار الاتصال",
       connectBinance = "ربط مفاتيح Binance Spot",
       disconnectBinance = "فصل المفاتيح",
       noDataYet = "لا توجد بيانات بعد — ابدأ المسح أو التداول الورقي للعرض هنا.",
       spotOnlyBadge = "SPOT فقط",
-      withdrawalsDisabledBadge = "السحب معطّل",
-      pinTitle = "الدخول برمز الوصول (4 أرقام)",
-      pinSubtitle = "أدخل الرمز المكون من 4 أرقام للدخول السريع",
-      pinInvalidError = "رمز الدخول غير صحيح. أدخل الرمز الصحيح المكون من 4 أرقام.",
-      pinOrDivider = "أو المزامنة السحابية عبر"
+      withdrawalsDisabledBadge = "السحب معطّل"
     )
   } else {
     AppStrings(
@@ -180,18 +172,14 @@ fun stringsFor(lang: String): AppStrings {
       binanceSpotOnlyNote = "Binance Spot ONLY — No Futures, no Margin, no leverage, and withdrawal permissions blocked.",
       aiAgentSecurityNote = "AI Agent runs via Firebase AI Logic & Cloud Engine; Binance API secrets remain strictly server-side.",
       languageLabel = "Interface Language",
-      backendUrlLabel = "Cloud Backend URL (Cloud Run / Functions)",
+      backendUrlLabel = "Cloudflare Worker URL (Free HTTPS)",
       saveSettings = "Save Configuration",
       testConnection = "Verify AI Agent",
       connectBinance = "Connect Binance Spot Keys",
       disconnectBinance = "Revoke Keys",
       noDataYet = "No records yet — run a market scan, place a paper order, or sync Binance to populate.",
       spotOnlyBadge = "SPOT ONLY",
-      withdrawalsDisabledBadge = "NO WITHDRAWAL",
-      pinTitle = "4-Digit Access Code Login",
-      pinSubtitle = "Enter 4-digit security code to unlock terminal",
-      pinInvalidError = "Incorrect 4-digit access code. Please try again.",
-      pinOrDivider = "OR CLOUD SYNC WITH"
+      withdrawalsDisabledBadge = "NO WITHDRAWAL"
     )
   }
 }

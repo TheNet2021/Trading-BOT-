@@ -2,8 +2,6 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
-import com.example.data.local.LocalPinSession
-import com.example.data.local.LocalPinTradingStore
 import com.example.data.model.JournalEntry
 import com.example.data.model.OpenOrder
 import com.example.data.model.PriceAlert
@@ -19,6 +17,7 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
@@ -42,27 +41,26 @@ class TradingFeaturesRepository(
   private fun userDoc(uid: String) = requireDb().collection("users").document(uid)
 
   fun observeOrders(userId: String): Flow<List<OpenOrder>> =
-    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.orders
+    if (db == null) flowOf(emptyList())
     else userDoc(userId).collection("orders").orderBy("createdAt", Query.Direction.DESCENDING).snapshots()
       .map { snap -> snap.toObjects(OpenOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
 
   fun observeAlerts(userId: String): Flow<List<PriceAlert>> =
-    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.alerts
+    if (db == null) flowOf(emptyList())
     else userDoc(userId).collection("alerts").orderBy("createdAt", Query.Direction.DESCENDING).snapshots()
       .map { snap -> snap.toObjects(PriceAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
 
   fun observeJournal(userId: String): Flow<List<JournalEntry>> =
-    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.journal
+    if (db == null) flowOf(emptyList())
     else userDoc(userId).collection("journal").orderBy("createdAt", Query.Direction.DESCENDING).snapshots()
       .map { snap -> snap.toObjects(JournalEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
 
   fun observeStrategies(userId: String): Flow<List<TradingStrategy>> =
-    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.strategies
+    if (db == null) flowOf(emptyList())
     else userDoc(userId).collection("strategies").orderBy("createdAt", Query.Direction.DESCENDING).snapshots()
       .map { snap -> snap.toObjects(TradingStrategy::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
 
   suspend fun createOpenOrder(userId: String, order: OpenOrder): Result<String> {
-    if (LocalPinSession.isLocalUser(userId)) return Result.success(LocalPinTradingStore.createOpenOrder(order))
     val path = "users/$userId/orders"
     return try {
       val uid = requireUserId()
@@ -96,10 +94,6 @@ class TradingFeaturesRepository(
   }
 
   suspend fun updateOrderStatus(userId: String, orderId: String, newStatus: String): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.updateOrderStatus(orderId, newStatus)
-      return Result.success(Unit)
-    }
     val path = "users/$userId/orders/$orderId"
     return try {
       val uid = requireUserId()
@@ -117,7 +111,6 @@ class TradingFeaturesRepository(
   }
 
   suspend fun createPriceAlert(userId: String, alert: PriceAlert): Result<String> {
-    if (LocalPinSession.isLocalUser(userId)) return Result.success(LocalPinTradingStore.createPriceAlert(alert))
     val path = "users/$userId/alerts"
     return try {
       val uid = requireUserId()
@@ -146,10 +139,6 @@ class TradingFeaturesRepository(
   }
 
   suspend fun markAlertTriggered(userId: String, alertId: String, triggeredMs: Long): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.markAlertTriggered(alertId, triggeredMs)
-      return Result.success(Unit)
-    }
     val path = "users/$userId/alerts/$alertId"
     return try {
       val uid = requireUserId()
@@ -171,10 +160,6 @@ class TradingFeaturesRepository(
   }
 
   suspend fun deleteAlert(userId: String, alertId: String): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.deleteAlert(alertId)
-      return Result.success(Unit)
-    }
     return try {
       val uid = requireUserId()
       check(uid == userId)
@@ -188,10 +173,6 @@ class TradingFeaturesRepository(
   }
 
   suspend fun saveJournalEntry(userId: String, entry: JournalEntry): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.saveJournalEntry(entry)
-      return Result.success(Unit)
-    }
     val path = "users/$userId/journal"
     return try {
       val uid = requireUserId()
@@ -221,10 +202,6 @@ class TradingFeaturesRepository(
   }
 
   suspend fun deleteJournalEntry(userId: String, entryId: String): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.deleteJournalEntry(entryId)
-      return Result.success(Unit)
-    }
     return try {
       val uid = requireUserId()
       check(uid == userId)
@@ -238,10 +215,6 @@ class TradingFeaturesRepository(
   }
 
   suspend fun saveStrategy(userId: String, strategy: TradingStrategy): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.saveStrategy(strategy)
-      return Result.success(Unit)
-    }
     val path = "users/$userId/strategies"
     return try {
       val uid = requireUserId()
@@ -277,10 +250,6 @@ class TradingFeaturesRepository(
   }
 
   suspend fun toggleStrategyActive(userId: String, strategyId: String, active: Boolean): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.toggleStrategyActive(strategyId, active)
-      return Result.success(Unit)
-    }
     val path = "users/$userId/strategies/$strategyId"
     return try {
       val uid = requireUserId()
@@ -298,10 +267,6 @@ class TradingFeaturesRepository(
   }
 
   suspend fun deleteStrategy(userId: String, strategyId: String): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.deleteStrategy(strategyId)
-      return Result.success(Unit)
-    }
     return try {
       val uid = requireUserId()
       check(uid == userId)

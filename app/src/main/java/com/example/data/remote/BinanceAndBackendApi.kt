@@ -100,7 +100,137 @@ interface PublicBinanceFuturesApi {
 data class BackendHealthDto(
   val status: String = "",
   val service: String = "",
-  val model: String = ""
+  val runtime: String = "",
+  val model: String = "",
+  val kvBound: Boolean = false,
+  val binanceSecretsConfigured: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceDiagnosticHostDto(
+  val host: String = "",
+  val ok: Boolean = false,
+  val httpStatus: Int = 0,
+  val geoRestricted451: Boolean = false,
+  val latencyMs: Long = 0L,
+  val detail: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceDiagnosticsResponse(
+  val environment: String = "",
+  val cloudflareColo: String = "",
+  val cloudflareCountry: String = "",
+  val tradingReachable: Boolean = false,
+  val geoRestrictedDetected: Boolean = false,
+  val hosts: List<BinanceDiagnosticHostDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceStatusResponse(
+  val connected: Boolean = false,
+  val environment: String = "",
+  val maskedApiKey: String = "",
+  val storageBackend: String = "",
+  val lastSyncMessage: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceSpotOrderRequest(
+  val symbol: String,
+  val side: String,
+  val type: String,
+  val notionalUsdt: Double? = null,
+  val quantity: Double? = null,
+  val price: Double? = null,
+  val stopPrice: Double? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class PlacedBinanceOrderDto(
+  val symbol: String = "",
+  val orderId: String = "",
+  val status: String = "",
+  val type: String = "",
+  val side: String = "",
+  val price: Double = 0.0,
+  val origQty: Double = 0.0,
+  val executedQty: Double = 0.0,
+  val cummulativeQuoteQty: Double = 0.0,
+  val avgFillPrice: Double = 0.0,
+  val commissionTotal: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class PlaceBinanceOrderResponse(
+  val environment: String = "",
+  val order: PlacedBinanceOrderDto = PlacedBinanceOrderDto()
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceOpenOrderDto(
+  val symbol: String = "",
+  val orderId: String = "",
+  val side: String = "",
+  val type: String = "",
+  val status: String = "",
+  val price: Double = 0.0,
+  val stopPrice: Double = 0.0,
+  val origQty: Double = 0.0,
+  val executedQty: Double = 0.0,
+  val time: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceOpenOrdersResponse(
+  val environment: String = "",
+  val orders: List<BinanceOpenOrderDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class CancelBinanceOrderResponse(
+  val symbol: String = "",
+  val orderId: String = "",
+  val status: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceAccountTradeDto(
+  val id: String = "",
+  val orderId: String = "",
+  val symbol: String = "",
+  val price: Double = 0.0,
+  val qty: Double = 0.0,
+  val quoteQty: Double = 0.0,
+  val commission: Double = 0.0,
+  val commissionAsset: String = "USDT",
+  val isBuyer: Boolean = true,
+  val time: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceTradesResponse(
+  val environment: String = "",
+  val symbol: String = "",
+  val trades: List<BinanceAccountTradeDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class StartEngineRequest(
+  val mode: String = "PAPER"
+)
+
+@JsonClass(generateAdapter = true)
+data class AnalyzeMarketsRequest(
+  val symbols: List<String> = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT"),
+  val allocatedCapitalUsdt: Double = 0.0,
+  val minConfidence: Double = 0.7,
+  val maxRiskPerTradePct: Double = 1.5,
+  val maxDailyLossPct: Double = 5.0,
+  val maxOpenPositions: Long = 4L,
+  val maxExposurePct: Double = 60.0,
+  val minRiskRewardRatio: Double = 1.5,
+  val allowNoTrade: Boolean = true
 )
 
 @JsonClass(generateAdapter = true)
@@ -194,6 +324,49 @@ interface NemotradeBackendApi {
   @GET("health")
   suspend fun getHealth(): BackendHealthDto
 
+  @GET("api/binance/status")
+  suspend fun getBinanceStatus(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?
+  ): BinanceStatusResponse
+
+  @GET("api/binance/diagnostics")
+  suspend fun runBinanceDiagnostics(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("env") env: String = "MAINNET"
+  ): BinanceDiagnosticsResponse
+
+  @GET("api/binance/orders")
+  suspend fun getBinanceOpenOrders(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("symbol") symbol: String? = null
+  ): BinanceOpenOrdersResponse
+
+  @POST("api/binance/order")
+  suspend fun placeBinanceOrder(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: BinanceSpotOrderRequest
+  ): PlaceBinanceOrderResponse
+
+  @DELETE("api/binance/order")
+  suspend fun cancelBinanceOrder(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("symbol") symbol: String,
+    @Query("orderId") orderId: String
+  ): CancelBinanceOrderResponse
+
+  @GET("api/binance/trades")
+  suspend fun getBinanceTrades(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("symbol") symbol: String,
+    @Query("limit") limit: Int = 40
+  ): BinanceTradesResponse
+
   @GET("api/v1/markets/tickers")
   suspend fun getMarketTickers(
     @Header("Authorization") bearer: String,
@@ -240,13 +413,15 @@ interface NemotradeBackendApi {
   @POST("api/v1/ai/analyze-now")
   suspend fun analyzeMarketsNow(
     @Header("Authorization") bearer: String,
-    @Header("X-Firebase-AppCheck") appCheck: String?
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: AnalyzeMarketsRequest = AnalyzeMarketsRequest()
   )
 
   @POST("api/v1/engine/start")
   suspend fun startEngine(
     @Header("Authorization") bearer: String,
-    @Header("X-Firebase-AppCheck") appCheck: String?
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: StartEngineRequest = StartEngineRequest()
   ): StartEngineResponse
 
   @POST("api/v1/engine/stop")

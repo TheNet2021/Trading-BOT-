@@ -1,0 +1,501 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { BinanceGeoRestrictedError, BinanceSpotClient } from "../binanceClient";
+import { decryptCredentialSecret, encryptCredentialSecret, maskApiKey, signBinanceQuery, timingSafeEqual } from "../cryptoWeb";
+import { GeminiAgentClient } from "../geminiAgent";
+import { IsolateRateLimiter } from "../rateLimit";
+import { DeterministicRiskEngine } from "../riskEngine";
+import { buildTechnicalSnapshot, OHLCVCandle } from "../technicalAnalysis";
+import { KVNamespaceLike, WorkerEnv } from "../types";
+import worker from "../worker";
+
+function createMemoryKv(): KVNamespaceLike {
+  const store = new Map<string, string>();
+  return {
+    async get(key: string) {
+      return store.get(key) ?? null;
+    },
+    async put(key: string, value: string) {
+      store.set(key, value);
+    },
+    async delete(key: string) {
+      store.delete(key);
+    },
+  };
+}
+
+function makeEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
+  return {
+    FIREBASE_PROJECT_ID: "test-project",
+    FIREBASE_PROJECT_NUMBER: "123456",
+    GEMINI_BASE_URL: "https://generativelanguage.googleapis.com/v1beta",
+    GEMINI_MODEL: "gemini-4-hydrogen",
+    ENFORCE_APP_CHECK: "false",
+    ALLOWED_ORIGINS: "https://nemotrade.example.com",
+    CREDENTIAL_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef",
+    WORKER_ACCESS_TOKEN: "test-worker-secret-token",
+    NEMOTRADE_KV: createMemoryKv(),
+    ...overrides,
+  };
+}
+
+const dummyCtx = {
+  waitUntil: (_p: Promise<unknown>) => {},
+  passThroughOnException: () => {},
+};
+
+function makeCandles(count: number, start = 100): OHLCVCandle[] {
+  const out: OHLCVCandle[] = [];
+  let price = start;
+  for (let i = 0; i < count; i++) {
+    const wave = Math.sin(i / 5) * 2.5 + 0.4;
+    const open = price;
+    const close = Math.max(10, price + wave);
+    out.push({
+      openTime: 1700000000000 + i * 3600000,
+      open,
+      high: Math.max(open, close) + 1.2,
+      low: Math.min(open, close) - 1.1,
+      close,
+      volume: 1500 + (i % 7) * 250,
+      closeTime: 1700003599000 + i * 3600000,
+    });
+    price = close;
+  }
+  return out;
+}
+
+test("Web Crypto AES-256-GCM credential encryption & HMAC-SHA256 Binance signing", async () => {
+  const master = "super-secret-master-key-32-chars!";
+  const secret = "binance_spot_secret_example_abcdef123456";
+  const blob = await encryptCredentialSecret(secret, master);
+  assert.notEqual(blob.ciphertext, secret);
+  const decrypted = await decryptCredentialSecret(blob, master);
+  assert.equal(decrypted, secret);
+
+  await assert.rejects(() => decryptCredentialSecret(blob, "wrong-master-secret-key-32-chars!"));
+
+  // Standard HMAC-SHA256 vector check (Binance API docs test vector)
+  const sig = await signBinanceQuery(
+    "symbol=LTCBTC&side=BUY&type=LIMIT&timeInForce=GTC&quantity=1&price=0.1&recvWindow=5000&timestamp=1499827319559",
+    "NhqPtmdSJYdKjVHjA7PZj4Mge3R5YNiP1e3UZjInClVN65XAbvqqM6A7H5fATj0j"
+  );
+  assert.equal(sig, "c8db56825ae71d6d79447849e617115f4a920fa2acdcab2b053c4b2838bd6b71");
+  assert.equal(maskApiKey("vmPUZE6mv9SD5VNHk4HlWFsOr6aKE2zvsw0MuIgwCIPy6utIco14y7Ju91duEh8A"), "vmPU****Eh8A");
+  assert.equal(timingSafeEqual("abc123", "abc123"), true);
+  assert.equal(timingSafeEqual("abc123", "abc124"), false);
+});
+
+test("BinanceSpotClient rounds LOT_SIZE and PRICE_FILTER steps cleanly", () => {
+  const client = new BinanceSpotClient();
+  assert.equal(client.roundStep(0.1234567, 0.001), 0.123);
+  assert.equal(client.roundStep(64123.789, 0.01), 64123.78);
+  assert.equal(client.roundStep(15.99, 1), 15);
+});
+
+test("IsolateRateLimiter enforces sliding limit and recovers", () => {
+  const limiter = new IsolateRateLimiter();
+  assert.equal(limiter.check("ip1:read", 2, 1000).allowed, true);
+  assert.equal(limiter.check("ip1:read", 2, 1000).allowed, true);
+  const blocked = limiter.check("ip1:read", 2, 1000);
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.retryAfterSec >= 1);
+});
+
+test("DeterministicRiskEngine enforces SPOT-only, R:R, and Live lock rules", () => {
+  const engine = new DeterministicRiskEngine();
+  const baseCfg = {
+    allocatedCapitalUsdt: 1000,
+    tradingMode: "TESTNET" as const,
+    liveModeUnlocked: false,
+    maxRiskPerTradePct: 1.5,
+    maxDailyLossPct: 5.0,
+    maxOpenPositions: 3,
+    maxExposurePct: 60.0,
+    minRiskRewardRatio: 1.5,
+  };
+  const running = {
+    status: "RUNNING" as const,
+    allocatedUsedUsdt: 0,
+    dailyPnlUsdt: 0,
+    openPositionsCount: 0,
+    openSymbols: [],
+    recentOrderTimestampsMs: {},
+  };
+
+  const approved = engine.validateProposal(
+    {
+      action: "BUY",
+      symbol: "BTCUSDT",
+      confidence: 0.85,
+      entryPrice: 60000,
+      stopLoss: 58800,
+      takeProfit: 62400,
+      positionFraction: 0.25,
+      technicalSummary: "Bullish breakout",
+      reasoning: "EMA + RSI aligned",
+      rejectedPairs: [],
+    },
+    baseCfg,
+    running
+  );
+  assert.equal(approved.approved, true);
+  assert.equal(approved.riskRewardRatio, 2.0);
+  assert.ok(approved.computedOrderNotionalUsdt >= 10);
+
+  const liveBlocked = engine.validateProposal(
+    {
+      action: "BUY",
+      symbol: "ETHUSDT",
+      confidence: 0.9,
+      entryPrice: 3000,
+      stopLoss: 2900,
+      takeProfit: 3250,
+      positionFraction: 0.2,
+      technicalSummary: "Bullish",
+      reasoning: "Test",
+      rejectedPairs: [],
+    },
+    { ...baseCfg, tradingMode: "LIVE", liveModeUnlocked: false },
+    running
+  );
+  assert.equal(liveBlocked.approved, false);
+  assert.match(liveBlocked.reason, /locked/i);
+});
+
+test("GeminiAgentClient sanitizes model IDs and validates structured JSON", () => {
+  assert.equal(GeminiAgentClient.sanitizeSupportedModel("gemini-4-hydrogen"), "gemini-4-hydrogen");
+  assert.equal(GeminiAgentClient.sanitizeSupportedModel("nvidia-llama"), "gemini-4-hydrogen");
+  assert.equal(GeminiAgentClient.sanitizeSupportedModel("gemini-3.5-flash-lite"), "gemini-3.5-flash-lite");
+
+  const agent = new GeminiAgentClient("dummy", "https://generativelanguage.googleapis.com/v1beta", "gemini-4-hydrogen");
+  const decision = agent.extractAndValidateJson(
+    '```json\n{"action":"NO_TRADE","symbol":"BTCUSDT","confidence":0.42,"entryPrice":60000,"stopLoss":59000,"takeProfit":62000,"positionFraction":0,"technicalSummary":"Range","reasoning":"Wait","rejectedPairs":["ETHUSDT"]}\n```'
+  );
+  assert.equal(decision.action, "NO_TRADE");
+  assert.equal(decision.symbol, "BTCUSDT");
+});
+
+test("Worker /health, CORS enforcement, and 401 auth boundary", async () => {
+  const env = makeEnv();
+
+  const healthRes = await worker.fetch(new Request("https://worker.example.dev/health"), env, dummyCtx);
+  assert.equal(healthRes.status, 200);
+  const healthJson = (await healthRes.json()) as Record<string, unknown>;
+  assert.equal(healthJson.status, "ok");
+  assert.equal(healthJson.runtime, "cloudflare-workers-free");
+  assert.equal(healthJson.kvBound, true);
+
+  const badCors = await worker.fetch(
+    new Request("https://worker.example.dev/health", { headers: { Origin: "https://evil.attacker.test" } }),
+    env,
+    dummyCtx
+  );
+  assert.equal(badCors.status, 403);
+
+  const okCors = await worker.fetch(
+    new Request("https://worker.example.dev/health", { headers: { Origin: "https://nemotrade.example.com" } }),
+    env,
+    dummyCtx
+  );
+  assert.equal(okCors.status, 200);
+  assert.equal(okCors.headers.get("Access-Control-Allow-Origin"), "https://nemotrade.example.com");
+
+  const unauth = await worker.fetch(
+    new Request("https://worker.example.dev/api/binance/status"),
+    env,
+    dummyCtx
+  );
+  assert.equal(unauth.status, 401);
+});
+
+test("Worker full Binance Spot API & engine flows with mocked fetch", async () => {
+  const env = makeEnv();
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url.includes("/api/v3/time")) {
+      return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+    }
+    if (url.includes("/api/v3/account")) {
+      return new Response(
+        JSON.stringify({
+          canTrade: true,
+          permissions: ["SPOT"],
+          balances: [
+            { asset: "USDT", free: "1250.50", locked: "0.00" },
+            { asset: "BTC", free: "0.025", locked: "0.00" },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/sapi/v1/account/apiRestrictions")) {
+      return new Response(JSON.stringify({ enableWithdrawals: false }), { status: 200 });
+    }
+    if (url.includes("/api/v3/exchangeInfo")) {
+      return new Response(
+        JSON.stringify({
+          symbols: [
+            {
+              symbol: "BTCUSDT",
+              status: "TRADING",
+              baseAsset: "BTC",
+              quoteAsset: "USDT",
+              isSpotTradingAllowed: true,
+              filters: [
+                { filterType: "LOT_SIZE", stepSize: "0.00001", minQty: "0.00001", maxQty: "9000" },
+                { filterType: "PRICE_FILTER", tickSize: "0.01", minPrice: "0.01" },
+                { filterType: "NOTIONAL", minNotional: "10.00" },
+              ],
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/api/v3/openOrders")) {
+      return new Response(
+        JSON.stringify([
+          {
+            symbol: "BTCUSDT",
+            orderId: 9001,
+            side: "BUY",
+            type: "LIMIT",
+            status: "NEW",
+            price: "59000.00",
+            stopPrice: "0",
+            origQty: "0.002",
+            executedQty: "0",
+            time: Date.now(),
+          },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/api/v3/order") && init?.method === "POST") {
+      return new Response(
+        JSON.stringify({
+          symbol: "BTCUSDT",
+          orderId: 9002,
+          status: "FILLED",
+          type: "MARKET",
+          side: "BUY",
+          price: "0",
+          origQty: "0.00100",
+          executedQty: "0.00100",
+          cummulativeQuoteQty: "62.50",
+          fills: [{ price: "62500.00", qty: "0.00100", commission: "0.0625" }],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/api/v3/order") && init?.method === "DELETE") {
+      return new Response(JSON.stringify({ symbol: "BTCUSDT", orderId: 9001, status: "CANCELED" }), { status: 200 });
+    }
+    if (url.includes("/api/v3/myTrades")) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 501,
+            orderId: 9002,
+            symbol: "BTCUSDT",
+            price: "62500.00",
+            qty: "0.001",
+            quoteQty: "62.50",
+            commission: "0.0625",
+            commissionAsset: "USDT",
+            isBuyer: true,
+            time: Date.now(),
+          },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/api/v3/klines")) {
+      const bars = makeCandles(120, 60000).map((c) => [
+        c.openTime,
+        String(c.open),
+        String(c.high),
+        String(c.low),
+        String(c.close),
+        String(c.volume),
+        c.closeTime,
+      ]);
+      return new Response(JSON.stringify(bars), { status: 200 });
+    }
+    if (url.includes("/api/v3/ticker/24hr")) {
+      return new Response(
+        JSON.stringify([
+          {
+            symbol: "BTCUSDT",
+            lastPrice: "62500.00",
+            priceChangePercent: "2.45",
+            quoteVolume: "2500000000",
+            highPrice: "63200.00",
+            lowPrice: "60800.00",
+          },
+        ]),
+        { status: 200 }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const headers = {
+      Authorization: "Bearer test-worker-secret-token",
+      "Content-Type": "application/json",
+    };
+
+    // 1. Connect Testnet Binance API keys -> encrypted into KV
+    const connectRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/binance/connect", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          apiKey: "testnet_api_key_1234567890abcdef",
+          apiSecret: "testnet_api_secret_1234567890abcdef",
+          environment: "TESTNET",
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(connectRes.status, 200);
+    const connectJson = (await connectRes.json()) as { connected: boolean; storageBackend: string; balances: unknown[] };
+    assert.equal(connectJson.connected, true);
+    assert.equal(connectJson.storageBackend, "KV_ENCRYPTED");
+    assert.equal(connectJson.balances.length, 2);
+
+    // Ensure KV stored ciphertext, NOT plaintext API secret
+    const rawVault = await env.NEMOTRADE_KV!.get("vault:worker_owner");
+    assert.ok(rawVault);
+    assert.equal(rawVault.includes("testnet_api_secret_1234567890abcdef"), false);
+
+    // 2. Status & Balances
+    const statusRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/status", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(statusRes.status, 200);
+
+    const balRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/balances", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(balRes.status, 200);
+
+    // 3. Open Orders, Place Order, Cancel Order, Trades
+    const openOrdersRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/orders?symbol=BTCUSDT", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(openOrdersRes.status, 200);
+
+    const placeOrderRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/order", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ symbol: "BTCUSDT", side: "BUY", type: "MARKET", quantity: 0.001 }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(placeOrderRes.status, 200);
+    const orderJson = (await placeOrderRes.json()) as { order: { status: string; avgFillPrice: number } };
+    assert.equal(orderJson.order.status, "FILLED");
+    assert.equal(orderJson.order.avgFillPrice, 62500);
+
+    const cancelRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/order?symbol=BTCUSDT&orderId=9001", {
+        method: "DELETE",
+        headers,
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(cancelRes.status, 200);
+
+    const tradesRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/trades?symbol=BTCUSDT", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(tradesRes.status, 200);
+
+    // 4. Diagnostics & Walk-forward
+    const diagRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/diagnostics?env=MAINNET", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(diagRes.status, 200);
+
+    const wfRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/analytics/walk-forward", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ symbol: "BTCUSDT", timeframe: "1h", fastEma: 9, slowEma: 21 }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(wfRes.status, 200);
+
+    // 5. Reject withdrawal-enabled Mainnet key
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v3/time")) return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+      if (url.includes("/api/v3/account")) {
+        return new Response(JSON.stringify({ canTrade: true, permissions: ["SPOT"], balances: [] }), { status: 200 });
+      }
+      if (url.includes("/sapi/v1/account/apiRestrictions")) {
+        return new Response(JSON.stringify({ enableWithdrawals: true }), { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const withdrawReject = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/binance/connect", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          apiKey: "mainnet_api_key_1234567890abcdef",
+          apiSecret: "mainnet_api_secret_1234567890abcdef",
+          environment: "MAINNET",
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(withdrawReject.status, 403);
+
+    // 6. Surface Binance HTTP 451 clearly
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 0, msg: "Service unavailable from a restricted location." }), {
+        status: 451,
+      })) as typeof fetch;
+
+    const geoRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/balances", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(geoRes.status, 451);
+    const geoBody = (await geoRes.json()) as { geoRestricted: boolean };
+    assert.equal(geoBody.geoRestricted, true);
+
+    // Ensure technical snapshot compiles & works cleanly
+    const snap = buildTechnicalSnapshot("BTCUSDT", makeCandles(80, 60000), 2.1, 1_000_000_000);
+    assert.ok(snap.rsi14 >= 0 && snap.rsi14 <= 100);
+    assert.ok(BinanceGeoRestrictedError.name.length > 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

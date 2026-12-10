@@ -2,8 +2,6 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
-import com.example.data.local.LocalPinSession
-import com.example.data.local.LocalPinTradingStore
 import com.example.data.model.AiConfig
 import com.example.data.model.AiDecisionLog
 import com.example.data.model.BacktestReport
@@ -24,6 +22,7 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
@@ -49,10 +48,6 @@ class TradingRepository(
   private fun userDoc(uid: String) = requireDb().collection("users").document(uid)
 
   suspend fun ensureUserInitialized(userId: String, displayName: String, email: String): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.ensureInitialized(displayName, email)
-      return Result.success(Unit)
-    }
     return try {
       val uid = requireUserId()
       check(uid == userId) { "Authenticated user mismatch." }
@@ -98,64 +93,60 @@ class TradingRepository(
   }
 
   fun observeProfile(userId: String): Flow<UserProfile> =
-    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.profile
+    if (db == null) flowOf(UserProfile(userId = userId))
     else userDoc(userId).snapshots().map { snap ->
       snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: UserProfile(userId = userId)
     }
 
   fun observeTradingConfig(userId: String): Flow<TradingConfig> =
-    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.tradingConfig
+    if (db == null) flowOf(TradingConfig(userId = userId))
     else userDoc(userId).collection("configs").document("trading").snapshots().map { snap ->
       snap.toObject(TradingConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: TradingConfig(userId = userId)
     }
 
   fun observeAiConfig(userId: String): Flow<AiConfig> =
-    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.aiConfig
+    if (db == null) flowOf(AiConfig(userId = userId))
     else userDoc(userId).collection("configs").document("ai").snapshots().map { snap ->
       snap.toObject(AiConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: AiConfig(userId = userId)
     }
 
   fun observeBinanceStatus(userId: String): Flow<BinanceStatus> =
-    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.binanceStatus
+    if (db == null) flowOf(BinanceStatus(userId = userId))
     else userDoc(userId).collection("configs").document("binance").snapshots().map { snap ->
       snap.toObject(BinanceStatus::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: BinanceStatus(userId = userId)
     }
 
   fun observeEngineState(userId: String): Flow<EngineState> =
-    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.engineState
+    if (db == null) flowOf(EngineState(userId = userId))
     else userDoc(userId).collection("configs").document("engine").snapshots().map { snap ->
       snap.toObject(EngineState::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: EngineState(userId = userId)
     }
 
   fun observePositions(userId: String): Flow<List<SpotPosition>> =
-    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.positions
+    if (db == null) flowOf(emptyList())
     else userDoc(userId).collection("positions").orderBy("createdAt", Query.Direction.DESCENDING).snapshots().map { snap ->
       snap.toObjects(SpotPosition::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
     }
 
   fun observeTrades(userId: String): Flow<List<TradeRecord>> =
-    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.trades
+    if (db == null) flowOf(emptyList())
     else userDoc(userId).collection("trades").orderBy("createdAt", Query.Direction.DESCENDING).snapshots().map { snap ->
       snap.toObjects(TradeRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
     }
 
   fun observeAiDecisions(userId: String): Flow<List<AiDecisionLog>> =
-    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.decisions
+    if (db == null) flowOf(emptyList())
     else userDoc(userId).collection("ai_decisions").orderBy("createdAt", Query.Direction.DESCENDING).snapshots().map { snap ->
       snap.toObjects(AiDecisionLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
     }
 
   fun observeBacktests(userId: String): Flow<List<BacktestReport>> =
-    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.backtests
+    if (db == null) flowOf(emptyList())
     else userDoc(userId).collection("backtests").orderBy("createdAt", Query.Direction.DESCENDING).snapshots().map { snap ->
       snap.toObjects(BacktestReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
     }
 
   suspend fun updateUserSettings(userId: String, language: String? = null, backendBaseUrl: String? = null, liveModeUnlocked: Boolean? = null): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.updateUserSettings(language, backendBaseUrl, liveModeUnlocked)
-      return Result.success(Unit)
-    }
     val path = "users/$userId"
     return try {
       val uid = requireUserId()
@@ -175,10 +166,6 @@ class TradingRepository(
   }
 
   suspend fun updateTradingConfig(userId: String, config: TradingConfig): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.updateTradingConfig(config)
-      return Result.success(Unit)
-    }
     val path = "users/$userId/configs/trading"
     return try {
       val uid = requireUserId()
@@ -208,10 +195,6 @@ class TradingRepository(
   }
 
   suspend fun updateAiConfig(userId: String, aiConfig: AiConfig): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.updateAiConfig(aiConfig)
-      return Result.success(Unit)
-    }
     val path = "users/$userId/configs/ai"
     return try {
       val uid = requireUserId()
@@ -248,10 +231,6 @@ class TradingRepository(
     cycleCount: Long,
     lastActionSummary: String
   ): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.updateEngineState(status, activeMode, allocatedUsedUsdt, dailyPnlUsdt, totalRealizedPnlUsdt, openPositionsCount, cycleCount, lastActionSummary)
-      return Result.success(Unit)
-    }
     val path = "users/$userId/configs/engine"
     return try {
       val uid = requireUserId()
@@ -280,7 +259,6 @@ class TradingRepository(
   }
 
   suspend fun recordDecision(userId: String, log: AiDecisionLog): Result<String> {
-    if (LocalPinSession.isLocalUser(userId)) return Result.success(LocalPinTradingStore.recordDecision(log))
     val path = "users/$userId/ai_decisions"
     return try {
       val uid = requireUserId()
@@ -316,10 +294,6 @@ class TradingRepository(
   }
 
   suspend fun openPositionAndTrade(userId: String, position: SpotPosition, trade: TradeRecord): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.openPositionAndTrade(position, trade)
-      return Result.success(Unit)
-    }
     val path = "users/$userId/positions"
     return try {
       val uid = requireUserId()
@@ -376,9 +350,6 @@ class TradingRepository(
   }
 
   suspend fun closePositionAndRecordTrade(userId: String, position: SpotPosition, exitPrice: Double, terminalStatus: String): Result<Double> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      return Result.success(LocalPinTradingStore.closePositionAndRecordTrade(position, exitPrice, terminalStatus))
-    }
     val path = "users/$userId/positions/${position.id}"
     return try {
       val uid = requireUserId()
@@ -428,10 +399,6 @@ class TradingRepository(
 
   suspend fun updatePositionsMarkToMarket(userId: String, updates: List<Triple<String, Double, Double>>): Result<Unit> {
     if (updates.isEmpty()) return Result.success(Unit)
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.updatePositionsMarkToMarket(updates)
-      return Result.success(Unit)
-    }
     val path = "users/$userId/positions"
     return try {
       val uid = requireUserId()
@@ -458,10 +425,6 @@ class TradingRepository(
   }
 
   suspend fun saveBacktestReport(userId: String, report: BacktestReport): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.saveBacktestReport(report)
-      return Result.success(Unit)
-    }
     val path = "users/$userId/backtests"
     return try {
       val uid = requireUserId()
@@ -495,10 +458,6 @@ class TradingRepository(
   }
 
   suspend fun promoteBacktestToPaper(userId: String, backtestId: String): Result<Unit> {
-    if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.promoteBacktestToPaper(backtestId)
-      return Result.success(Unit)
-    }
     val path = "users/$userId/backtests/$backtestId"
     return try {
       val uid = requireUserId()

@@ -11,7 +11,6 @@ import com.example.data.local.AppNotificationEntity
 import com.example.data.local.AppPreferencesStore
 import com.example.data.local.CachedTickerEntity
 import com.example.data.local.DashboardWidgetIds
-import com.example.data.local.LocalPinSession
 import com.example.data.model.AiConfig
 import com.example.data.model.AiDecisionLog
 import com.example.data.model.BacktestReport
@@ -25,10 +24,14 @@ import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.model.TradingStrategy
 import com.example.data.model.UserProfile
+import com.example.data.remote.AnalyzeMarketsRequest
 import com.example.data.remote.BinanceBalanceDto
+import com.example.data.remote.BinanceDiagnosticsResponse
+import com.example.data.remote.BinanceSpotOrderRequest
 import com.example.data.remote.ConnectBinanceRequest
 import com.example.data.remote.NemotradeBackendApi
 import com.example.data.remote.NetworkFactory
+import com.example.data.remote.StartEngineRequest
 import com.example.data.remote.WalkForwardRequest
 import com.example.data.repository.BinanceStreamParser
 import com.example.data.repository.MarketDataRepository
@@ -125,11 +128,18 @@ class TradingViewModel(
 
   val languageState = prefsStore.languageFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "en")
   val backendUrlState = prefsStore.backendUrlFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
+  val workerTokenState = prefsStore.workerTokenFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
   val accentPresetState = prefsStore.accentPresetFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "CYBER_VIOLET")
   val currencyDisplayState = prefsStore.currencyDisplayFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "USDT")
   val notificationsEnabledState = prefsStore.notificationsEnabledFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
   val widgetOrderState = prefsStore.widgetOrderFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DashboardWidgetIds.DEFAULT_ORDER)
   val hiddenWidgetsState = prefsStore.hiddenWidgetsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+
+  private val _workerHealthSummary = MutableStateFlow<String?>(null)
+  val workerHealthSummary = _workerHealthSummary.asStateFlow()
+
+  private val _binanceDiagnostics = MutableStateFlow<BinanceDiagnosticsResponse?>(null)
+  val binanceDiagnostics = _binanceDiagnostics.asStateFlow()
 
   private val _selectedSymbol = MutableStateFlow("BTCUSDT")
   val selectedSymbol = _selectedSymbol.asStateFlow()
@@ -201,11 +211,10 @@ class TradingViewModel(
   init {
     viewModelScope.launch {
       val user = try { Firebase.auth.currentUser } catch (_: Exception) { null }
-      val isLocalPin = LocalPinSession.isLocalUser(currentUserId)
       tradingRepo.ensureUserInitialized(
         currentUserId,
-        user?.displayName ?: if (isLocalPin) "Trader (PIN 1995)" else "Trader",
-        user?.email ?: if (isLocalPin) "Local PIN Session" else ""
+        user?.displayName ?: "Trader",
+        user?.email ?: ""
       )
     }
     migrateLegacyConfigs()
@@ -369,13 +378,16 @@ class TradingViewModel(
 
   private suspend fun authTokens(): Pair<String, String?> {
     val user = try { Firebase.auth.currentUser } catch (_: Exception) { null }
-      ?: throw IllegalStateException(
-        if (LocalPinSession.isLocalUser(currentUserId)) "Sign in with Google on the Login screen to sync Cloud Backend."
-        else "Not authenticated"
-      )
-    val idToken = user.getIdToken(false).await()?.token ?: throw IllegalStateException("Not authenticated")
-    val appCheckToken = try { FirebaseAppCheck.getInstance().getAppCheckToken(false).await().token } catch (_: Exception) { null }
-    return "Bearer $idToken" to appCheckToken
+    if (user != null) {
+      val idToken = user.getIdToken(false).await()?.token ?: throw IllegalStateException("Not authenticated")
+      val appCheckToken = try { FirebaseAppCheck.getInstance().getAppCheckToken(false).await().token } catch (_: Exception) { null }
+      return "Bearer $idToken" to appCheckToken
+    }
+    val workerToken = workerTokenState.value.trim()
+    if (workerToken.isNotBlank()) {
+      return "Bearer $workerToken" to null
+    }
+    throw IllegalStateException("Not authenticated")
   }
 
   private fun currentBackendUrl(): String =
@@ -425,7 +437,50 @@ class TradingViewModel(
   fun setCurrencyDisplay(curr: String) = viewModelScope.launch { prefsStore.setCurrencyDisplay(curr) }
   fun setNotificationsEnabled(enabled: Boolean) = viewModelScope.launch { prefsStore.setNotificationsEnabled(enabled) }
   fun saveBackendUrl(url: String) = viewModelScope.launch {
-    prefsStore.setBackendUrl(url.trim()); tradingRepo.updateUserSettings(currentUserId, backendBaseUrl = url.trim()); _actionBanner.value = "Cloud Backend URL saved."
+    prefsStore.setBackendUrl(url.trim()); tradingRepo.updateUserSettings(currentUserId, backendBaseUrl = url.trim()); _actionBanner.value = "Cloudflare Worker URL saved."
+  }
+  fun saveWorkerToken(token: String) = viewModelScope.launch {
+    prefsStore.setWorkerToken(token.trim())
+    _actionBanner.value = if (token.isBlank()) "Worker Access Token cleared." else "Worker Access Token saved securely."
+  }
+  fun testBackendHealth() = viewModelScope.launch {
+    _isBusy.value = true
+    try {
+      val api = NetworkFactory.createBackendApi(currentBackendUrl()) ?: run {
+        _workerHealthSummary.value = "Invalid URL. Must start with https:// (e.g. https://nemotrade-ai-worker.<name>.workers.dev)."
+        _actionBanner.value = "Enter a valid HTTPS Cloudflare Worker URL."
+        return@launch
+      }
+      val health = api.getHealth()
+      val summary = "OK (${health.runtime.ifBlank { health.service }}) | KV=${if (health.kvBound) "Bound" else "Off"} | BinanceSecrets=${if (health.binanceSecretsConfigured) "Set" else "Unset"}"
+      _workerHealthSummary.value = summary
+      _actionBanner.value = "Worker reachable: ${health.status.uppercase()} (${health.model})"
+    } catch (e: Exception) {
+      val msg = formatNetworkThrowable(e)
+      _workerHealthSummary.value = "Health check failed: $msg"
+      _actionBanner.value = msg
+    } finally { _isBusy.value = false }
+  }
+  fun runBinanceDiagnostics() = viewModelScope.launch {
+    _isBusy.value = true
+    try {
+      val api = NetworkFactory.createBackendApi(currentBackendUrl()) ?: run {
+        _actionBanner.value = "Set Cloudflare Worker URL in Settings first."
+        return@launch
+      }
+      val (b, ac) = authTokens()
+      val cfg = (tradingConfigState.value as? UiState.Success)?.data
+      val binEnv = if (cfg?.tradingMode == "LIVE") "MAINNET" else "TESTNET"
+      val diag = api.runBinanceDiagnostics(b, ac, binEnv)
+      _binanceDiagnostics.value = diag
+      _actionBanner.value = if (diag.geoRestrictedDetected) {
+        "Diagnostics (${diag.cloudflareColo}/${diag.cloudflareCountry}): HTTP 451 geo-restriction detected."
+      } else {
+        "Diagnostics (${diag.cloudflareColo}/${diag.cloudflareCountry}): Binance ${diag.environment} reachable=${diag.tradingReachable}"
+      }
+    } catch (e: Exception) {
+      _actionBanner.value = formatNetworkThrowable(e)
+    } finally { _isBusy.value = false }
   }
   fun setLiveModeUnlocked(unlocked: Boolean) = viewModelScope.launch {
     tradingRepo.updateUserSettings(currentUserId, liveModeUnlocked = unlocked)
@@ -474,9 +529,49 @@ class TradingViewModel(
         val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
         val engine = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
         val positions = (positionsState.value as? UiState.Success)?.data ?: emptyList()
+        val prof = (profileState.value as? UiState.Success)?.data
         val livePrice = (tickersState.value.find { it.symbol == symbol } ?: explorerTickersState.value.find { it.symbol == symbol })?.lastPrice
           ?: _candles.value.lastOrNull()?.close ?: 0.0
-        orderCoordinator.placeManualSpotOrder(symbol, side, orderType, notionalUsdt, limitPrice, stopPrice, stopLoss, takeProfit, livePrice, cfg, engine, positions, currentBackendUrl().isNotBlank())
+        val api = NetworkFactory.createBackendApi(currentBackendUrl())
+        orderCoordinator.placeManualSpotOrder(
+          symbol = symbol,
+          side = side,
+          orderType = orderType,
+          notionalUsdt = notionalUsdt,
+          limitPriceInput = limitPrice,
+          stopPriceInput = stopPrice,
+          stopLossInput = stopLoss,
+          takeProfitInput = takeProfit,
+          currentMarketPrice = livePrice,
+          cfg = cfg,
+          engine = engine,
+          openPositions = positions,
+          hasCloudBackend = api != null,
+          executeBackendSpotOrder = if (api == null) null else { sym, s, typ, notional, lmt, stp ->
+            runCatching {
+              if (cfg.tradingMode == "LIVE" && prof?.liveModeUnlocked != true) {
+                throw IllegalStateException("Unlock Live Mode in Capital Management before placing Live orders.")
+              }
+              val (b, ac) = authTokens()
+              val mappedType = if (typ == "STOP_LIMIT") "STOP_LOSS_LIMIT" else typ
+              val res = api.placeBinanceOrder(
+                b,
+                ac,
+                BinanceSpotOrderRequest(
+                  symbol = sym,
+                  side = s,
+                  type = mappedType,
+                  notionalUsdt = notional,
+                  price = lmt.takeIf { it > 0.0 },
+                  stopPrice = stp.takeIf { it > 0.0 }
+                )
+              )
+              fetchBalancesInternal(false)
+              val ord = res.order
+              "${res.environment} ${ord.side} ${ord.symbol} ${ord.status} (ID ${ord.orderId})"
+            }
+          }
+        )
       } finally { _isBusy.value = false }
     }
   }
@@ -564,8 +659,8 @@ class TradingViewModel(
       val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
       val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
-      if (api != null) { val (b, ac) = authTokens(); _actionBanner.value = api.startEngine(b, ac).message; fetchBalancesInternal(false); return@launch }
-      if (cfg.tradingMode != "PAPER") { _actionBanner.value = "${cfg.tradingMode} requires Cloud Run backend URL in Settings."; return@launch }
+      if (api != null) { val (b, ac) = authTokens(); _actionBanner.value = api.startEngine(b, ac, StartEngineRequest(cfg.tradingMode)).message; fetchBalancesInternal(false); return@launch }
+      if (cfg.tradingMode != "PAPER") { _actionBanner.value = "${cfg.tradingMode} requires Cloudflare Worker URL in Settings."; return@launch }
       if (cfg.allocatedCapitalUsdt < 10.0) { _actionBanner.value = "Allocated capital must be at least 10 USDT."; return@launch }
       marketRepo.refreshTickers(cfg.watchlistPairs, false).getOrThrow()
       val aiHealth = aiAgent.verifyConnectivity(aiCfg.modelId)
@@ -603,7 +698,27 @@ class TradingViewModel(
     try {
       val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
-      if (api != null) { val (b, ac) = authTokens(); api.analyzeMarketsNow(b, ac); if (showBanner) _actionBanner.value = "Cloud engine scan finished."; return }
+      if (api != null) {
+        val (b, ac) = authTokens()
+        val aiCfgReq = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
+        api.analyzeMarketsNow(
+          b,
+          ac,
+          AnalyzeMarketsRequest(
+            symbols = cfg.watchlistPairs.take(6),
+            allocatedCapitalUsdt = cfg.allocatedCapitalUsdt,
+            minConfidence = aiCfgReq.minConfidence,
+            maxRiskPerTradePct = cfg.maxRiskPerTradePct,
+            maxDailyLossPct = cfg.maxDailyLossPct,
+            maxOpenPositions = cfg.maxOpenPositions,
+            maxExposurePct = cfg.maxExposurePct,
+            minRiskRewardRatio = cfg.minRiskRewardRatio,
+            allowNoTrade = aiCfgReq.allowNoTrade
+          )
+        )
+        if (showBanner) _actionBanner.value = "Cloudflare Worker AI scan finished."
+        return
+      }
       if (cfg.tradingMode != "PAPER") { if (showBanner) _actionBanner.value = "${cfg.tradingMode} requires Cloud Backend URL."; return }
       val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
       val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)

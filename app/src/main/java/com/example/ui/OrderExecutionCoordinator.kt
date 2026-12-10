@@ -38,16 +38,16 @@ class OrderExecutionCoordinator(
     cfg: TradingConfig,
     engine: EngineState,
     openPositions: List<SpotPosition>,
-    hasCloudBackend: Boolean
+    hasCloudBackend: Boolean,
+    executeBackendSpotOrder: (suspend (
+      symbol: String,
+      side: String,
+      orderType: String,
+      notionalUsdt: Double,
+      limitPrice: Double,
+      stopPrice: Double
+    ) -> Result<String>)? = null
   ) {
-    if (cfg.tradingMode != "PAPER") {
-      if (!hasCloudBackend) {
-        onBanner("${cfg.tradingMode} execution requires your authenticated Cloud Run Backend URL in Settings. Switch to PAPER mode to simulate live Spot fills.")
-      } else {
-        onBanner("Authenticated ${cfg.tradingMode} terminal routing uses autonomous/backend guardrails. Use PAPER mode for instant manual simulated orders.")
-      }
-      return
-    }
     if (engine.status == "EMERGENCY_HALT") {
       onBanner("Emergency stop is active. Reset engine before placing new orders.")
       return
@@ -62,6 +62,22 @@ class OrderExecutionCoordinator(
       "LIMIT" -> "LIMIT"
       "STOP_LIMIT", "STOP-LIMIT" -> "STOP_LIMIT"
       else -> "MARKET"
+    }
+
+    if (cfg.tradingMode != "PAPER") {
+      if (!hasCloudBackend || executeBackendSpotOrder == null) {
+        onBanner("${cfg.tradingMode} execution requires your Cloudflare Worker URL in Settings -> HTTPS Backend Endpoint.")
+        return
+      }
+      executeBackendSpotOrder(symbol, cleanSide, cleanType, notionalUsdt, limitPriceInput, stopPriceInput)
+        .onSuccess { summary ->
+          recordNotification("ORDER", "${cfg.tradingMode} $cleanSide Submitted", summary, symbol)
+          onBanner(summary)
+        }
+        .onFailure { err ->
+          onBanner(err.localizedMessage ?: "Cloudflare Worker order failed.")
+        }
+      return
     }
 
     if (cleanSide == "BUY") {

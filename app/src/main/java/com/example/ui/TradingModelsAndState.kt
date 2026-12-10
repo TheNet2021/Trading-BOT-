@@ -76,13 +76,13 @@ fun formatNetworkThrowable(t: Throwable): String {
       ""
     }
     if (code == 451 || errJson.contains("451") || errJson.contains("restricted location", ignoreCase = true)) {
-      return "Binance HTTP 451: Cloud Backend IP is in a geo-restricted region. Deploy /backend to Cloud Run in europe-west2 or asia-southeast1."
+      return "Binance HTTP 451: Your Cloudflare Worker edge PoP is in a geo-restricted location. Switch to Binance Spot Testnet or check Binance Diagnostics."
     }
     return if (errJson.isNotBlank()) "HTTP $code: $errJson" else "HTTP $code error from server"
   }
   val msg = t.localizedMessage ?: t.message ?: "Unexpected error"
   if (msg.contains("451")) {
-    return "Binance HTTP 451: geo-restricted region. Deploy Cloud Run backend in europe-west2 or asia-southeast1."
+    return "Binance HTTP 451: Geo-restricted edge region. Use Spot Testnet or inspect Binance Diagnostics in Settings."
   }
   return msg
 }

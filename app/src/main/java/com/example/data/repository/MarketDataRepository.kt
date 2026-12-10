@@ -555,7 +555,7 @@ class MarketDataRepository(
 
   private fun formatError(e: Exception?): String {
     if (e is HttpException && e.code() == 451) {
-      return "Binance HTTP 451 (geo-restricted IP). Market feed requires data-api.binance.vision or non-US Cloud Run proxy."
+      return "Binance HTTP 451 (geo-restricted IP). Market feed requires data-api.binance.vision or your Cloudflare Worker proxy."
     }
     return e?.localizedMessage ?: "Unable to reach Binance Spot market feed."
   }

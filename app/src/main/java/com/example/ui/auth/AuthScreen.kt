@@ -3,7 +3,6 @@ package com.example.ui.auth
 import android.app.Activity
 import android.content.Context
 import android.util.Log
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,19 +24,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -52,14 +47,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -69,17 +61,14 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
-import com.example.data.local.LocalPinSession
 import com.example.domain.stringsFor
 import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.DeepBlack
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
-import com.example.ui.theme.ElevatedNavySurface
 import com.example.ui.theme.LossCrimson
 import com.example.ui.theme.ProfitEmerald
-import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -109,7 +98,7 @@ fun onGoogleSignInClicked(
   onAuthCancelled: () -> Unit = {}
 ) {
   if (FirebaseApp.getApps(context).isEmpty()) {
-    onAuthError("Google Sign-In requires google-services.json in this build. Use PIN 1995 to enter.")
+    onAuthError("Firebase is not initialized. Ensure app/google-services.json is configured.")
     return
   }
   val clientId = resolveDefaultWebClientId(context)
@@ -167,37 +156,14 @@ fun signOutUser(
 fun AuthScreen(
   language: String,
   onLanguageChanged: (String) -> Unit,
-  onAuthSuccess: () -> Unit,
-  onPinLoginSuccess: () -> Unit
+  onAuthSuccess: () -> Unit
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val haptics = LocalHapticFeedback.current
   val credentialManager = remember { CredentialManager.create(context) }
   var isLoading by remember { mutableStateOf(false) }
   var errorMsg by remember { mutableStateOf<String?>(null) }
-  var pinCode by remember { mutableStateOf("") }
-  var pinError by remember { mutableStateOf<String?>(null) }
   val strings = stringsFor(language)
-
-  fun appendPinDigit(digit: String) {
-    if (isLoading || pinCode.length >= 4) return
-    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-    pinError = null
-    val next = pinCode + digit
-    if (next.length == 4) {
-      if (LocalPinSession.isValidAccessPin(next)) {
-        pinCode = next
-        onPinLoginSuccess()
-      } else {
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-        pinError = strings.pinInvalidError
-        pinCode = ""
-      }
-    } else {
-      pinCode = next
-    }
-  }
 
   CompositionLocalProvider(
     LocalLayoutDirection provides if (strings.isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -212,11 +178,11 @@ fun AuthScreen(
         modifier = Modifier
           .fillMaxSize()
           .verticalScroll(rememberScrollState())
-          .padding(horizontal = 20.dp, vertical = 14.dp)
+          .padding(horizontal = 20.dp, vertical = 18.dp)
           .widthIn(max = 520.dp)
           .align(Alignment.Center),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
       ) {
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -248,9 +214,9 @@ fun AuthScreen(
         Box(
           modifier = Modifier
             .fillMaxWidth()
-            .height(132.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .border(1.dp, CardBorderNavy, RoundedCornerShape(20.dp))
+            .height(176.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .border(1.dp, CardBorderNavy, RoundedCornerShape(22.dp))
         ) {
           Image(
             painter = painterResource(id = R.drawable.img_nemotron_hero),
@@ -268,7 +234,7 @@ fun AuthScreen(
           Row(
             modifier = Modifier
               .align(Alignment.BottomStart)
-              .padding(14.dp),
+              .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
           ) {
@@ -276,7 +242,7 @@ fun AuthScreen(
               painter = painterResource(id = R.drawable.img_launcher_logo),
               contentDescription = "NEMOTRADE AI Logo",
               modifier = Modifier
-                .size(44.dp)
+                .size(48.dp)
                 .clip(CircleShape)
                 .border(1.5.dp, ElectricBlue, CircleShape),
               contentScale = ContentScale.Crop
@@ -284,13 +250,13 @@ fun AuthScreen(
             Column {
               Text(
                 text = strings.appName,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary
               )
               Text(
                 text = strings.tagline,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
                 maxLines = 2
               )
@@ -301,161 +267,15 @@ fun AuthScreen(
         Column(
           modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(DarkNavySurface)
-            .border(1.dp, CardBorderNavy, RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .background(DarkNavySurface.copy(alpha = 0.8f))
+            .border(1.dp, CardBorderNavy, RoundedCornerShape(18.dp))
             .padding(16.dp),
-          horizontalAlignment = Alignment.CenterHorizontally,
           verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            Icon(Icons.Default.Pin, contentDescription = null, tint = ElectricBlue, modifier = Modifier.size(20.dp))
-            Text(
-              text = strings.pinTitle,
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-              color = TextPrimary
-            )
-          }
-          Text(
-            text = strings.pinSubtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary
-          )
-
-          CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            Row(
-              modifier = Modifier.testTag("pin_boxes_row"),
-              horizontalArrangement = Arrangement.spacedBy(12.dp),
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              repeat(4) { index ->
-                val ch = pinCode.getOrNull(index)?.toString()
-                val isCurrent = index == pinCode.length
-                val borderColor = when {
-                  pinError != null -> LossCrimson
-                  ch != null -> ElectricPurple
-                  isCurrent -> ElectricBlue
-                  else -> CardBorderNavy
-                }
-                Box(
-                  modifier = Modifier
-                    .size(width = 56.dp, height = 58.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (ch != null) ElectricPurple.copy(alpha = 0.14f) else ElevatedNavySurface)
-                    .border(1.5.dp, borderColor, RoundedCornerShape(14.dp)),
-                  contentAlignment = Alignment.Center
-                ) {
-                  Text(
-                    text = ch ?: "•",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    color = if (ch != null) TextPrimary else TextMuted
-                  )
-                }
-              }
-            }
-          }
-
-          if (pinError != null) {
-            Text(
-              text = pinError!!,
-              style = MaterialTheme.typography.labelMedium,
-              color = LossCrimson,
-              modifier = Modifier.testTag("pin_error_text")
-            )
-          }
-
-          CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            Column(
-              modifier = Modifier.fillMaxWidth(),
-              verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-              listOf(
-                listOf("1", "2", "3"),
-                listOf("4", "5", "6"),
-                listOf("7", "8", "9")
-              ).forEach { rowDigits ->
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                  rowDigits.forEach { digit ->
-                    PinDigitKey(
-                      label = digit,
-                      modifier = Modifier.weight(1f).testTag("pin_key_$digit"),
-                      onClick = { appendPinDigit(digit) }
-                    )
-                  }
-                }
-              }
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-              ) {
-                Surface(
-                  onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    pinCode = ""
-                    pinError = null
-                  },
-                  modifier = Modifier.weight(1f).height(50.dp).testTag("pin_key_clear"),
-                  shape = RoundedCornerShape(14.dp),
-                  color = ElevatedNavySurface,
-                  border = BorderStroke(1.dp, CardBorderNavy)
-                ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    Text("CLR", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = TextSecondary)
-                  }
-                }
-                PinDigitKey(
-                  label = "0",
-                  modifier = Modifier.weight(1f).testTag("pin_key_0"),
-                  onClick = { appendPinDigit("0") }
-                )
-                Surface(
-                  onClick = {
-                    if (pinCode.isNotEmpty()) {
-                      haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                      pinCode = pinCode.dropLast(1)
-                      pinError = null
-                    }
-                  },
-                  modifier = Modifier.weight(1f).height(50.dp).testTag("pin_key_backspace"),
-                  shape = RoundedCornerShape(14.dp),
-                  color = ElevatedNavySurface,
-                  border = BorderStroke(1.dp, CardBorderNavy)
-                ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                      imageVector = Icons.AutoMirrored.Filled.Backspace,
-                      contentDescription = "Backspace",
-                      tint = TextSecondary,
-                      modifier = Modifier.size(20.dp)
-                    )
-                  }
-                }
-              }
-            }
-          }
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-          HorizontalDivider(modifier = Modifier.weight(1f), color = CardBorderNavy)
-          Text(
-            text = strings.pinOrDivider,
-            style = MaterialTheme.typography.labelSmall,
-            color = TextMuted
-          )
-          HorizontalDivider(modifier = Modifier.weight(1f), color = CardBorderNavy)
+          AuthPillarRow(icon = Icons.Default.Shield, title = strings.binanceSpotOnlyNote, tint = ProfitEmerald)
+          AuthPillarRow(icon = Icons.Default.Lock, title = strings.aiAgentSecurityNote, tint = ElectricPurple)
+          AuthPillarRow(icon = Icons.Default.VerifiedUser, title = strings.liveLockedNotice, tint = ElectricBlue)
         }
 
         if (errorMsg != null) {
@@ -489,7 +309,7 @@ fun AuthScreen(
           contentPadding = PaddingValues(horizontal = 16.dp),
           modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(54.dp)
             .testTag("google_sign_in_button"),
           colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
           shape = RoundedCornerShape(16.dp)
@@ -508,47 +328,8 @@ fun AuthScreen(
             )
           }
         }
-
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(DarkNavySurface.copy(alpha = 0.7f))
-            .border(1.dp, CardBorderNavy, RoundedCornerShape(16.dp))
-            .padding(14.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-          AuthPillarRow(icon = Icons.Default.Shield, title = strings.binanceSpotOnlyNote, tint = ProfitEmerald)
-          AuthPillarRow(icon = Icons.Default.Lock, title = strings.aiAgentSecurityNote, tint = ElectricPurple)
-          AuthPillarRow(icon = Icons.Default.VerifiedUser, title = strings.liveLockedNotice, tint = ElectricBlue)
-        }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(8.dp))
       }
-    }
-  }
-}
-
-@Composable
-private fun PinDigitKey(
-  label: String,
-  modifier: Modifier = Modifier,
-  onClick: () -> Unit
-) {
-  Surface(
-    onClick = onClick,
-    modifier = modifier.height(50.dp),
-    shape = RoundedCornerShape(14.dp),
-    color = ElevatedNavySurface,
-    border = BorderStroke(1.dp, CardBorderNavy)
-  ) {
-    Box(contentAlignment = Alignment.Center) {
-      Text(
-        text = label,
-        style = MaterialTheme.typography.titleLarge,
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Bold,
-        color = TextPrimary
-      )
     }
   }
 }

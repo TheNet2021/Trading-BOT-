@@ -200,7 +200,7 @@ class TradingViewModel(
 
   init {
     viewModelScope.launch {
-      val user = Firebase.auth.currentUser
+      val user = try { Firebase.auth.currentUser } catch (_: Exception) { null }
       val isLocalPin = LocalPinSession.isLocalUser(currentUserId)
       tradingRepo.ensureUserInitialized(
         currentUserId,
@@ -368,10 +368,11 @@ class TradingViewModel(
   }
 
   private suspend fun authTokens(): Pair<String, String?> {
-    val user = Firebase.auth.currentUser ?: throw IllegalStateException(
-      if (LocalPinSession.isLocalUser(currentUserId)) "Sign in with Google on the Login screen to sync Cloud Backend."
-      else "Not authenticated"
-    )
+    val user = try { Firebase.auth.currentUser } catch (_: Exception) { null }
+      ?: throw IllegalStateException(
+        if (LocalPinSession.isLocalUser(currentUserId)) "Sign in with Google on the Login screen to sync Cloud Backend."
+        else "Not authenticated"
+      )
     val idToken = user.getIdToken(false).await()?.token ?: throw IllegalStateException("Not authenticated")
     val appCheckToken = try { FirebaseAppCheck.getInstance().getAppCheckToken(false).await().token } catch (_: Exception) { null }
     return "Bearer $idToken" to appCheckToken

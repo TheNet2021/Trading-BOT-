@@ -14,6 +14,7 @@ import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.model.UserProfile
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -27,21 +28,25 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
 class TradingRepository(
-  private val db: FirebaseFirestore,
-  private val auth: FirebaseAuth = Firebase.auth
+  private val db: FirebaseFirestore?,
+  private val auth: FirebaseAuth? = null
 ) {
   constructor(context: Context) : this(
-    FirebaseFirestore.getInstance(
-      context.applicationContext.getString(R.string.firestore_database_id)
-    )
+    db = if (FirebaseApp.getApps(context).isNotEmpty()) {
+      FirebaseFirestore.getInstance(context.applicationContext.getString(R.string.firestore_database_id))
+    } else null,
+    auth = if (FirebaseApp.getApps(context).isNotEmpty()) Firebase.auth else null
   )
 
+  private fun requireDb(): FirebaseFirestore =
+    db ?: throw IllegalStateException("Firebase is not configured in this build.")
+
   private fun requireUserId(): String {
-    return auth.currentUser?.uid
+    return auth?.currentUser?.uid
       ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
   }
 
-  private fun userDoc(uid: String) = db.collection("users").document(uid)
+  private fun userDoc(uid: String) = requireDb().collection("users").document(uid)
 
   suspend fun ensureUserInitialized(userId: String, displayName: String, email: String): Result<Unit> {
     if (LocalPinSession.isLocalUser(userId)) {
@@ -93,55 +98,55 @@ class TradingRepository(
   }
 
   fun observeProfile(userId: String): Flow<UserProfile> =
-    if (LocalPinSession.isLocalUser(userId)) LocalPinTradingStore.profile
+    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.profile
     else userDoc(userId).snapshots().map { snap ->
       snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: UserProfile(userId = userId)
     }
 
   fun observeTradingConfig(userId: String): Flow<TradingConfig> =
-    if (LocalPinSession.isLocalUser(userId)) LocalPinTradingStore.tradingConfig
+    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.tradingConfig
     else userDoc(userId).collection("configs").document("trading").snapshots().map { snap ->
       snap.toObject(TradingConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: TradingConfig(userId = userId)
     }
 
   fun observeAiConfig(userId: String): Flow<AiConfig> =
-    if (LocalPinSession.isLocalUser(userId)) LocalPinTradingStore.aiConfig
+    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.aiConfig
     else userDoc(userId).collection("configs").document("ai").snapshots().map { snap ->
       snap.toObject(AiConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: AiConfig(userId = userId)
     }
 
   fun observeBinanceStatus(userId: String): Flow<BinanceStatus> =
-    if (LocalPinSession.isLocalUser(userId)) LocalPinTradingStore.binanceStatus
+    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.binanceStatus
     else userDoc(userId).collection("configs").document("binance").snapshots().map { snap ->
       snap.toObject(BinanceStatus::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: BinanceStatus(userId = userId)
     }
 
   fun observeEngineState(userId: String): Flow<EngineState> =
-    if (LocalPinSession.isLocalUser(userId)) LocalPinTradingStore.engineState
+    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.engineState
     else userDoc(userId).collection("configs").document("engine").snapshots().map { snap ->
       snap.toObject(EngineState::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: EngineState(userId = userId)
     }
 
   fun observePositions(userId: String): Flow<List<SpotPosition>> =
-    if (LocalPinSession.isLocalUser(userId)) LocalPinTradingStore.positions
+    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.positions
     else userDoc(userId).collection("positions").orderBy("createdAt", Query.Direction.DESCENDING).snapshots().map { snap ->
       snap.toObjects(SpotPosition::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
     }
 
   fun observeTrades(userId: String): Flow<List<TradeRecord>> =
-    if (LocalPinSession.isLocalUser(userId)) LocalPinTradingStore.trades
+    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.trades
     else userDoc(userId).collection("trades").orderBy("createdAt", Query.Direction.DESCENDING).snapshots().map { snap ->
       snap.toObjects(TradeRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
     }
 
   fun observeAiDecisions(userId: String): Flow<List<AiDecisionLog>> =
-    if (LocalPinSession.isLocalUser(userId)) LocalPinTradingStore.decisions
+    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.decisions
     else userDoc(userId).collection("ai_decisions").orderBy("createdAt", Query.Direction.DESCENDING).snapshots().map { snap ->
       snap.toObjects(AiDecisionLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
     }
 
   fun observeBacktests(userId: String): Flow<List<BacktestReport>> =
-    if (LocalPinSession.isLocalUser(userId)) LocalPinTradingStore.backtests
+    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.backtests
     else userDoc(userId).collection("backtests").orderBy("createdAt", Query.Direction.DESCENDING).snapshots().map { snap ->
       snap.toObjects(BacktestReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
     }
@@ -321,7 +326,7 @@ class TradingRepository(
       check(uid == userId)
       val posRef = userDoc(uid).collection("positions").document()
       val tradeRef = userDoc(uid).collection("trades").document()
-      val batch = db.batch()
+      val batch = requireDb().batch()
       batch.set(
         posRef,
         mapOf(
@@ -380,7 +385,7 @@ class TradingRepository(
       check(uid == userId)
       val fee = (position.quantity * exitPrice) * 0.001
       val realized = (exitPrice - position.entryPrice) * position.quantity - fee
-      val batch = db.batch()
+      val batch = requireDb().batch()
       batch.update(
         userDoc(uid).collection("positions").document(position.id),
         mapOf(
@@ -431,7 +436,7 @@ class TradingRepository(
     return try {
       val uid = requireUserId()
       check(uid == userId)
-      val batch = db.batch()
+      val batch = requireDb().batch()
       updates.forEach { (positionId, currentPrice, unrealizedPnl) ->
         batch.update(
           userDoc(uid).collection("positions").document(positionId),

@@ -111,6 +111,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.ThemeAccentPreset
 import com.example.ui.theme.WarningAmber
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
@@ -122,17 +123,22 @@ fun AppRoot() {
   val savedLang by prefsStore.languageFlow.collectAsStateWithLifecycle(initialValue = "en")
   val rootScope = rememberCoroutineScope()
 
-  var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+  val hasFirebase = remember(context) { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }
+  var currentUser by remember { mutableStateOf(if (hasFirebase) Firebase.auth.currentUser else null) }
   var isPinUnlocked by remember { mutableStateOf(false) }
   var isGoogleSessionActive by remember { mutableStateOf(false) }
 
-  DisposableEffect(Unit) {
-    val listener = FirebaseAuth.AuthStateListener { auth ->
-      currentUser = auth.currentUser
-      if (auth.currentUser == null) isGoogleSessionActive = false
+  DisposableEffect(hasFirebase) {
+    if (!hasFirebase) {
+      onDispose {}
+    } else {
+      val listener = FirebaseAuth.AuthStateListener { auth ->
+        currentUser = auth.currentUser
+        if (auth.currentUser == null) isGoogleSessionActive = false
+      }
+      Firebase.auth.addAuthStateListener(listener)
+      onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
-    Firebase.auth.addAuthStateListener(listener)
-    onDispose { Firebase.auth.removeAuthStateListener(listener) }
   }
 
   val activeUid: String? = when {
@@ -147,7 +153,7 @@ fun AppRoot() {
         language = savedLang,
         onLanguageChanged = { lang -> rootScope.launch { prefsStore.setLanguage(lang) } },
         onAuthSuccess = {
-          currentUser = Firebase.auth.currentUser
+          currentUser = if (hasFirebase) Firebase.auth.currentUser else null
           isGoogleSessionActive = true
         },
         onPinLoginSuccess = { isPinUnlocked = true }

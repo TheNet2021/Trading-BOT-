@@ -86,6 +86,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
@@ -93,6 +94,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+
+private fun resolveDefaultWebClientId(context: Context): String? {
+  val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+  return if (resId != 0) context.getString(resId).takeIf { it.isNotBlank() } else null
+}
 
 fun onGoogleSignInClicked(
   context: Context,
@@ -102,9 +108,12 @@ fun onGoogleSignInClicked(
   scope: CoroutineScope,
   onAuthCancelled: () -> Unit = {}
 ) {
-  val clientId = try {
-    context.getString(R.string.default_web_client_id)
-  } catch (_: Exception) {
+  if (FirebaseApp.getApps(context).isEmpty()) {
+    onAuthError("Google Sign-In requires google-services.json in this build. Use PIN 1995 to enter.")
+    return
+  }
+  val clientId = resolveDefaultWebClientId(context)
+  if (clientId == null) {
     onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
     return
   }
@@ -144,7 +153,10 @@ fun signOutUser(
       } catch (e: Exception) {
         Log.w("Auth", "Failed to clear credential state: ${e.message}")
       } finally {
-        Firebase.auth.signOut()
+        try {
+          Firebase.auth.signOut()
+        } catch (_: Exception) {
+        }
         onSignOutComplete()
       }
     }

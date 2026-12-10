@@ -9,6 +9,7 @@ import com.example.data.model.OpenOrder
 import com.example.data.model.PriceAlert
 import com.example.data.model.TradingStrategy
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -22,37 +23,41 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
 class TradingFeaturesRepository(
-  private val db: FirebaseFirestore,
-  private val auth: FirebaseAuth = Firebase.auth
+  private val db: FirebaseFirestore?,
+  private val auth: FirebaseAuth? = null
 ) {
   constructor(context: Context) : this(
-    FirebaseFirestore.getInstance(
-      context.applicationContext.getString(R.string.firestore_database_id)
-    )
+    db = if (FirebaseApp.getApps(context).isNotEmpty()) {
+      FirebaseFirestore.getInstance(context.applicationContext.getString(R.string.firestore_database_id))
+    } else null,
+    auth = if (FirebaseApp.getApps(context).isNotEmpty()) Firebase.auth else null
   )
 
-  private fun requireUserId(): String =
-    auth.currentUser?.uid ?: throw IllegalStateException("Google Sign-In required.")
+  private fun requireDb(): FirebaseFirestore =
+    db ?: throw IllegalStateException("Firebase is not configured in this build.")
 
-  private fun userDoc(uid: String) = db.collection("users").document(uid)
+  private fun requireUserId(): String =
+    auth?.currentUser?.uid ?: throw IllegalStateException("Google Sign-In required.")
+
+  private fun userDoc(uid: String) = requireDb().collection("users").document(uid)
 
   fun observeOrders(userId: String): Flow<List<OpenOrder>> =
-    if (LocalPinSession.isLocalUser(userId)) LocalPinTradingStore.orders
+    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.orders
     else userDoc(userId).collection("orders").orderBy("createdAt", Query.Direction.DESCENDING).snapshots()
       .map { snap -> snap.toObjects(OpenOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
 
   fun observeAlerts(userId: String): Flow<List<PriceAlert>> =
-    if (LocalPinSession.isLocalUser(userId)) LocalPinTradingStore.alerts
+    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.alerts
     else userDoc(userId).collection("alerts").orderBy("createdAt", Query.Direction.DESCENDING).snapshots()
       .map { snap -> snap.toObjects(PriceAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
 
   fun observeJournal(userId: String): Flow<List<JournalEntry>> =
-    if (LocalPinSession.isLocalUser(userId)) LocalPinTradingStore.journal
+    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.journal
     else userDoc(userId).collection("journal").orderBy("createdAt", Query.Direction.DESCENDING).snapshots()
       .map { snap -> snap.toObjects(JournalEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
 
   fun observeStrategies(userId: String): Flow<List<TradingStrategy>> =
-    if (LocalPinSession.isLocalUser(userId)) LocalPinTradingStore.strategies
+    if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.strategies
     else userDoc(userId).collection("strategies").orderBy("createdAt", Query.Direction.DESCENDING).snapshots()
       .map { snap -> snap.toObjects(TradingStrategy::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
 

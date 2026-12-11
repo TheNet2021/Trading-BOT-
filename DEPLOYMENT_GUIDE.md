@@ -31,13 +31,14 @@
 ## 3. Deploy the Worker Directly from Your Android Phone
 
 ### Option A: Automatic Deploy via Cloudflare Git Integration (Recommended)
-This fixes the root `package.json ENOENT` error by pointing Cloudflare directly to the `/backend` directory:
-1. In Cloudflare Dashboard, tap **Compute (Workers) → Workers & Pages → Create → Import a repository**.
+> **IMPORTANT:** Choose **Workers** (*Import a repository* -> *Workers*), **NOT** *Pages*. Cloudflare **Pages** is for static HTML websites and fails when no HTML output directory exists, whereas **Workers** runs `npx wrangler deploy`.
+
+1. In Cloudflare Dashboard, tap **Compute (Workers) → Workers & Pages → Create → Import a repository** (choose **Worker**, not **Pages**).
 2. Connect your GitHub account and select your `NEMOTRADE AI` repository.
-3. Configure the build settings carefully:
+3. Configure the build settings:
    - **Project / Worker name:** `nemotrade-ai-worker`
-   - **Root directory (Build path):** `backend` *(CRITICAL — do NOT leave at `/`, because `package.json` and `wrangler.toml` live inside `backend/`)*
-   - **Build command:** `npm install && npm run build`
+   - **Root directory / Path:** `backend` *(or leave at `/` — both root `/` and `backend` now include valid `package.json`, `package-lock.json`, and `wrangler.toml`)*
+   - **Build command:** `npm run build` *(optional; Cloudflare also runs `npm clean-install` automatically)*
    - **Deploy command:** `npx wrangler deploy`
 4. Tap **Save and Deploy**. Cloudflare builds `/backend/src/worker.ts` and publishes your live HTTPS URL:
    `https://nemotrade-ai-worker.<your-subdomain>.workers.dev`

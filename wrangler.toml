@@ -1,0 +1,18 @@
+name = "nemotrade-ai-worker"
+main = "backend/src/worker.ts"
+tsconfig = "backend/tsconfig.json"
+compatibility_date = "2025-03-01"
+workers_dev = true
+
+[vars]
+FIREBASE_PROJECT_ID = "gen-lang-client-0530048392"
+FIREBASE_PROJECT_NUMBER = "20471000663"
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_MODEL = "gemini-4-hydrogen"
+ENFORCE_APP_CHECK = "false"
+ALLOWED_ORIGINS = "https://ais-dev-6m24ilysqlymwx2lwzrjcf-762567734507.europe-west2.run.app,https://ais-pre-6m24ilysqlymwx2lwzrjcf-762567734507.europe-west2.run.app"
+
+# Optional FREE Cloudflare Workers KV namespace (100k reads/day, 1k writes/day free, no bank card required).
+# [[kv_namespaces]]
+# binding = "NEMOTRADE_KV"
+# id = "YOUR_KV_NAMESPACE_ID"

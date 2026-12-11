@@ -18,6 +18,9 @@ local.properties
 debug.keystore
 .android-preview/
 *-debug.log
+node_modules/
+dist-worker/
+.wrangler/
 backend/dist/
 backend/dist-worker/
 backend/.wrangler/

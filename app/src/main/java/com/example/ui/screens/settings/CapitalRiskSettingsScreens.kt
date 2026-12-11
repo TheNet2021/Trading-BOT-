@@ -329,7 +329,7 @@ fun SettingsScreen(
         OutlinedTextField(
           value = tokenInput,
           onValueChange = { tokenInput = it },
-          label = { Text("Worker Access Token (Optional fallback)") },
+          label = { Text("Worker Access Token (For PIN 1995 backend auth)") },
           placeholder = { Text("Matches Cloudflare WORKER_ACCESS_TOKEN secret") },
           visualTransformation = PasswordVisualTransformation(),
           singleLine = true,

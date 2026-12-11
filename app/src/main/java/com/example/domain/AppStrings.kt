@@ -57,7 +57,11 @@ data class AppStrings(
   val disconnectBinance: String,
   val noDataYet: String,
   val spotOnlyBadge: String,
-  val withdrawalsDisabledBadge: String
+  val withdrawalsDisabledBadge: String,
+  val pinTitle: String,
+  val pinSubtitle: String,
+  val pinInvalidError: String,
+  val pinOrDivider: String
 )
 
 fun stringsFor(lang: String): AppStrings {
@@ -119,7 +123,11 @@ fun stringsFor(lang: String): AppStrings {
       disconnectBinance = "فصل المفاتيح",
       noDataYet = "لا توجد بيانات بعد — ابدأ المسح أو التداول الورقي للعرض هنا.",
       spotOnlyBadge = "SPOT فقط",
-      withdrawalsDisabledBadge = "السحب معطّل"
+      withdrawalsDisabledBadge = "السحب معطّل",
+      pinTitle = "الدخول برمز الوصول (4 أرقام)",
+      pinSubtitle = "أدخل الرمز المكون من 4 أرقام للدخول السريع",
+      pinInvalidError = "رمز الدخول غير صحيح. أدخل الرمز الصحيح المكون من 4 أرقام.",
+      pinOrDivider = "أو المزامنة السحابية عبر"
     )
   } else {
     AppStrings(
@@ -179,7 +187,11 @@ fun stringsFor(lang: String): AppStrings {
       disconnectBinance = "Revoke Keys",
       noDataYet = "No records yet — run a market scan, place a paper order, or sync Binance to populate.",
       spotOnlyBadge = "SPOT ONLY",
-      withdrawalsDisabledBadge = "NO WITHDRAWAL"
+      withdrawalsDisabledBadge = "NO WITHDRAWAL",
+      pinTitle = "4-Digit Access Code Login",
+      pinSubtitle = "Enter 4-digit security code to unlock terminal",
+      pinInvalidError = "Incorrect 4-digit access code. Please try again.",
+      pinOrDivider = "OR CLOUD SYNC WITH"
     )
   }
 }

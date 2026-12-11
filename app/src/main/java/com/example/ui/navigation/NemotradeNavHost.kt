@@ -69,6 +69,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.local.AppPreferencesStore
+import com.example.data.local.LocalPinSession
 import com.example.data.local.NemotradeDatabase
 import com.example.data.model.AiConfig
 import com.example.data.model.BinanceStatus
@@ -124,6 +125,7 @@ fun AppRoot() {
 
   val hasFirebase = remember(context) { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }
   var currentUser by remember { mutableStateOf(if (hasFirebase) Firebase.auth.currentUser else null) }
+  var isPinUnlocked by remember { mutableStateOf(false) }
 
   DisposableEffect(hasFirebase) {
     if (!hasFirebase) {
@@ -137,21 +139,28 @@ fun AppRoot() {
     }
   }
 
-  val user = currentUser
-  if (user == null) {
+  val activeUid: String? = when {
+    currentUser != null -> currentUser!!.uid
+    isPinUnlocked -> LocalPinSession.LOCAL_PIN_USER_ID
+    else -> null
+  }
+  if (activeUid == null) {
     NemotradeTheme(isArabic = savedLang == "ar") {
       AuthScreen(
         language = savedLang,
         onLanguageChanged = { lang -> rootScope.launch { prefsStore.setLanguage(lang) } },
         onAuthSuccess = {
           currentUser = if (hasFirebase) Firebase.auth.currentUser else null
+        },
+        onPinLoginSuccess = {
+          isPinUnlocked = true
         }
       )
     }
   } else {
-    key(user.uid) {
+    key(activeUid) {
       val vm: TradingViewModel = viewModel(
-        key = user.uid,
+        key = activeUid,
         factory = viewModelFactory {
           initializer {
             val app = checkNotNull(this[APPLICATION_KEY])
@@ -162,7 +171,7 @@ fun AppRoot() {
               marketRepo = MarketDataRepository(db.tickerDao()),
               notificationDao = db.notificationDao(),
               prefsStore = AppPreferencesStore(app),
-              currentUserId = user.uid
+              currentUserId = activeUid
             )
           }
         }
@@ -170,6 +179,7 @@ fun AppRoot() {
       AuthenticatedAppShell(
         vm = vm,
         onSignedOut = {
+          isPinUnlocked = false
           currentUser = null
         }
       )

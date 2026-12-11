@@ -11,6 +11,7 @@ import com.example.data.local.AppNotificationEntity
 import com.example.data.local.AppPreferencesStore
 import com.example.data.local.CachedTickerEntity
 import com.example.data.local.DashboardWidgetIds
+import com.example.data.local.LocalPinSession
 import com.example.data.model.AiConfig
 import com.example.data.model.AiDecisionLog
 import com.example.data.model.BacktestReport
@@ -211,10 +212,11 @@ class TradingViewModel(
   init {
     viewModelScope.launch {
       val user = try { Firebase.auth.currentUser } catch (_: Exception) { null }
+      val isLocalPin = LocalPinSession.isLocalUser(currentUserId)
       tradingRepo.ensureUserInitialized(
         currentUserId,
-        user?.displayName ?: "Trader",
-        user?.email ?: ""
+        user?.displayName ?: if (isLocalPin) "Trader (PIN 1995)" else "Trader",
+        user?.email ?: if (isLocalPin) "Local PIN Session" else ""
       )
     }
     migrateLegacyConfigs()
@@ -386,6 +388,9 @@ class TradingViewModel(
     val workerToken = workerTokenState.value.trim()
     if (workerToken.isNotBlank()) {
       return "Bearer $workerToken" to null
+    }
+    if (LocalPinSession.isLocalUser(currentUserId)) {
+      throw IllegalStateException("Enter your Worker Access Token in Settings or sign in with Google to call protected Worker routes.")
     }
     throw IllegalStateException("Not authenticated")
   }

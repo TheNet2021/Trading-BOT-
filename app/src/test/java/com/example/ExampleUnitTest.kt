@@ -1,6 +1,9 @@
 package com.example
 
+import com.example.data.local.LocalPinSession
+import com.example.data.local.LocalPinTradingStore
 import com.example.data.model.AiConfig
+import com.example.data.model.PriceAlert
 import com.example.data.model.TradingConfig
 import com.example.data.remote.NetworkFactory
 import com.example.data.repository.BinanceStreamParser
@@ -220,5 +223,23 @@ class ExampleUnitTest {
     assertEquals(null, insecureApi)
     val blankApi = NetworkFactory.createBackendApi("   ")
     assertEquals(null, blankApi)
+  }
+
+  @Test
+  fun `4-digit access code login accepts 1995 and rejects invalid PINs`() {
+    assertTrue(LocalPinSession.isValidAccessPin("1995"))
+    assertTrue(LocalPinSession.isValidAccessPin(" 1995 "))
+    assertFalse(LocalPinSession.isValidAccessPin("0000"))
+    assertFalse(LocalPinSession.isValidAccessPin("199"))
+    assertFalse(LocalPinSession.isValidAccessPin("19950"))
+    assertTrue(LocalPinSession.isLocalUser(LocalPinSession.LOCAL_PIN_USER_ID))
+    assertFalse(LocalPinSession.isLocalUser("firebase_uid_abc"))
+
+    val alertId = LocalPinTradingStore.createPriceAlert(
+      PriceAlert(symbol = "BTCUSDT", targetPrice = 100_000.0, condition = "ABOVE", note = "Test")
+    )
+    assertTrue(LocalPinTradingStore.alerts.value.any { it.id == alertId && it.symbol == "BTCUSDT" })
+    LocalPinTradingStore.deleteAlert(alertId)
+    assertFalse(LocalPinTradingStore.alerts.value.any { it.id == alertId })
   }
 }

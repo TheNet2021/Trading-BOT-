@@ -1,13 +1,22 @@
 import { TechnicalSnapshot } from "./technicalAnalysis";
 
+export type AiSetupType =
+  | "TREND_CONTINUATION"
+  | "BREAKOUT"
+  | "PULLBACK_RECLAIM"
+  | "MEAN_REVERSION"
+  | "NONE";
+
 export interface AiDecision {
-  action: "BUY" | "SELL" | "LONG" | "SHORT" | "HOLD" | "NO_TRADE";
+  action: "LONG" | "SHORT" | "HOLD" | "NO_TRADE" | "BUY" | "SELL";
   symbol: string;
   confidence: number;
   entryPrice: number;
   stopLoss: number;
   takeProfit: number;
   positionFraction: number;
+  setupType?: AiSetupType;
+  recommendedLeverage?: number;
   technicalSummary: string;
   reasoning: string;
   rejectedPairs: string[];
@@ -21,7 +30,6 @@ export interface AiPromptContext {
   recentPerformanceSummary: string;
   minConfidence: number;
   allowNoTrade: boolean;
-  marketCategory?: "SPOT" | "FUTURES";
   futuresLeverage?: number;
 }
 
@@ -169,14 +177,14 @@ export class GeminiAgentClient {
         ok: false,
         latencyMs: 0,
         modelUsed: this.primaryModel,
-        message: "Server GEMINI_API_KEY secret is not configured. Configure GEMINI_API_KEY in Cloudflare Worker Secrets or bundle google-services.json.",
+        message: "Server GEMINI_API_KEY secret is not configured. Configure GEMINI_API_KEY in Cloudflare Worker Secrets.",
       };
     }
     const start = Date.now();
     try {
       const result = await this.runWithFailover(
         'Respond strictly with valid JSON: {"status":"ready"}',
-        "Confirm autonomous quantitative agent readiness.",
+        "Confirm institutional USD-M Futures quantitative agent readiness.",
         0.0,
         256
       );
@@ -200,10 +208,10 @@ export class GeminiAgentClient {
       throw new Error("Server GEMINI_API_KEY secret is not configured on Cloudflare Worker.");
     }
     const systemPrompt = [
-      "You are the Autonomous AI Trading Agent for NEMOTRADE AI, an institutional cryptocurrency quantitative analyst with zero tolerance for fabrication.",
+      "You are the Autonomous AI Quant Strategist for NEMOTRADE AI, an institutional Binance USD-M Perpetual Futures trading specialist with zero tolerance for fabrication.",
       "Rules:",
-      "1. Automated execution uses Binance Spot ONLY (BUY/SELL/NO_TRADE).",
-      "2. Reference exact prices, EMA/RSI/MACD/Bollinger/ATR values, support/resistance, and strict risk/reward geometry.",
+      "1. Automated and manual execution uses Binance USD-M Perpetual Futures ONLY (LONG / SHORT / NO_TRADE, Isolated/Cross leverage, funding rate & liquidation awareness).",
+      "2. Reference exact Mark/Last prices, EMA 9/21/50 stack, ADX14 trend strength, VWAP distance, RSI14, MACD, Bollinger %B, Funding Rate, ATR volatility stops, and exact Risk/Reward.",
       "3. Never fabricate prices or ask for/output API keys or secrets.",
     ].join("\n");
 
@@ -215,7 +223,7 @@ export class GeminiAgentClient {
         parts: [{ text: h.text.slice(0, 2000) }],
       }));
 
-    const turnMessage = `Live Portfolio & Binance Spot Telemetry:\n${contextSummary}\n\nTrader Question:\n${question}\n\nProvide a crisp, actionable, disciplined analysis.`;
+    const turnMessage = `Live Portfolio & Binance USD-M Futures Telemetry:\n${contextSummary}\n\nTrader Question:\n${question}\n\nProvide a crisp, actionable, institutional Futures analysis.`;
 
     return this.runWithFailover(systemPrompt, turnMessage, 0.2, 2048, undefined, historyContents);
   }
@@ -232,16 +240,16 @@ export class GeminiAgentClient {
       throw new Error("Server GEMINI_API_KEY secret is not configured on Cloudflare Worker.");
     }
     const systemPrompt = [
-      "You are the NEMOTRADE AI Vision Quant Engine — an institutional chart-reading trading specialist.",
+      "You are the NEMOTRADE AI Vision Quant Engine — an institutional USD-M Perpetual Futures chart-reading specialist.",
       "Return strictly valid JSON with keys:",
-      '{"symbol":"BTCUSDT","marketType":"SPOT|PERP","detectedPrice":0,"detectedMa60":0,"action":"BUY|SELL|LONG|SHORT|NO_TRADE","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"supportLevel":0,"resistanceLevel":0,"patternDetected":"...","volumeAnalysis":"...","invalidationCondition":"...","reasoning":"..."}',
-      "Geometry MUST obey: BUY/LONG => StopLoss < EntryPrice < TakeProfit; SHORT/SELL => TakeProfit < EntryPrice < StopLoss.",
+      '{"symbol":"BTCUSDT","marketType":"PERP","detectedPrice":0,"detectedMa60":0,"action":"LONG|SHORT|NO_TRADE","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"supportLevel":0,"resistanceLevel":0,"patternDetected":"...","volumeAnalysis":"...","invalidationCondition":"...","reasoning":"..."}',
+      "Geometry MUST obey: LONG => StopLoss < EntryPrice < TakeProfit; SHORT => TakeProfit < EntryPrice < StopLoss.",
     ].join("\n");
 
     const instruction = [
-      "Inspect this trading chart screenshot carefully and produce a zero-error directional verdict.",
+      "Inspect this trading chart screenshot carefully and produce a zero-error USD-M Futures directional verdict.",
       opts.note ? `Trader Context Note: ${opts.note}` : "",
-      opts.liveTickerContext ? `Live Binance Spot Telemetry Match:\n${opts.liveTickerContext}` : "",
+      opts.liveTickerContext ? `Live Binance USD-M Futures Telemetry Match:\n${opts.liveTickerContext}` : "",
       `Minimum confidence: ${opts.minConfidence} | Minimum R:R: ${opts.minRiskRewardRatio}`,
     ]
       .filter(Boolean)
@@ -269,34 +277,30 @@ export class GeminiAgentClient {
 
   async analyzeMarkets(
     ctx: AiPromptContext,
-    temperature = 0.2
+    temperature = 0.15
   ): Promise<{ decision: AiDecision; modelUsed: string; latencyMs: number }> {
     if (!this.apiKey) {
       throw new Error("Server GEMINI_API_KEY secret is not configured on Cloudflare Worker.");
     }
 
-    const isFutures = ctx.marketCategory === "FUTURES";
+    const maxLev = Math.min(20, Math.max(1, ctx.futuresLeverage || 5));
     const systemPrompt = [
-      isFutures
-        ? `You are the Autonomous AI Trading Agent for NEMOTRADE AI acting as an institutional USD-M Perpetual Futures analyst (${ctx.futuresLeverage || 3}x max leverage).`
-        : "You are the Autonomous AI Trading Agent for NEMOTRADE AI acting as an institutional Spot cryptocurrency quantitative analyst.",
-      "Rules:",
-      isFutures
-        ? "- USD-M Perpetual Futures ONLY: LONG/BUY when bullish (StopLoss < Entry < TakeProfit), SHORT/SELL when bearish (TakeProfit < Entry < StopLoss)."
-        : "- Spot market ONLY (no leverage, no futures, no margin, no shorting).",
-      "- Compare all provided trading pairs across EMA trend alignment, RSI momentum, ATR volatility, and 24h liquidity.",
-      "- You MUST return strictly valid JSON matching the exact schema:",
-      isFutures
-        ? '  {"action":"LONG|SHORT|HOLD|NO_TRADE","symbol":"BTCUSDT","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"technicalSummary":"...","reasoning":"...","rejectedPairs":["..."]}'
-        : '  {"action":"BUY|SELL|HOLD|NO_TRADE","symbol":"BTCUSDT","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"technicalSummary":"...","reasoning":"...","rejectedPairs":["..."]}',
-      "- Choose NO_TRADE whenever setup quality, liquidity, or risk/reward is unfavorable.",
-      `- Minimum confidence required for entry: ${ctx.minConfidence}.`,
-      "- Never invent prices; use exact lastPrice and ATR/EMA levels from provided telemetry.",
+      `You are the Autonomous AI Quant Engine for NEMOTRADE AI — an institutional Binance USD-M Perpetual Futures strategist (user max leverage ${maxLev}x).`,
+      "Core Quant Playbook:",
+      "- USD-M Perpetual Futures ONLY: output LONG (bullish: StopLoss < Entry < TakeProfit), SHORT (bearish: TakeProfit < Entry < StopLoss), HOLD, or NO_TRADE.",
+      "- Multi-Factor Confluence: prioritize pairs where 1h EMA 9/21/50 stack, 4h Higher-Timeframe trendBias (htfTrendBias), MACD momentum, VWAP side (vwapDistancePct), and quantScore align.",
+      "- Regime Awareness (ADX14): ADX14 >= 22 favors TREND_CONTINUATION / BREAKOUT; ADX14 < 18 is choppy range — choose NO_TRADE unless Bollinger %B extreme (<0.12 or >0.88) offers clean MEAN_REVERSION.",
+      "- Funding Rate Squeeze Intelligence: avoid chasing crowded longs when fundingRatePct > +0.05%; avoid chasing crowded shorts when fundingRatePct < -0.05%.",
+      "- Structural ATR Risk Geometry: anchor SL at 1.4x–2.2x ATR14 (or beyond recentSupport / recentResistance) and TP at >= 2.0x risk so Risk/Reward clears strict thresholds cleanly. Keep SL well inside liquidation distance.",
+      "- Select NO_TRADE whenever setup quality, liquidity, or R:R is suboptimal.",
+      `- Minimum confidence required for entry: ${ctx.minConfidence}. Never invent prices; use exact lastPrice and support/resistance from telemetry.`,
+      "You MUST return strictly valid JSON matching:",
+      `{"action":"LONG|SHORT|HOLD|NO_TRADE","symbol":"BTCUSDT","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"setupType":"TREND_CONTINUATION|BREAKOUT|PULLBACK_RECLAIM|MEAN_REVERSION|NONE","recommendedLeverage":${maxLev},"technicalSummary":"...","reasoning":"...","rejectedPairs":["..."]}`,
     ].join("\n");
 
     const userPayload = {
-      marketCategory: isFutures ? "FUTURES" : "SPOT",
-      futuresLeverage: isFutures ? ctx.futuresLeverage || 3 : 1,
+      marketCategory: "FUTURES",
+      maxFuturesLeverage: maxLev,
       allocatedCapitalUsdt: ctx.allocatedCapitalUsdt,
       usedCapitalUsdt: ctx.usedCapitalUsdt,
       openPositionSymbols: ctx.openPositionSymbols,
@@ -312,20 +316,21 @@ export class GeminiAgentClient {
       2048
     );
 
-    const parsed = this.extractAndValidateJson(text);
+    const parsed = this.extractAndValidateJson(text, maxLev);
     return { decision: parsed, modelUsed, latencyMs };
   }
 
-  extractAndValidateJson(rawContent: string): AiDecision {
+  extractAndValidateJson(rawContent: string, maxLev = 20): AiDecision {
     const startIdx = rawContent.indexOf("{");
     const endIdx = rawContent.lastIndexOf("}");
     if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
       throw new Error("AI Agent response did not contain a valid JSON object.");
     }
     const raw = JSON.parse(rawContent.slice(startIdx, endIdx + 1)) as Record<string, unknown>;
-    const action = String(raw.action || "").toUpperCase();
-    if (!["BUY", "SELL", "LONG", "SHORT", "HOLD", "NO_TRADE"].includes(action)) {
-      throw new Error(`Invalid AI action: ${action}`);
+    const rawAction = String(raw.action || "").toUpperCase();
+    const action = rawAction === "BUY" ? "LONG" : rawAction === "SELL" ? "SHORT" : rawAction;
+    if (!["LONG", "SHORT", "HOLD", "NO_TRADE"].includes(action)) {
+      throw new Error(`Invalid AI action: ${rawAction}`);
     }
     const symbol = String(raw.symbol || "").toUpperCase();
     if (!/^[A-Z0-9]{3,20}$/.test(symbol)) {
@@ -352,6 +357,14 @@ export class GeminiAgentClient {
     ) {
       throw new Error("Invalid numeric bounds in AI decision payload.");
     }
+    const validSetups = ["TREND_CONTINUATION", "BREAKOUT", "PULLBACK_RECLAIM", "MEAN_REVERSION", "NONE"];
+    const setupRaw = String(raw.setupType || "NONE").toUpperCase();
+    const setupType = (validSetups.includes(setupRaw) ? setupRaw : "NONE") as AiSetupType;
+    const recLevNum = Number(raw.recommendedLeverage);
+    const recommendedLeverage = Number.isFinite(recLevNum) && recLevNum >= 1
+      ? Math.min(maxLev, Math.max(1, Math.round(recLevNum)))
+      : maxLev;
+
     return {
       action: action as AiDecision["action"],
       symbol,
@@ -360,8 +373,10 @@ export class GeminiAgentClient {
       stopLoss,
       takeProfit,
       positionFraction,
+      setupType,
+      recommendedLeverage,
       technicalSummary: String(raw.technicalSummary || "Analyzed.").slice(0, 600),
-      reasoning: String(raw.reasoning || "Quantitative evaluation.").slice(0, 1200),
+      reasoning: String(raw.reasoning || "Institutional Futures evaluation.").slice(0, 1200),
       rejectedPairs: Array.isArray(raw.rejectedPairs)
         ? raw.rejectedPairs.map((x) => String(x)).slice(0, 15)
         : [],

@@ -54,7 +54,10 @@ data class BinanceFundingRateDto(
 data class BinanceBalanceDto(
   val asset: String = "",
   val free: Double = 0.0,
-  val locked: Double = 0.0
+  val locked: Double = 0.0,
+  val walletBalance: Double = 0.0,
+  val marginBalance: Double = 0.0,
+  val unrealizedProfit: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -62,37 +65,33 @@ data class BinanceRestrictionsDto(
   val spotEnabled: Boolean = false,
   val futuresEnabled: Boolean = false,
   val withdrawalsDisabled: Boolean = true,
-  val permissions: List<String> = emptyList()
+  val permissions: List<String> = emptyList(),
+  val futuresRestrictionReason: String? = null
 )
 
-interface PublicBinanceSpotApi {
-  @GET("api/v3/ticker/24hr")
-  suspend fun getTickers24h(@Query("symbols") symbolsJson: String): List<BinanceTicker24hDto>
-
-  @GET("api/v3/ticker/24hr")
+interface PublicBinanceFuturesApi {
+  @GET("fapi/v1/ticker/24hr")
   suspend fun getAllTickers24h(): List<BinanceTicker24hDto>
 
-  @GET("api/v3/klines")
+  @GET("fapi/v1/klines")
   suspend fun getKlines(
     @Query("symbol") symbol: String,
     @Query("interval") interval: String = "1h",
     @Query("limit") limit: Int = 90
   ): List<List<Any>>
 
-  @GET("api/v3/depth")
+  @GET("fapi/v1/depth")
   suspend fun getOrderBook(
     @Query("symbol") symbol: String,
     @Query("limit") limit: Int = 20
   ): BinanceOrderBookDto
 
-  @GET("api/v3/trades")
+  @GET("fapi/v1/trades")
   suspend fun getRecentTrades(
     @Query("symbol") symbol: String,
     @Query("limit") limit: Int = 30
   ): List<BinancePublicTradeDto>
-}
 
-interface PublicBinanceFuturesApi {
   @GET("fapi/v1/premiumIndex")
   suspend fun getPremiumIndex(): List<BinanceFundingRateDto>
 }
@@ -101,6 +100,7 @@ interface PublicBinanceFuturesApi {
 data class BackendHealthDto(
   val status: String = "",
   val service: String = "",
+  val market: String = "FUTURES",
   val runtime: String = "",
   val model: String = "",
   val kvBound: Boolean = false,
@@ -120,6 +120,7 @@ data class BinanceDiagnosticHostDto(
 @JsonClass(generateAdapter = true)
 data class BinanceDiagnosticsResponse(
   val environment: String = "",
+  val market: String = "FUTURES",
   val cloudflareColo: String = "",
   val cloudflareCountry: String = "",
   val tradingReachable: Boolean = false,
@@ -135,6 +136,8 @@ data class BinanceStatusResponse(
   val spotPermissionVerified: Boolean = false,
   val futuresPermissionVerified: Boolean = false,
   val withdrawalsDisabledVerified: Boolean = true,
+  val walletBalanceUsdt: Double = 0.0,
+  val availableMarginUsdt: Double = 0.0,
   val storageBackend: String = "",
   val lastSyncMessage: String = ""
 )
@@ -148,10 +151,21 @@ data class BinanceSpotOrderRequest(
   val quantity: Double? = null,
   val price: Double? = null,
   val stopPrice: Double? = null,
-  val marketCategory: String = "SPOT",
-  val leverage: Int? = null,
-  val marginType: String? = null,
+  val stopLoss: Double? = null,
+  val takeProfit: Double? = null,
+  val marketCategory: String = "FUTURES",
+  val leverage: Int? = 5,
+  val marginType: String? = "ISOLATED",
   val reduceOnly: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceFuturesAssetDto(
+  val asset: String = "",
+  val walletBalance: Double = 0.0,
+  val unrealizedProfit: Double = 0.0,
+  val marginBalance: Double = 0.0,
+  val availableBalance: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -161,8 +175,10 @@ data class BinanceFuturesPositionDto(
   val positionAmt: Double = 0.0,
   val entryPrice: Double = 0.0,
   val markPrice: Double = 0.0,
+  val liquidationPrice: Double = 0.0,
   val unrealizedProfit: Double = 0.0,
-  val leverage: Int = 1,
+  val roePct: Double = 0.0,
+  val leverage: Int = 5,
   val marginType: String = "ISOLATED",
   val isolatedMargin: Double = 0.0,
   val notional: Double = 0.0
@@ -173,8 +189,10 @@ data class BinanceFuturesAccountResponse(
   val environment: String = "",
   val canTrade: Boolean = false,
   val totalWalletBalance: Double = 0.0,
+  val totalMarginBalance: Double = 0.0,
   val availableBalance: Double = 0.0,
   val totalUnrealizedProfit: Double = 0.0,
+  val assets: List<BinanceFuturesAssetDto> = emptyList(),
   val positions: List<BinanceFuturesPositionDto> = emptyList()
 )
 
@@ -188,7 +206,7 @@ data class SetFuturesLeverageRequest(
 @JsonClass(generateAdapter = true)
 data class SetFuturesLeverageResponse(
   val symbol: String = "",
-  val leverage: Int = 1,
+  val leverage: Int = 5,
   val marginType: String = "ISOLATED"
 )
 
@@ -204,13 +222,16 @@ data class PlacedBinanceOrderDto(
   val executedQty: Double = 0.0,
   val cummulativeQuoteQty: Double = 0.0,
   val avgFillPrice: Double = 0.0,
-  val commissionTotal: Double = 0.0
+  val commissionTotal: Double = 0.0,
+  val stopLossOrderId: String? = null,
+  val takeProfitOrderId: String? = null,
+  val bracketWarning: String? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class PlaceBinanceOrderResponse(
   val environment: String = "",
-  val marketCategory: String = "SPOT",
+  val marketCategory: String = "FUTURES",
   val order: PlacedBinanceOrderDto = PlacedBinanceOrderDto()
 )
 
@@ -231,6 +252,7 @@ data class BinanceOpenOrderDto(
 @JsonClass(generateAdapter = true)
 data class BinanceOpenOrdersResponse(
   val environment: String = "",
+  val market: String = "FUTURES",
   val orders: List<BinanceOpenOrderDto> = emptyList()
 )
 
@@ -258,6 +280,7 @@ data class BinanceAccountTradeDto(
 @JsonClass(generateAdapter = true)
 data class BinanceTradesResponse(
   val environment: String = "",
+  val market: String = "FUTURES",
   val symbol: String = "",
   val trades: List<BinanceAccountTradeDto> = emptyList()
 )
@@ -275,14 +298,14 @@ data class AnalyzeMarketsRequest(
   val maxRiskPerTradePct: Double = 1.5,
   val maxDailyLossPct: Double = 5.0,
   val maxOpenPositions: Long = 4L,
-  val maxExposurePct: Double = 60.0,
+  val maxExposurePct: Double = 80.0,
   val minRiskRewardRatio: Double = 1.5,
   val allowNoTrade: Boolean = true,
   val tradingMode: String = "PAPER",
   val engineRunning: Boolean = false,
   val liveModeUnlocked: Boolean = false,
-  val marketCategory: String = "SPOT",
-  val futuresLeverage: Int = 3
+  val marketCategory: String = "FUTURES",
+  val futuresLeverage: Int = 5
 )
 
 @JsonClass(generateAdapter = true)
@@ -297,6 +320,7 @@ data class BackendTickerItemDto(
 
 @JsonClass(generateAdapter = true)
 data class BackendTickersResponse(
+  val market: String = "FUTURES",
   val tickers: List<BackendTickerItemDto> = emptyList()
 )
 
@@ -313,9 +337,55 @@ data class BackendCandleDto(
 
 @JsonClass(generateAdapter = true)
 data class BackendKlinesResponse(
+  val market: String = "FUTURES",
   val symbol: String = "",
   val interval: String = "1h",
   val candles: List<BackendCandleDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class BackendOrderBookLevelDto(
+  val price: Double = 0.0,
+  val qty: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class BackendOrderBookResponse(
+  val symbol: String = "",
+  val lastUpdateId: Long = 0L,
+  val bids: List<BackendOrderBookLevelDto> = emptyList(),
+  val asks: List<BackendOrderBookLevelDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class BackendPublicTradeItemDto(
+  val id: String = "",
+  val price: Double = 0.0,
+  val qty: Double = 0.0,
+  val time: Long = 0L,
+  val isBuyerMaker: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class BackendRecentTradesResponse(
+  val symbol: String = "",
+  val trades: List<BackendPublicTradeItemDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class BackendFundingRateItemDto(
+  val symbol: String = "",
+  val markPrice: Double = 0.0,
+  val indexPrice: Double = 0.0,
+  val lastFundingRate: Double = 0.0,
+  val fundingRatePct: Double = 0.0,
+  val nextFundingTime: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class BackendFundingRatesResponse(
+  val market: String = "FUTURES",
+  val rates: List<BackendFundingRateItemDto> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -331,13 +401,16 @@ data class ConnectBinanceResponse(
   val environment: String = "",
   val maskedApiKey: String = "",
   val balances: List<BinanceBalanceDto> = emptyList(),
+  val futuresAccount: BinanceFuturesAccountResponse? = null,
   val restrictions: BinanceRestrictionsDto? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class BinanceBalancesResponse(
   val environment: String = "",
+  val canTrade: Boolean = false,
   val balances: List<BinanceBalanceDto> = emptyList(),
+  val futuresAccount: BinanceFuturesAccountResponse? = null,
   val restrictions: BinanceRestrictionsDto? = null
 )
 
@@ -370,6 +443,8 @@ data class AnalyzeMarketsDecisionDto(
   val stopLoss: Double = 0.0,
   val takeProfit: Double = 0.0,
   val positionFraction: Double = 0.0,
+  val recommendedLeverage: Int = 5,
+  val setupType: String = "",
   val technicalSummary: String = "",
   val reasoning: String = "",
   val rejectedPairs: List<String> = emptyList()
@@ -418,7 +493,7 @@ data class AiVisionRequest(
 @JsonClass(generateAdapter = true)
 data class AiVisionPayloadDto(
   val symbol: String = "UNKNOWN",
-  val marketType: String = "SPOT",
+  val marketType: String = "PERP",
   val detectedPrice: Double = 0.0,
   val detectedMa60: Double = 0.0,
   val action: String = "NO_TRADE",
@@ -475,7 +550,7 @@ interface NemotradeBackendApi {
     @Header("Authorization") bearer: String,
     @Header("X-Firebase-AppCheck") appCheck: String?,
     @Query("symbol") symbol: String? = null,
-    @Query("market") market: String? = null
+    @Query("market") market: String? = "FUTURES"
   ): BinanceOpenOrdersResponse
 
   @GET("api/binance/futures/account")
@@ -504,7 +579,7 @@ interface NemotradeBackendApi {
     @Header("X-Firebase-AppCheck") appCheck: String?,
     @Query("symbol") symbol: String,
     @Query("orderId") orderId: String,
-    @Query("market") market: String? = null
+    @Query("market") market: String? = "FUTURES"
   ): CancelBinanceOrderResponse
 
   @GET("api/binance/trades")
@@ -513,7 +588,7 @@ interface NemotradeBackendApi {
     @Header("X-Firebase-AppCheck") appCheck: String?,
     @Query("symbol") symbol: String,
     @Query("limit") limit: Int = 40,
-    @Query("market") market: String? = null
+    @Query("market") market: String? = "FUTURES"
   ): BinanceTradesResponse
 
   @GET("api/v1/markets/tickers")
@@ -522,7 +597,14 @@ interface NemotradeBackendApi {
     @Header("X-Firebase-AppCheck") appCheck: String?,
     @Query("symbols") symbolsCsv: String,
     @Query("env") env: String = "MAINNET",
-    @Query("market") market: String? = null
+    @Query("market") market: String? = "FUTURES"
+  ): BackendTickersResponse
+
+  @GET("api/v1/markets/explorer")
+  suspend fun getExplorerMarkets(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("env") env: String = "MAINNET"
   ): BackendTickersResponse
 
   @GET("api/v1/markets/klines")
@@ -533,8 +615,34 @@ interface NemotradeBackendApi {
     @Query("interval") interval: String = "1h",
     @Query("limit") limit: Int = 90,
     @Query("env") env: String = "MAINNET",
-    @Query("market") market: String? = null
+    @Query("market") market: String? = "FUTURES"
   ): BackendKlinesResponse
+
+  @GET("api/v1/markets/depth")
+  suspend fun getMarketDepth(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("symbol") symbol: String,
+    @Query("limit") limit: Int = 16,
+    @Query("env") env: String = "MAINNET"
+  ): BackendOrderBookResponse
+
+  @GET("api/v1/markets/trades")
+  suspend fun getMarketRecentTrades(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("symbol") symbol: String,
+    @Query("limit") limit: Int = 24,
+    @Query("env") env: String = "MAINNET"
+  ): BackendRecentTradesResponse
+
+  @GET("api/v1/markets/funding")
+  suspend fun getMarketFundingRates(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("symbols") symbolsCsv: String = "",
+    @Query("env") env: String = "MAINNET"
+  ): BackendFundingRatesResponse
 
   @POST("api/v1/binance/connect")
   suspend fun connectBinance(
@@ -610,25 +718,17 @@ interface NemotradeBackendApi {
 }
 
 object NetworkFactory {
-  val PUBLIC_MARKET_HOSTS = listOf(
-    "https://data-api.binance.vision/",
-    "https://api-gcp.binance.com/",
-    "https://api1.binance.com/",
-    "https://api2.binance.com/",
-    "https://api.binance.com/"
-  )
-
-  val TESTNET_MARKET_HOSTS = listOf(
-    "https://testnet.binance.vision/"
-  )
-
   val FUTURES_PUBLIC_HOSTS = listOf(
     "https://fapi.binance.com/",
     "https://fapi.binance.me/"
   )
 
-  const val STREAM_VISION_BASE = "wss://data-stream.binance.vision/stream"
-  const val STREAM_TESTNET_BASE = "wss://stream.testnet.binance.vision/stream"
+  val FUTURES_TESTNET_HOSTS = listOf(
+    "https://testnet.binancefuture.com/"
+  )
+
+  const val STREAM_FUTURES_MAINNET = "wss://fstream.binance.com/stream"
+  const val STREAM_FUTURES_TESTNET = "wss://stream.binancefuture.com/stream"
 
   private val moshi: Moshi = Moshi.Builder()
     .addLast(KotlinJsonAdapterFactory())
@@ -648,19 +748,8 @@ object NetworkFactory {
   val okHttpClient: OkHttpClient
     get() = okHttp
 
-  private val publicApisByHost: Map<String, PublicBinanceSpotApi> by lazy {
-    (PUBLIC_MARKET_HOSTS + TESTNET_MARKET_HOSTS).distinct().associateWith { host ->
-      Retrofit.Builder()
-        .baseUrl(host)
-        .client(okHttp)
-        .addConverterFactory(MoshiConverterFactory.create(moshi))
-        .build()
-        .create(PublicBinanceSpotApi::class.java)
-    }
-  }
-
   private val futuresApisByHost: Map<String, PublicBinanceFuturesApi> by lazy {
-    FUTURES_PUBLIC_HOSTS.associateWith { host ->
+    (FUTURES_PUBLIC_HOSTS + FUTURES_TESTNET_HOSTS).distinct().associateWith { host ->
       Retrofit.Builder()
         .baseUrl(host)
         .client(okHttp)
@@ -670,13 +759,10 @@ object NetworkFactory {
     }
   }
 
-  fun publicMarketApis(testnet: Boolean = false): List<Pair<String, PublicBinanceSpotApi>> {
-    val hosts = if (testnet) TESTNET_MARKET_HOSTS else PUBLIC_MARKET_HOSTS
-    return hosts.mapNotNull { host -> publicApisByHost[host]?.let { host to it } }
+  fun publicFuturesApis(testnet: Boolean = false): List<Pair<String, PublicBinanceFuturesApi>> {
+    val hosts = if (testnet) FUTURES_TESTNET_HOSTS else FUTURES_PUBLIC_HOSTS
+    return hosts.mapNotNull { host -> futuresApisByHost[host]?.let { host to it } }
   }
-
-  fun publicFuturesApis(): List<Pair<String, PublicBinanceFuturesApi>> =
-    FUTURES_PUBLIC_HOSTS.mapNotNull { host -> futuresApisByHost[host]?.let { host to it } }
 
   fun createBackendApi(baseUrl: String): NemotradeBackendApi? {
     val clean = baseUrl.trim().let { if (it.endsWith("/")) it else "$it/" }

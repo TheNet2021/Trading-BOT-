@@ -167,7 +167,7 @@ fun CoinDetailScreen(
           modifier = Modifier.weight(1f).height(50.dp),
           colors = ButtonDefaults.buttonColors(containerColor = ProfitEmerald)
         ) {
-          Text("Trade $symbol Spot", fontWeight = FontWeight.Bold)
+          Text("Trade $symbol Futures", fontWeight = FontWeight.Bold)
         }
         OutlinedButton(
           onClick = onAskAiAboutCoin,
@@ -188,7 +188,7 @@ fun CoinDetailScreen(
       title = { Text("Create Price Alert ($symbol)", color = TextPrimary) },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text("Current Spot price: ${formatCryptoPrice(cur)}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+          Text("Current Perp mark price: ${formatCryptoPrice(cur)}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
           OutlinedTextField(
             value = alertPriceInput,
             onValueChange = { alertPriceInput = it },

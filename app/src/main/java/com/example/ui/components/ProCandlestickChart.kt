@@ -156,7 +156,7 @@ fun ProCandlestickChart(
           Column {
             Text("$symbol • TradingView Pro Chart", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             Text(
-              snapshot?.let { "RSI ${"%.1f".format(it.rsi14)} • ATR ${"%.2f".format(it.atrPct)}% • ${it.trendBias}" } ?: "Live Binance Spot",
+              snapshot?.let { "RSI ${"%.1f".format(it.rsi14)} • ATR ${"%.2f".format(it.atrPct)}% • ${it.trendBias}" } ?: "Live Binance USD-M Futures",
               style = MaterialTheme.typography.labelSmall,
               color = ElectricBlue
             )
@@ -356,7 +356,7 @@ private fun ProChartBody(
     // Main Price + Sub-Pane Interactive Canvas
     if (slice.isEmpty()) {
       Box(modifier = Modifier.fillMaxWidth().height(chartHeight), contentAlignment = Alignment.Center) {
-        Text("Streaming live Binance Spot candles...", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+        Text("Streaming live Binance USD-M Futures candles...", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
       }
     } else {
       val sliceMax = slice.maxOf { it.high }

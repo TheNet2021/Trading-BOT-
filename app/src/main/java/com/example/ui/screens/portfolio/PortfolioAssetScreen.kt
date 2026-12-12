@@ -102,7 +102,7 @@ fun PortfolioAssetScreen(
   trades: List<TradeRecord>,
   tickers: List<CachedTickerEntity>,
   realBinanceFreeUsdt: Double,
-  realBinanceTotalSpotUsdt: Double,
+  realBinanceEquityUsdt: Double,
   currencyDisplay: String,
   isBusy: Boolean,
   strings: AppStrings,
@@ -116,12 +116,17 @@ fun PortfolioAssetScreen(
 ) {
   var viewTab by remember { mutableStateOf("OVERVIEW") }
   val openPos = remember(positions) { positions.filter { it.status == "OPEN" } }
+  val liveFutPos = remember(futuresAccount) {
+    futuresAccount?.positions?.filter { kotlin.math.abs(it.positionAmt) > 0.0 } ?: emptyList()
+  }
   val tickerMap = remember(tickers) { tickers.associateBy { it.symbol.uppercase() } }
-  val unrealizedPnl = remember(openPos) { openPos.sumOf { it.unrealizedPnlUsdt } }
+  val paperUnrealizedPnl = remember(openPos) { openPos.sumOf { it.unrealizedPnlUsdt } }
+  val liveFuturesUnrealized = futuresAccount?.totalUnrealizedProfit ?: 0.0
+  val unrealizedPnl = if (binanceStatus.connected && liveFutPos.isNotEmpty()) liveFuturesUnrealized else paperUnrealizedPnl
   val realizedPnl = engineState.totalRealizedPnlUsdt
 
-  val totalValue = remember(binanceStatus.connected, realBinanceTotalSpotUsdt, tradingConfig.allocatedCapitalUsdt, unrealizedPnl) {
-    if (binanceStatus.connected && realBinanceTotalSpotUsdt > 0.0) realBinanceTotalSpotUsdt
+  val totalValue = remember(binanceStatus.connected, realBinanceEquityUsdt, tradingConfig.allocatedCapitalUsdt, unrealizedPnl) {
+    if (binanceStatus.connected && realBinanceEquityUsdt > 0.0) realBinanceEquityUsdt
     else tradingConfig.allocatedCapitalUsdt + unrealizedPnl
   }
 
@@ -129,29 +134,42 @@ fun PortfolioAssetScreen(
     listOf(ElectricPurple, ElectricBlue, ProfitEmerald, CyanGlow, WarningAmber, InstitutionalIndigo, SoftVioletGlow)
   }
 
-  // Strictly real allocation slices derived from Binance linked Spot balances or active Paper positions + free USDT
-  val slices = remember(binanceStatus.connected, binanceBalances, openPos, tradingConfig.allocatedCapitalUsdt, engineState.allocatedUsedUsdt, tickerMap) {
+  // Strictly real allocation slices derived from linked USD-M Futures balances or active Paper Futures positions + free margin
+  val slices = remember(binanceStatus.connected, binanceBalances, futuresAccount, openPos, tradingConfig.allocatedCapitalUsdt, engineState.allocatedUsedUsdt, tickerMap) {
     val list = mutableListOf<AllocationSlice>()
-    if (binanceStatus.connected && binanceBalances.isNotEmpty()) {
-      binanceBalances.forEachIndexed { idx, b ->
-        val qty = b.free + b.locked
-        if (qty > 0.0) {
-          val upper = b.asset.uppercase()
-          val px = if (upper in listOf("USDT", "USDC", "FDUSD", "BUSD")) 1.0 else tickerMap["${upper}USDT"]?.lastPrice ?: 0.0
+    val futuresAssets = futuresAccount?.assets?.filter { it.walletBalance > 0.0 || it.marginBalance > 0.0 } ?: emptyList()
+    if (binanceStatus.connected && (futuresAssets.isNotEmpty() || binanceBalances.isNotEmpty())) {
+      if (futuresAssets.isNotEmpty()) {
+        futuresAssets.forEachIndexed { idx, a ->
+          val upper = a.asset.uppercase()
+          val qty = a.marginBalance.takeIf { it > 0.0 } ?: a.walletBalance
+          val px = if (upper in listOf("USDT", "USDC", "FDUSD", "BUSD", "BFUSD")) 1.0 else tickerMap["${upper}USDT"]?.lastPrice ?: 1.0
           val valUsdt = qty * px
           if (valUsdt >= 0.01 || qty > 0.0) {
-            list.add(AllocationSlice(upper, valUsdt, qty, 0.0, px, 0.0, palette[idx % palette.size]))
+            list.add(AllocationSlice(upper, valUsdt, qty, 0.0, px, a.unrealizedProfit, palette[idx % palette.size]))
+          }
+        }
+      } else {
+        binanceBalances.forEachIndexed { idx, b ->
+          val qty = b.free + b.locked
+          if (qty > 0.0) {
+            val upper = b.asset.uppercase()
+            val px = if (upper in listOf("USDT", "USDC", "FDUSD", "BUSD", "BFUSD")) 1.0 else tickerMap["${upper}USDT"]?.lastPrice ?: 0.0
+            val valUsdt = qty * px
+            if (valUsdt >= 0.01 || qty > 0.0) {
+              list.add(AllocationSlice(upper, valUsdt, qty, 0.0, px, 0.0, palette[idx % palette.size]))
+            }
           }
         }
       }
     } else {
       val freeUsdt = (tradingConfig.allocatedCapitalUsdt - engineState.allocatedUsedUsdt).coerceAtLeast(0.0)
       if (freeUsdt > 0.0) {
-        list.add(AllocationSlice("USDT (Free)", freeUsdt, freeUsdt, 1.0, 1.0, 0.0, ElectricBlue))
+        list.add(AllocationSlice("USDT (Free Margin)", freeUsdt, freeUsdt, 1.0, 1.0, 0.0, ElectricBlue))
       }
       openPos.forEachIndexed { idx, p ->
-        val valUsdt = (p.quantity * p.currentPrice).coerceAtLeast(p.notionalUsdt)
-        list.add(AllocationSlice(p.symbol, valUsdt, p.quantity, p.entryPrice, p.currentPrice, p.unrealizedPnlUsdt, palette[(idx + 1) % palette.size]))
+        val valUsdt = (p.effectiveMarginUsdt() + p.unrealizedPnlUsdt).coerceAtLeast(0.0)
+        list.add(AllocationSlice("${p.symbol} (${p.positionSide} ${p.leverage}x)", valUsdt, p.quantity, p.entryPrice, p.currentPrice, p.unrealizedPnlUsdt, palette[(idx + 1) % palette.size]))
       }
     }
     list.sortedByDescending { it.usdtValue }
@@ -189,7 +207,7 @@ fun PortfolioAssetScreen(
         Column {
           Text(strings.screenPortfolio, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
           Text(
-            text = if (binanceStatus.connected) "Synced Binance Spot & Futures Equity" else "Spot & Futures Portfolio & Realized Ledger",
+            text = if (binanceStatus.connected) "Synced Binance USD-M Futures Equity" else "USD-M Futures Portfolio & Realized Ledger",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
           )
@@ -276,7 +294,7 @@ fun PortfolioAssetScreen(
           ) {
             Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Trade Spot", fontWeight = FontWeight.Bold)
+            Text("Trade Futures", fontWeight = FontWeight.Bold)
           }
         }
       }
@@ -284,7 +302,7 @@ fun PortfolioAssetScreen(
 
     item {
       SegmentedTabRow(
-        options = listOf("OVERVIEW" to "Allocation", "POSITIONS" to "Holdings (${openPos.size})", "PNL" to "Performance"),
+        options = listOf("OVERVIEW" to "Margin Allocation", "POSITIONS" to "Positions (${openPos.size + liveFutPos.size})", "PNL" to "Performance"),
         selectedKey = viewTab,
         onSelect = { viewTab = it }
       )
@@ -294,10 +312,10 @@ fun PortfolioAssetScreen(
       "OVERVIEW" -> {
         item {
           TerminalCard {
-            SectionHeaderRow("Asset Distribution", subtitle = if (slices.isEmpty()) "Zero balance" else "${slices.size} active holdings")
+            SectionHeaderRow("Futures Margin Distribution", subtitle = if (slices.isEmpty()) "Zero margin" else "${slices.size} active margin assets")
             if (slices.isEmpty() || slices.sumOf { it.usdtValue } <= 0.0) {
               Text(
-                "No allocated capital or Spot holdings yet ($0.00). Link Binance Spot or allocate Paper USDT in Capital Management to visualize distribution.",
+                "No allocated margin or Futures positions yet ($0.00). Link Binance USD-M Futures or allocate Paper margin in Capital Management to visualize distribution.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextMuted
               )
@@ -380,11 +398,12 @@ fun PortfolioAssetScreen(
           item {
             TerminalCard(borderColor = ElectricPurple.copy(alpha = 0.45f)) {
               SectionHeaderRow("Binance USD-M Futures Wallet", subtitle = futuresAccount.environment.ifBlank { binanceStatus.environment })
-              MetricKeyValueRow("Wallet Balance", "$${"%,.2f".format(futuresAccount.totalWalletBalance)} USDT", ElectricBlue)
-              MetricKeyValueRow("Available Margin", "$${"%,.2f".format(futuresAccount.availableBalance)} USDT", ProfitEmerald)
+              MetricKeyValueRow("Margin Balance", "$${"%,.4f".format(futuresAccount.totalMarginBalance)} USDT", ElectricPurple)
+              MetricKeyValueRow("Wallet Balance", "$${"%,.4f".format(futuresAccount.totalWalletBalance)} USDT", ElectricBlue)
+              MetricKeyValueRow("Available Margin", "$${"%,.4f".format(futuresAccount.availableBalance)} USDT", ProfitEmerald)
               MetricKeyValueRow(
                 "Futures Unrealized PnL",
-                "${if (futuresAccount.totalUnrealizedProfit >= 0) "+" else ""}${"%.2f".format(futuresAccount.totalUnrealizedProfit)} USDT",
+                "${if (futuresAccount.totalUnrealizedProfit >= 0) "+" else ""}${"%.4f".format(futuresAccount.totalUnrealizedProfit)} USDT",
                 if (futuresAccount.totalUnrealizedProfit >= 0) ProfitEmerald else LossCrimson
               )
             }
@@ -393,13 +412,12 @@ fun PortfolioAssetScreen(
       }
 
       "POSITIONS" -> {
-        val liveFutPos = futuresAccount?.positions?.filter { kotlin.math.abs(it.positionAmt) > 0.0 } ?: emptyList()
         if (openPos.isEmpty() && liveFutPos.isEmpty()) {
           item {
             EmptyStatePanel(
-              title = "No Open Holdings",
-              subtitle = "Execute a Spot or Futures order in Trade Terminal or start the Autonomous AI Agent.",
-              actionLabel = "Open Trade Terminal",
+              title = "No Open Futures Positions",
+              subtitle = "Execute a LONG or SHORT Futures order in Trade Terminal or start the Autonomous AI Agent.",
+              actionLabel = "Open Futures Terminal",
               onAction = onOpenTradeTerminal
             )
           }
@@ -409,17 +427,28 @@ fun PortfolioAssetScreen(
             TerminalCard(borderColor = if (pnlPos) ProfitEmerald.copy(alpha = 0.45f) else LossCrimson.copy(alpha = 0.45f)) {
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
-                  Text("${fp.symbol} (FUT ${fp.positionSide} ${fp.leverage}x)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                  Text("${fp.symbol} (${fp.positionSide} ${fp.leverage}x)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                   Text("Amt ${"%.4f".format(fp.positionAmt)} • ${fp.marginType}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                 }
-                StatusPill(
-                  text = "${if (pnlPos) "+" else ""}${"%.2f".format(fp.unrealizedProfit)} USDT",
-                  color = if (pnlPos) ProfitEmerald else LossCrimson
-                )
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  StatusPill(
+                    text = "${if (pnlPos) "+" else ""}${"%.2f".format(fp.unrealizedProfit)} USDT",
+                    color = if (pnlPos) ProfitEmerald else LossCrimson
+                  )
+                  Text(
+                    "ROE ${if (fp.roePct >= 0) "+" else ""}${"%.2f".format(fp.roePct)}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (fp.roePct >= 0) ProfitEmerald else LossCrimson,
+                    fontWeight = FontWeight.SemiBold
+                  )
+                }
               }
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Entry: ${formatCryptoPrice(fp.entryPrice)}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                 PriceFlashText(fp.markPrice, "Mark: ${formatCryptoPrice(fp.markPrice)}", style = MaterialTheme.typography.bodyMedium)
+              }
+              if (fp.liquidationPrice > 0.0) {
+                MetricKeyValueRow("Est. Liquidation Price", formatCryptoPrice(fp.liquidationPrice), LossCrimson)
               }
               OutlinedButton(
                 onClick = { onCloseLiveFuturesPosition(fp) },
@@ -435,22 +464,31 @@ fun PortfolioAssetScreen(
           }
           items(openPos, key = { it.id }) { pos ->
             val pnlPos = pos.unrealizedPnlUsdt >= 0
+            val margin = pos.effectiveMarginUsdt().coerceAtLeast(0.01)
+            val roePct = (pos.unrealizedPnlUsdt / margin) * 100.0
             TerminalCard(borderColor = if (pnlPos) ProfitEmerald.copy(alpha = 0.45f) else LossCrimson.copy(alpha = 0.45f)) {
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
-                  val badge = if (pos.marketCategory == "FUTURES") "FUT ${pos.positionSide} ${pos.leverage}x" else pos.mode
-                  Text("${pos.symbol} ($badge)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                  val sub = if (pos.marketCategory == "FUTURES") {
-                    "Qty ${"%.5f".format(pos.quantity)} • Margin $${"%.2f".format(pos.effectiveMarginUsdt())}"
-                  } else {
-                    "Qty ${"%.5f".format(pos.quantity)} • Value $${"%.2f".format(pos.quantity * pos.currentPrice)}"
-                  }
-                  Text(sub, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                  val badge = "FUT ${pos.positionSide} ${pos.leverage}x"
+                  Text("${pos.symbol} ($badge • ${pos.mode})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                  Text(
+                    "Qty ${"%.5f".format(pos.quantity)} • Margin $${"%.2f".format(pos.effectiveMarginUsdt())}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted
+                  )
                 }
-                StatusPill(
-                  text = "${if (pnlPos) "+" else ""}${"%.2f".format(pos.unrealizedPnlUsdt)} USDT",
-                  color = if (pnlPos) ProfitEmerald else LossCrimson
-                )
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  StatusPill(
+                    text = "${if (pnlPos) "+" else ""}${"%.2f".format(pos.unrealizedPnlUsdt)} USDT",
+                    color = if (pnlPos) ProfitEmerald else LossCrimson
+                  )
+                  Text(
+                    "ROE ${if (roePct >= 0) "+" else ""}${"%.1f".format(roePct)}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (roePct >= 0) ProfitEmerald else LossCrimson,
+                    fontWeight = FontWeight.SemiBold
+                  )
+                }
               }
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Entry: ${formatCryptoPrice(pos.entryPrice)}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
@@ -477,10 +515,10 @@ fun PortfolioAssetScreen(
       else -> {
         item {
           TerminalCard {
-            SectionHeaderRow("Cumulative Realized Equity Curve", subtitle = "Strictly computed from closed execution ledger")
+            SectionHeaderRow("Cumulative Realized Equity Curve", subtitle = "Strictly computed from closed Futures ledger")
             if (realizedCurve.size < 2) {
               Text(
-                "Need at least 1 closed Spot exit trade to plot realized performance history.",
+                "Need at least 1 closed Futures exit trade to plot realized performance history.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextMuted
               )

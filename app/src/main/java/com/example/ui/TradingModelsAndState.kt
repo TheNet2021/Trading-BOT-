@@ -94,7 +94,7 @@ fun formatNetworkThrowable(t: Throwable): String {
       ""
     }
     if (code == 451 || errText.contains("451") || errText.contains("restricted location", ignoreCase = true)) {
-      return "Binance HTTP 451: Your Cloudflare Worker edge PoP is in a geo-restricted location. Switch to Binance Spot Testnet or check Binance Diagnostics."
+      return "Binance HTTP 451: Your Cloudflare Worker edge PoP is in a geo-restricted location. Switch to Binance Futures Testnet or check Binance Diagnostics."
     }
     if (code == 401 && errText.isBlank()) {
       return "HTTP 401: Unauthorized — check Worker Access Token in Settings matches Cloudflare WORKER_ACCESS_TOKEN secret."
@@ -103,7 +103,7 @@ fun formatNetworkThrowable(t: Throwable): String {
   }
   val msg = t.localizedMessage ?: t.message ?: "Unexpected error"
   if (msg.contains("451")) {
-    return "Binance HTTP 451: Geo-restricted edge region. Use Spot Testnet or inspect Binance Diagnostics in Settings."
+    return "Binance HTTP 451: Geo-restricted edge region. Use Futures Testnet or inspect Binance Diagnostics in Settings."
   }
   return msg
 }

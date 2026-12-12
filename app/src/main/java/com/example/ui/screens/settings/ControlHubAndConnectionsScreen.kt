@@ -106,7 +106,7 @@ fun ControlHubScreen(
     item {
       Column {
         Text("Control & Trading Suite", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
-        Text("Strategies, 15 Quant Tools, Binance Spot Security & AI Configuration.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        Text("Strategies, 15 Quant Tools, Binance USD-M Futures Security & AI Configuration.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
       }
     }
     items(items, key = { it.first }) { (route, title, icon) ->
@@ -166,7 +166,7 @@ fun BinanceConnectionScreen(
         TerminalCard(borderColor = WarningAmber.copy(alpha = 0.65f)) {
           Text("Cloudflare Worker Required for Authenticated Orders", style = MaterialTheme.typography.titleMedium, color = WarningAmber)
           Text(
-            "Public Binance Spot market streams work immediately without a backend. Authenticated Spot keys & orders require your free Cloudflare Worker endpoint so secrets stay strictly server-side.",
+            "Public Binance USD-M Futures market streams work immediately without a backend. Authenticated Futures keys & orders require your free Cloudflare Worker endpoint so secrets stay strictly server-side.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
           )
@@ -198,7 +198,7 @@ fun BinanceConnectionScreen(
     }
 
     item {
-      SecurityGuardBanner(spotNote = strings.binanceSpotOnlyNote, keyNote = strings.aiAgentSecurityNote)
+      SecurityGuardBanner(futuresNote = strings.binanceFuturesOnlyNote, keyNote = strings.aiAgentSecurityNote)
     }
 
     item {
@@ -210,9 +210,12 @@ fun BinanceConnectionScreen(
           if (binanceStatus.connected) ProfitEmerald else WarningAmber
         )
         MetricKeyValueRow("API Key Mask", binanceStatus.maskedApiKey.ifBlank { "None" }, ElectricBlue)
-        MetricKeyValueRow("Spot Trading Permission", if (binanceStatus.spotPermissionVerified) "VERIFIED" else "PENDING", if (binanceStatus.spotPermissionVerified) ProfitEmerald else TextMuted)
-        MetricKeyValueRow("USD-M Futures Permission", if (binanceStatus.futuresPermissionVerified) "VERIFIED" else "STANDARD", if (binanceStatus.futuresPermissionVerified) ProfitEmerald else TextMuted)
+        MetricKeyValueRow("USD-M Futures Trading", if (binanceStatus.futuresPermissionVerified) "VERIFIED" else "PENDING", if (binanceStatus.futuresPermissionVerified) ProfitEmerald else TextMuted)
         MetricKeyValueRow("Withdrawals Blocked", if (binanceStatus.withdrawalsDisabledVerified) "VERIFIED DISABLED" else "REQUIRED", ProfitEmerald)
+        if (binanceStatus.connected) {
+          MetricKeyValueRow("Futures Wallet Balance", "$${"%.4f".format(binanceStatus.walletBalanceUsdt)} USDT", ElectricBlue)
+          MetricKeyValueRow("Available Margin", "$${"%.4f".format(binanceStatus.availableMarginUsdt)} USDT", ProfitEmerald)
+        }
         Text(binanceStatus.lastSyncMessage, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
         if (diagnostics != null) {
           MetricKeyValueRow(
@@ -227,7 +230,7 @@ fun BinanceConnectionScreen(
           )
           if (diagnostics.geoRestrictedDetected) {
             Text(
-              "HTTP 451 geo-restriction detected from this Cloudflare PoP. Public market data & Spot Testnet remain available.",
+              "HTTP 451 geo-restriction detected from this Cloudflare PoP. Public market data & Futures Testnet remain available.",
               style = MaterialTheme.typography.labelMedium,
               color = WarningAmber
             )
@@ -253,12 +256,12 @@ fun BinanceConnectionScreen(
     if (binanceStatus.connected) {
       item {
         TerminalCard(borderColor = ProfitEmerald.copy(alpha = 0.45f)) {
-          Text("Live Synced Spot Balances", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          Text("Live Synced USD-M Futures Balances", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
           if (binanceBalances.isEmpty()) {
-            Text("Tap Sync to fetch current free & locked Binance Spot balances.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            Text("Tap Sync to fetch current USD-M Futures wallet & margin balances.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
           } else {
             binanceBalances.forEach { bal ->
-              MetricKeyValueRow(bal.asset, "Free ${"%.6f".format(bal.free)} | Locked ${"%.6f".format(bal.locked)}", ElectricBlue)
+              MetricKeyValueRow(bal.asset, "Avail ${"%.6f".format(bal.free)} | Margin/Locked ${"%.6f".format(bal.locked)}", ElectricBlue)
             }
           }
           OutlinedButton(
@@ -268,7 +271,7 @@ fun BinanceConnectionScreen(
           ) {
             Icon(Icons.Default.Sync, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Sync Spot Balances")
+            Text("Sync Futures Balances")
           }
         }
       }
@@ -278,13 +281,13 @@ fun BinanceConnectionScreen(
       TerminalCard {
         Text("Link API Key via Cloud Vault", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          FilterChip(selected = env == "TESTNET", onClick = { env = "TESTNET" }, label = { Text("Binance Testnet") })
-          FilterChip(selected = env == "MAINNET", onClick = { env = "MAINNET" }, label = { Text("Binance Mainnet") })
+          FilterChip(selected = env == "TESTNET", onClick = { env = "TESTNET" }, label = { Text("Futures Testnet") })
+          FilterChip(selected = env == "MAINNET", onClick = { env = "MAINNET" }, label = { Text("Futures Mainnet") })
         }
         OutlinedTextField(
           value = apiKey,
           onValueChange = { apiKey = it },
-          label = { Text("Binance Spot & Futures API Key") },
+          label = { Text("Binance USD-M Futures API Key") },
           leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("binance_api_key_input")

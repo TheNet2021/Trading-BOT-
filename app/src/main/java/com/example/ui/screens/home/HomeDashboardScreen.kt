@@ -111,7 +111,7 @@ fun HomeDashboardScreen(
   decisions: List<AiDecisionLog>,
   tickers: List<CachedTickerEntity>,
   realBinanceFreeUsdt: Double,
-  realBinanceTotalSpotUsdt: Double,
+  realBinanceEquityUsdt: Double,
   lastMarketSyncMs: Long,
   isWebSocketConnected: Boolean,
   currencyDisplay: String,
@@ -123,7 +123,7 @@ fun HomeDashboardScreen(
   onStopAi: () -> Unit,
   onEmergencyStop: () -> Unit,
   onSelectMode: (String) -> Unit,
-  onSelectMarketCategory: (String) -> Unit = {},
+  onSelectLeverage: (Int) -> Unit = {},
   onAnalyzeNow: () -> Unit,
   onSyncRealCapital: () -> Unit,
   onResetCapital: () -> Unit,
@@ -146,8 +146,8 @@ fun HomeDashboardScreen(
   val openPos = remember(positions) { positions.filter { it.status == "OPEN" } }
   val pendingOrders = remember(openOrders) { openOrders.filter { it.status == "OPEN" } }
   val unrealizedPnl = remember(openPos) { openPos.sumOf { it.unrealizedPnlUsdt } }
-  val totalBalanceUsdt = remember(binanceStatus.connected, realBinanceTotalSpotUsdt, tradingConfig.allocatedCapitalUsdt, unrealizedPnl) {
-    if (binanceStatus.connected && realBinanceTotalSpotUsdt > 0.0) realBinanceTotalSpotUsdt
+  val totalBalanceUsdt = remember(binanceStatus.connected, realBinanceEquityUsdt, tradingConfig.allocatedCapitalUsdt, unrealizedPnl) {
+    if (binanceStatus.connected && realBinanceEquityUsdt > 0.0) realBinanceEquityUsdt
     else tradingConfig.allocatedCapitalUsdt + unrealizedPnl
   }
   val availableBalanceUsdt = remember(binanceStatus.connected, realBinanceFreeUsdt, tradingConfig.allocatedCapitalUsdt, engineState.allocatedUsedUsdt) {
@@ -189,8 +189,8 @@ fun HomeDashboardScreen(
             color = TextPrimary
           )
           Text(
-            text = if (binanceStatus.connected) "Binance Spot & Futures Linked (${binanceStatus.environment})"
-            else "Paper Simulation • Real Binance Market Feed",
+            text = if (binanceStatus.connected) "Binance USD-M Futures Linked (${binanceStatus.environment})"
+            else "Paper Simulation • Live USD-M Futures Feed",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
           )
@@ -241,7 +241,7 @@ fun HomeDashboardScreen(
             onStopAi = onStopAi,
             onEmergencyStop = onEmergencyStop,
             onSelectMode = onSelectMode,
-            onSelectMarketCategory = onSelectMarketCategory,
+            onSelectLeverage = onSelectLeverage,
             onAnalyzeNow = onAnalyzeNow
           )
         }
@@ -366,7 +366,7 @@ private fun BalanceHeroWidget(
         )
       }
       StatusPill(
-        text = if (binanceConnected) "REAL SPOT" else "PAPER CAP",
+        text = if (binanceConnected) "REAL FUTURES" else "PAPER FUTURES",
         color = if (binanceConnected) ProfitEmerald else ElectricBlue
       )
     }
@@ -433,7 +433,7 @@ private fun EngineControlWidget(
   onStopAi: () -> Unit,
   onEmergencyStop: () -> Unit,
   onSelectMode: (String) -> Unit,
-  onSelectMarketCategory: (String) -> Unit,
+  onSelectLeverage: (Int) -> Unit,
   onAnalyzeNow: () -> Unit
 ) {
   val running = engineState.status == "RUNNING"
@@ -451,7 +451,7 @@ private fun EngineControlWidget(
     ) {
       Column {
         Text("Autonomous AI Engine", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-        Text("${aiConfig.modelId} • ${tradingConfig.marketCategory} • Cycle #${engineState.cycleCount}", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
+        Text("${aiConfig.modelId} • USD-M Futures ${tradingConfig.futuresLeverage}x • Cycle #${engineState.cycleCount}", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
       }
       StatusPill(engineState.status, statusColor)
     }
@@ -475,20 +475,18 @@ private fun EngineControlWidget(
 
     Row(
       modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-      horizontalArrangement = Arrangement.spacedBy(8.dp)
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically
     ) {
-      FilterChip(
-        selected = tradingConfig.marketCategory != "FUTURES",
-        onClick = { onSelectMarketCategory("SPOT") },
-        label = { Text("Spot") },
-        modifier = Modifier.testTag("market_chip_SPOT")
-      )
-      FilterChip(
-        selected = tradingConfig.marketCategory == "FUTURES",
-        onClick = { onSelectMarketCategory("FUTURES") },
-        label = { Text("Futures (${tradingConfig.futuresLeverage}x)") },
-        modifier = Modifier.testTag("market_chip_FUTURES")
-      )
+      Text("Leverage:", style = MaterialTheme.typography.labelMedium, color = TextMuted)
+      listOf(1, 3, 5, 10, 20).forEach { lev ->
+        FilterChip(
+          selected = tradingConfig.futuresLeverage.toInt() == lev,
+          onClick = { onSelectLeverage(lev) },
+          label = { Text("${lev}x") },
+          modifier = Modifier.testTag("home_lev_chip_${lev}x")
+        )
+      }
     }
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -538,7 +536,7 @@ private fun EngineControlWidget(
 @Composable
 private fun QuickToolsStrip(onNavigateRoute: (String) -> Unit) {
   val items = listOf(
-    Triple("trade", "Spot Terminal", Icons.AutoMirrored.Filled.ShowChart),
+    Triple("trade", "Futures Terminal", Icons.AutoMirrored.Filled.ShowChart),
     Triple("agent", "AI Center", Icons.Default.Psychology),
     Triple("strategies", "Strategies", Icons.Default.TrendingUp),
     Triple("tools", "15 Pro Tools", Icons.Default.Build),
@@ -585,7 +583,7 @@ private fun PositionsAndOrdersWidget(
     )
     if (openPositions.isEmpty() && openOrders.isEmpty()) {
       Text(
-        "No open positions or pending orders. Use Trade Terminal or START AI to execute Spot strategies.",
+        "No open Futures positions or pending orders. Use Futures Terminal or START AI to trade USD-M Perpetuals.",
         style = MaterialTheme.typography.bodyMedium,
         color = TextMuted
       )
@@ -601,7 +599,7 @@ private fun PositionsAndOrdersWidget(
           horizontalArrangement = Arrangement.SpaceBetween
         ) {
           Column {
-            val marketBadge = if (pos.marketCategory == "FUTURES") "FUT ${pos.positionSide} ${pos.leverage}x" else pos.mode
+            val marketBadge = "${pos.positionSide} ${pos.leverage}x • ${pos.mode}"
             Text("${pos.symbol} ($marketBadge)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             Text("Entry ${formatCryptoPrice(pos.entryPrice)} • SL ${formatCryptoPrice(pos.stopLoss)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
           }
@@ -638,7 +636,7 @@ private fun MarketOverviewWidget(
     )
     val ordered = tickers.sortedByDescending { it.symbol in watchlist }.take(5)
     if (ordered.isEmpty()) {
-      Text("Connecting to Binance Spot WebSocket feed...", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+      Text("Connecting to Binance USD-M Futures WebSocket feed...", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
     } else {
       ordered.forEach { t ->
         val pos = t.priceChangePercent >= 0

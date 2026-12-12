@@ -90,7 +90,7 @@ object TradingCalculators {
     entryPrice: Double,
     exitPrice: Double,
     quantity: Double,
-    feeRatePct: Double = 0.10
+    feeRatePct: Double = 0.04
   ): PnlCalcResult {
     if (entryPrice <= 0.0 || exitPrice <= 0.0 || quantity <= 0.0) {
       return PnlCalcResult(0.0, 0.0, 0.0, 0.0)
@@ -159,7 +159,7 @@ object TradingCalculators {
     maintenanceMarginPct: Double = 0.5
   ): LiquidationCalcResult {
     if (entryPrice <= 0.0 || leverage < 1.0) {
-      return LiquidationCalcResult(0.0, 0.0, "Spot accounts (1x) have zero liquidation risk.")
+      return LiquidationCalcResult(0.0, 0.0, "1x Isolated Futures has minimal liquidation risk.")
     }
     val mmr = (maintenanceMarginPct / 100.0).coerceIn(0.001, 0.2)
     val liq = if (isLong) {
@@ -168,14 +168,14 @@ object TradingCalculators {
       entryPrice * (1.0 + (1.0 / leverage) - mmr)
     }.coerceAtLeast(0.0)
     val distPct = abs(entryPrice - liq) / entryPrice * 100.0
-    val note = "Educational Futures/Margin estimate (${leverage.toInt()}x). NEMOTRADE Spot execution never uses leverage."
+    val note = "Isolated USD-M Futures estimate (${leverage.toInt()}x). Keep SL tighter than liquidation."
     return LiquidationCalcResult(liq, distPct, note)
   }
 
   fun calculateBreakEven(
     entryPrice: Double,
-    buyFeePct: Double = 0.10,
-    sellFeePct: Double = 0.10
+    buyFeePct: Double = 0.04,
+    sellFeePct: Double = 0.04
   ): BreakEvenCalcResult {
     if (entryPrice <= 0.0) return BreakEvenCalcResult(0.0, 0.0)
     val b = (buyFeePct / 100.0).coerceIn(0.0, 0.2)
@@ -227,10 +227,10 @@ object TradingCalculators {
 
     return listOf(
       MarketSessionStatus(
-        name = "Crypto Spot 24/7",
+        name = "Binance USD-M Perp 24/7",
         scheduleUtc = "Continuous 00:00–24:00 UTC",
         isOpenNow = true,
-        note = "Binance Spot order books active globally."
+        note = "Binance USD-M Perpetual Futures order books active globally."
       ),
       MarketSessionStatus(
         name = "Binance Perp Funding Window",

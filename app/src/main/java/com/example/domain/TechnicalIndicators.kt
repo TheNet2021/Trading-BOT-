@@ -35,6 +35,10 @@ data class IndicatorSnapshot(
   val recentSupport: Double = 0.0,
   val recentResistance: Double = 0.0,
   val atrPct: Double = 0.0,
+  val adx14: Double = 20.0,
+  val vwapDistancePct: Double = 0.0,
+  val emaAlignment: String = "MIXED",
+  val setupRegime: String = "RANGE",
   val quantScore: Int = 0
 )
 
@@ -194,6 +198,44 @@ object TechnicalIndicators {
     return atr
   }
 
+  fun computeAdx14(candles: List<CandleBar>, period: Int = 14): Double {
+    if (candles.size < period * 2 + 2) return 20.0
+    val tr = ArrayList<Double>(candles.size)
+    val plusDm = ArrayList<Double>(candles.size)
+    val minusDm = ArrayList<Double>(candles.size)
+    for (i in 1 until candles.size) {
+      val cur = candles[i]
+      val prev = candles[i - 1]
+      val upMove = cur.high - prev.high
+      val downMove = prev.low - cur.low
+      plusDm.add(if (upMove > downMove && upMove > 0.0) upMove else 0.0)
+      minusDm.add(if (downMove > upMove && downMove > 0.0) downMove else 0.0)
+      tr.add(max(cur.high - cur.low, max(abs(cur.high - prev.close), abs(cur.low - prev.close))))
+    }
+    if (tr.size < period) return 20.0
+    var smTr = tr.take(period).sum()
+    var smPlus = plusDm.take(period).sum()
+    var smMinus = minusDm.take(period).sum()
+    val dxList = ArrayList<Double>()
+    for (i in period until tr.size) {
+      smTr = smTr - (smTr / period) + tr[i]
+      smPlus = smPlus - (smPlus / period) + plusDm[i]
+      smMinus = smMinus - (smMinus / period) + minusDm[i]
+      if (smTr > 1e-12) {
+        val pdi = (smPlus / smTr) * 100.0
+        val ndi = (smMinus / smTr) * 100.0
+        val sum = pdi + ndi
+        if (sum > 1e-12) dxList.add((abs(pdi - ndi) / sum) * 100.0)
+      }
+    }
+    if (dxList.isEmpty()) return 20.0
+    var adx = dxList.take(minOf(period, dxList.size)).average()
+    for (i in period until dxList.size) {
+      adx = ((adx * (period - 1)) + dxList[i]) / period
+    }
+    return adx.coerceIn(0.0, 100.0)
+  }
+
   fun computeVolatility(symbol: String, candles: List<CandleBar>, timeframe: String = "1h"): VolatilitySnapshot {
     if (candles.size < 16) {
       return VolatilitySnapshot(symbol, 0.0, 0.0, 0.0, 0.0, "INSUFFICIENT_DATA")
@@ -289,7 +331,9 @@ object TechnicalIndicators {
     val macdPoint = computeMacdSeries(closes).lastOrNull() ?: MacdPoint(0.0, 0.0, 0.0)
     val rsi14 = computeRsi14(closes)
     val atr14 = computeAtr14(candles)
+    val adx14 = computeAdx14(candles)
     val atrPct = if (last > 0.0) (atr14 / last) * 100.0 else 0.0
+    val vwapDistancePct = if (vwap > 0.0) ((last - vwap) / vwap) * 100.0 else 0.0
     val (bbUpper, _, bbLower) = computeBollingerBands(closes, period = 20, stdMult = 2.0)
     val bbWidth = (bbUpper - bbLower).takeIf { it > 1e-12 } ?: 1.0
     val bbPercentB = ((last - bbLower) / bbWidth).coerceIn(-0.5, 1.5)
@@ -302,17 +346,27 @@ object TechnicalIndicators {
     val avgVol = candles.takeLast(20).map { it.volume }.average().takeIf { it > 0 } ?: 1.0
     val volRatio = recentVol / avgVol
 
+    val emaAlignment = when {
+      ema9 > ema21 && ema21 > ema50 -> "BULL_STACK"
+      ema9 < ema21 && ema21 < ema50 -> "BEAR_STACK"
+      else -> "MIXED"
+    }
+
     var score = 0
-    if (ema9 > ema21) score += 20 else score -= 20
-    if (ema21 > ema50) score += 20 else score -= 20
-    if (last > ema50) score += 15 else score -= 15
-    if (macdPoint.histogram > 0) score += 15 else score -= 15
-    if (rsi14 in 48.0..66.0 && ema9 > ema21) score += 15
-    else if (rsi14 in 34.0..52.0 && ema9 < ema21) score -= 15
+    if (ema9 > ema21) score += 18 else score -= 18
+    if (ema21 > ema50) score += 18 else score -= 18
+    if (last > ema50) score += 12 else score -= 12
+    if (last > vwap) score += 10 else score -= 10
+    if (macdPoint.histogram > 0) score += 14 else score -= 14
+    if (rsi14 in 48.0..66.0 && ema9 > ema21) score += 14
+    else if (rsi14 in 34.0..52.0 && ema9 < ema21) score -= 14
     else if (rsi14 > 74.0) score -= 15
     else if (rsi14 < 26.0) score += 10
     if (volRatio >= 1.25) {
-      score += if (ema9 >= ema21) 15 else -15
+      score += if (ema9 >= ema21) 14 else -14
+    }
+    if (adx14 >= 25.0) {
+      score += if (emaAlignment == "BULL_STACK") 10 else if (emaAlignment == "BEAR_STACK") -10 else 0
     }
     score = score.coerceIn(-100, 100)
 
@@ -320,6 +374,12 @@ object TechnicalIndicators {
       ema9 > ema21 && ema21 > ema50 && macdPoint.line > macdPoint.signal -> "BULLISH"
       ema9 < ema21 && ema21 < ema50 && macdPoint.line < macdPoint.signal -> "BEARISH"
       else -> "NEUTRAL"
+    }
+    val setupRegime = when {
+      adx14 >= 25.0 && emaAlignment == "BULL_STACK" -> "STRONG_UPTREND"
+      adx14 >= 25.0 && emaAlignment == "BEAR_STACK" -> "STRONG_DOWNTREND"
+      adx14 >= 18.0 && (bbPercentB < 0.25 || bbPercentB > 0.75) -> "PULLBACK"
+      else -> "RANGE"
     }
     return IndicatorSnapshot(
       symbol = symbol,
@@ -342,6 +402,10 @@ object TechnicalIndicators {
       recentSupport = recentSupport,
       recentResistance = recentResistance,
       atrPct = atrPct,
+      adx14 = adx14,
+      vwapDistancePct = vwapDistancePct,
+      emaAlignment = emaAlignment,
+      setupRegime = setupRegime,
       quantScore = score
     )
   }
@@ -418,27 +482,34 @@ object TechnicalIndicators {
     val macdSeries = computeMacdSeries(closes)
     val vwapSeries = computeVwap(candles)
 
-    val fee = 0.001
+    val fee = 0.0004
     var equity = 1000.0
     var peak = equity
     var maxDd = 0.0
-    var inPos = false
+    var posSide = 0 // 0 = flat, 1 = LONG, -1 = SHORT
     var entry = 0.0
     var wins = 0
     val returns = mutableListOf<Double>()
 
     for (i in max(rule.slowEma, 15) until candles.size) {
       val c = candles[i]
-      if (!inPos) {
-        val emaCross = fast[i] > slow[i] && fast[i - 1] <= slow[i - 1]
-        val rsiOk = rsiSeries[i] <= rule.rsiBuyMax
-        val macdOk = !rule.requireMacdPositive || macdSeries[i].histogram >= 0.0
-        val vwapOk = !rule.requirePriceAboveVwap || c.close >= vwapSeries[i]
-        if (emaCross && rsiOk && macdOk && vwapOk) {
-          inPos = true
+      if (posSide == 0) {
+        val bullCross = fast[i] > slow[i] && fast[i - 1] <= slow[i - 1]
+        val bearCross = fast[i] < slow[i] && fast[i - 1] >= slow[i - 1]
+        val rsiLongOk = rsiSeries[i] <= rule.rsiBuyMax
+        val rsiShortOk = rsiSeries[i] >= (100.0 - rule.rsiBuyMax).coerceAtMost(52.0)
+        val macdLongOk = !rule.requireMacdPositive || macdSeries[i].histogram >= 0.0
+        val macdShortOk = !rule.requireMacdPositive || macdSeries[i].histogram <= 0.0
+        val vwapLongOk = !rule.requirePriceAboveVwap || c.close >= vwapSeries[i]
+        val vwapShortOk = !rule.requirePriceAboveVwap || c.close <= vwapSeries[i]
+        if (bullCross && rsiLongOk && macdLongOk && vwapLongOk) {
+          posSide = 1
           entry = c.close * (1.0 + fee)
+        } else if (bearCross && rsiShortOk && macdShortOk && vwapShortOk) {
+          posSide = -1
+          entry = c.close * (1.0 - fee)
         }
-      } else {
+      } else if (posSide == 1) {
         val sl = entry * (1.0 - rule.stopLossPct / 100.0)
         val tp = entry * (1.0 + rule.takeProfitPct / 100.0)
         val exit: Double? = when {
@@ -455,7 +526,26 @@ object TechnicalIndicators {
           if (equity > peak) peak = equity
           val dd = ((peak - equity) / peak) * 100.0
           if (dd > maxDd) maxDd = dd
-          inPos = false
+          posSide = 0
+        }
+      } else {
+        val sl = entry * (1.0 + rule.stopLossPct / 100.0)
+        val tp = entry * (1.0 - rule.takeProfitPct / 100.0)
+        val exit: Double? = when {
+          c.high >= sl -> sl * (1.0 + fee)
+          c.low <= tp -> tp * (1.0 + fee)
+          fast[i] > slow[i] -> c.close * (1.0 + fee)
+          else -> null
+        }
+        if (exit != null) {
+          val r = (entry - exit) / entry
+          equity *= (1.0 + r)
+          returns.add(r)
+          if (r > 0) wins++
+          if (equity > peak) peak = equity
+          val dd = ((peak - equity) / peak) * 100.0
+          if (dd > maxDd) maxDd = dd
+          posSide = 0
         }
       }
     }

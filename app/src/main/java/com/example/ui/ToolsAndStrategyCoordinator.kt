@@ -6,6 +6,7 @@ import com.example.data.model.BacktestReport
 import com.example.data.model.JournalEntry
 import com.example.data.model.PriceAlert
 import com.example.data.model.TradingStrategy
+import com.example.data.remote.NemotradeBackendApi
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingFeaturesRepository
 import com.example.data.repository.TradingRepository
@@ -25,6 +26,7 @@ class ToolsAndStrategyCoordinator(
   private val notificationDao: AppNotificationDao,
   private val prefsStore: AppPreferencesStore,
   private val userId: String,
+  private val backendFallback: (suspend () -> Pair<NemotradeBackendApi, Pair<String, String?>>?)? = null,
   private val onBanner: (String) -> Unit
 ) {
   private val _correlationState = MutableStateFlow(CorrelationMatrixState())
@@ -33,17 +35,20 @@ class ToolsAndStrategyCoordinator(
   private val _volatilitySnapshot = MutableStateFlow<VolatilitySnapshot?>(null)
   val volatilitySnapshot = _volatilitySnapshot.asStateFlow()
 
+  private suspend fun safeFallback(): Pair<NemotradeBackendApi, Pair<String, String?>> =
+    backendFallback?.invoke() ?: throw IllegalStateException("Cloudflare Worker URL not configured")
+
   suspend fun refreshExplorerAndTerminalBook(activeSymbol: String) {
-    marketRepo.fetchExplorerMarkets()
-    marketRepo.fetchOrderBookAndTrades(activeSymbol)
+    marketRepo.fetchExplorerMarkets { safeFallback() }
+    marketRepo.fetchOrderBookAndTrades(activeSymbol) { safeFallback() }
   }
 
   suspend fun refreshOrderBookOnly(symbol: String) {
-    marketRepo.fetchOrderBookAndTrades(symbol)
+    marketRepo.fetchOrderBookAndTrades(symbol) { safeFallback() }
   }
 
   suspend fun refreshFundingRates() {
-    marketRepo.fetchFundingRates()
+    marketRepo.fetchFundingRates { safeFallback() }
   }
 
   fun updateVolatilityForCandles(symbol: String, interval: String, candles: List<CandleBar>) {
@@ -62,7 +67,7 @@ class ToolsAndStrategyCoordinator(
     try {
       val series = linkedMapOf<String, List<CandleBar>>()
       for (sym in clean) {
-        val bars = marketRepo.fetchKlines(sym, interval, limit = 80, testnet = false).getOrNull()
+        val bars = marketRepo.fetchKlines(sym, interval, limit = 80, testnet = false) { safeFallback() }.getOrNull()
         if (!bars.isNullOrEmpty()) series[sym] = bars
       }
       if (series.size < 2) {
@@ -85,7 +90,7 @@ class ToolsAndStrategyCoordinator(
 
   suspend fun runCustomStrategyBacktest(strategy: TradingStrategy) {
     try {
-      val candles = marketRepo.fetchKlines(strategy.symbol, strategy.timeframe, limit = 240, testnet = false).getOrThrow()
+      val candles = marketRepo.fetchKlines(strategy.symbol, strategy.timeframe, limit = 240, testnet = false) { safeFallback() }.getOrThrow()
       val rule = StrategyRuleConfig(
         name = strategy.name,
         fastEma = strategy.fastEma.toInt(),

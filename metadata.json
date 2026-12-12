@@ -1,6 +1,6 @@
 {
   "name": "NEMOTRADE AI",
-  "description": "Native Android autonomous crypto Spot trading platform powered by NVIDIA Nemotron 3 Ultra, Binance Spot API, and a secure cloud trading engine.",
+  "description": "Native Android autonomous Binance USD-M Futures crypto trading platform powered by Gemini AI and a secure Cloudflare Worker trading engine.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

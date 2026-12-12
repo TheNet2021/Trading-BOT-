@@ -76,7 +76,7 @@ class TradingFeaturesRepository(
           "symbol" to order.symbol.take(20),
           "side" to order.side,
           "mode" to order.mode,
-          "marketCategory" to order.marketCategory,
+          "marketCategory" to "FUTURES",
           "positionSide" to order.positionSide,
           "leverage" to order.leverage.coerceIn(1L, 20L),
           "marginType" to order.marginType,
@@ -258,7 +258,7 @@ class TradingFeaturesRepository(
       userDoc(uid).collection("strategies").document().set(
         mapOf(
           "userId" to uid,
-          "name" to strategy.name.take(80).ifBlank { "Custom Spot Strategy" },
+          "name" to strategy.name.take(80).ifBlank { "Custom Futures Strategy" },
           "description" to strategy.description.take(240),
           "symbol" to strategy.symbol.take(20),
           "timeframe" to strategy.timeframe.take(10),

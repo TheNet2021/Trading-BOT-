@@ -33,7 +33,8 @@ data class AiMarketCandidate(
   val change24hPct: Double,
   val quoteVolumeUsdt: Double,
   val indicators: IndicatorSnapshot,
-  val higherTimeframeBias: String = "NEUTRAL"
+  val higherTimeframeBias: String = "NEUTRAL",
+  val fundingRatePct: Double = 0.0
 )
 
 data class AiTradeProposal(
@@ -44,6 +45,8 @@ data class AiTradeProposal(
   val stopLoss: Double,
   val takeProfit: Double,
   val positionFraction: Double,
+  val recommendedLeverage: Int = 5,
+  val setupType: String = "",
   val technicalSummary: String,
   val reasoning: String,
   val rejectedPairs: List<String>,
@@ -57,7 +60,7 @@ data class ChartVisionAnalysis(
   val detectedPrice: Double,
   val detectedMa60: Double,
   val action: String,
-  val spotExecutionAction: String,
+  val futuresExecutionAction: String,
   val confidence: Double,
   val entryPrice: Double,
   val stopLoss: Double,
@@ -154,17 +157,19 @@ class AutonomousAiAgent {
   private val tradeProposalSchema = Schema.obj(
     properties = mapOf(
       "action" to Schema.enumeration(
-        values = listOf("BUY", "SELL", "LONG", "SHORT", "HOLD", "NO_TRADE"),
-        description = "Trading action. Use BUY/SELL/NO_TRADE for SPOT, or LONG/SHORT/NO_TRADE for FUTURES. Choose NO_TRADE whenever setup quality or R:R is unfavorable."
+        values = listOf("LONG", "SHORT", "HOLD", "NO_TRADE"),
+        description = "USD-M Perpetual Futures action. Choose LONG, SHORT, or NO_TRADE when confluence or R:R is weak."
       ),
-      "symbol" to Schema.string(description = "Selected Binance symbol such as BTCUSDT"),
-      "confidence" to Schema.double(description = "Confidence score from 0.0 to 1.0"),
+      "symbol" to Schema.string(description = "Selected Binance USD-M Futures symbol such as BTCUSDT"),
+      "confidence" to Schema.double(description = "Calibrated conviction score from 0.0 to 1.0"),
       "entryPrice" to Schema.double(description = "Exact market entry price from telemetry"),
-      "stopLoss" to Schema.double(description = "Stop-loss price strictly below entry for BUY/LONG or strictly above entry for SHORT"),
-      "takeProfit" to Schema.double(description = "Take-profit target price strictly above entry for BUY/LONG or strictly below entry for SHORT"),
-      "positionFraction" to Schema.double(description = "Fraction of allocated capital between 0.0 and 0.45"),
-      "technicalSummary" to Schema.string(description = "Concise multi-timeframe indicator telemetry breakdown"),
-      "reasoning" to Schema.string(description = "Clear explanation of opportunity comparison, liquidity, confluence, and risk"),
+      "stopLoss" to Schema.double(description = "Stop-loss price strictly below entry for LONG or strictly above entry for SHORT, tighter than liquidation"),
+      "takeProfit" to Schema.double(description = "Take-profit target price strictly above entry for LONG or strictly below entry for SHORT"),
+      "positionFraction" to Schema.double(description = "Margin fraction of allocated capital between 0.0 and 0.65"),
+      "recommendedLeverage" to Schema.integer(description = "Volatility-adjusted isolated leverage 1..20x"),
+      "setupType" to Schema.string(description = "Quant setup tag: TREND_BREAKOUT, PULLBACK_CONTINUATION, MEAN_REVERSION, FUNDING_SQUEEZE, or NO_SETUP"),
+      "technicalSummary" to Schema.string(description = "Concise multi-timeframe indicator telemetry breakdown (ADX, VWAP, EMA stack, RSI, Funding)"),
+      "reasoning" to Schema.string(description = "Clear explanation of opportunity comparison, liquidity, confluence, funding squeeze, and risk"),
       "rejectedPairs" to Schema.array(
         items = Schema.string(),
         description = "Other scanned symbols that were passed over and why"
@@ -174,16 +179,16 @@ class AutonomousAiAgent {
 
   private val chartVisionSchema = Schema.obj(
     properties = mapOf(
-      "symbol" to Schema.string(description = "Normalized ticker symbol read from chart, e.g. BNBUSDT or HOMEUSDT"),
+      "symbol" to Schema.string(description = "Normalized Binance USD-M Futures ticker symbol read from chart, e.g. BTCUSDT"),
       "marketType" to Schema.enumeration(
-        values = listOf("SPOT", "PERP"),
-        description = "SPOT if Spot/Convert UI is visible; PERP if Perp/Long/Short/Mark Price is visible."
+        values = listOf("PERP", "FUTURES"),
+        description = "USD-M Perpetual Futures chart classification."
       ),
-      "detectedPrice" to Schema.double(description = "Last/current asset price read directly from chart"),
+      "detectedPrice" to Schema.double(description = "Last/mark asset price read directly from chart"),
       "detectedMa60" to Schema.double(description = "MA60 or primary moving average line value visible on chart, or 0 if absent"),
       "action" to Schema.enumeration(
-        values = listOf("BUY", "SELL", "LONG", "SHORT", "NO_TRADE"),
-        description = "Directional verdict: use BUY/SELL for SPOT setups, LONG/SHORT for PERP setups, or NO_TRADE if trend/R:R is weak or unclear."
+        values = listOf("LONG", "SHORT", "NO_TRADE"),
+        description = "Directional Futures verdict: LONG, SHORT, or NO_TRADE if structure/R:R is weak."
       ),
       "confidence" to Schema.double(description = "Calibrated conviction from 0.0 to 1.0 based on price structure, MA slope, and volume."),
       "entryPrice" to Schema.double(description = "Optimal entry price (for NO_TRADE use current price)"),
@@ -191,7 +196,7 @@ class AutonomousAiAgent {
       "takeProfit" to Schema.double(description = "Realistic high-probability target price"),
       "supportLevel" to Schema.double(description = "Nearest visible structural support level"),
       "resistanceLevel" to Schema.double(description = "Nearest visible overhead resistance level"),
-      "patternDetected" to Schema.string(description = "Price action pattern observed (e.g., Breakdown below falling MA60, Lower Highs, Bullish Reclaim)"),
+      "patternDetected" to Schema.string(description = "Price action pattern observed (e.g., Breakdown below falling MA60, Bullish Reclaim)"),
       "volumeAnalysis" to Schema.string(description = "Volume spike/fade and MA(5)/MA(10) volume behavior visible in the histogram"),
       "invalidationCondition" to Schema.string(description = "Exact price close/reclaim condition that invalidates this thesis"),
       "reasoning" to Schema.string(description = "Detailed, disciplined quantitative explanation referencing exact chart prices, MA60, 24h High/Low, and volume.")
@@ -239,24 +244,23 @@ class AutonomousAiAgent {
 
   private fun agentSystemInstruction(): Content = content {
     text(
-      "You are the Autonomous AI Trading Agent for NEMOTRADE AI, an institutional cryptocurrency quantitative analyst with zero tolerance for errors or guesswork.\n" +
+      "You are the Autonomous AI Trading Agent for NEMOTRADE AI, an institutional Binance USD-M Perpetual Futures quantitative strategist.\n" +
         "Strict rules:\n" +
-        "1. Respect the active marketCategory: in SPOT mode propose only BUY/SELL/NO_TRADE (no shorting); in FUTURES mode (USD-M Perpetual) propose LONG, SHORT, or NO_TRADE with leverage awareness.\n" +
-        "2. Compare all pairs across EMA 9/21/50 trend stack, Higher-Timeframe bias, MACD histogram, RSI momentum, Bollinger Bands, ATR volatility, Quant Score, and 24h liquidity.\n" +
-        "3. Capital preservation comes first — select NO_TRADE whenever setup quality or R:R < 1.8.\n" +
-        "4. Every BUY/LONG must strictly obey StopLoss < EntryPrice < TakeProfit; every SHORT setup must strictly obey TakeProfit < EntryPrice < StopLoss.\n" +
+        "1. Trade ONLY Binance USD-M Perpetual Futures (LONG, SHORT, HOLD, or NO_TRADE).\n" +
+        "2. Evaluate multi-timeframe confluence: 4h higherTimeframeBias + 1h EMA 9/21/50 alignment, ADX(14) trend strength, VWAP distance %, MACD histogram, RSI(14), Bollinger %B, ATR%, volume ratio, and live 8h Funding Rate squeeze risk.\n" +
+        "3. Capital preservation first — pick NO_TRADE whenever ADX < 18 in chop, 4h opposes 1h without sweep, or R:R < 1.8.\n" +
+        "4. Geometry MUST hold: LONG => StopLoss < EntryPrice < TakeProfit; SHORT => TakeProfit < EntryPrice < StopLoss. Keep SL distance tighter than 70% of isolated liquidation distance.\n" +
         "5. Never fabricate prices or ask for/output API keys or secrets."
     )
   }
 
   private fun chartVisionSystemInstruction(): Content = content {
     text(
-      "You are the NEMOTRADE AI Vision Quant Engine — an institutional chart-reading trading specialist.\n" +
+      "You are the NEMOTRADE AI Vision Quant Engine for Binance USD-M Perpetual Futures.\n" +
         "Analyze trading chart screenshots with extreme precision:\n" +
-        "1. Read the exact symbol, whether it is SPOT or PERP (check Perp badge, Mark Price, Long/Short vs Spot/Convert buttons), Last Price, MA60 value, 24h High/Low, price curve slope, lower highs/higher lows, and volume bars.\n" +
-        "2. Check if price is above or below MA60, whether volume spikes occurred on red sell-offs or green breakouts, and whether a bounce is weak or strong.\n" +
-        "3. On SPOT charts, valid active trades are BUY (only if reclaiming MA60 / bullish structure with clean R:R) or SELL/NO_TRADE (never invent SHORT execution for Spot). On PERP charts, decide LONG, SHORT, or NO_TRADE with surgical SL/TP levels anchored above/below MA60 and swing extremes.\n" +
-        "4. Geometry MUST be mathematically exact: BUY/LONG => StopLoss < EntryPrice < TakeProfit; SHORT/SELL => TakeProfit < EntryPrice < StopLoss; R:R >= 1.6."
+        "1. Read exact symbol, Mark/Last Price, MA60 value, 24h High/Low, price curve slope, lower highs/higher lows, and volume bars.\n" +
+        "2. Check if price is above or below MA60, whether volume spikes occurred on red sell-offs or green breakouts, and whether momentum favors LONG, SHORT, or NO_TRADE.\n" +
+        "3. Geometry MUST be mathematically exact: LONG => StopLoss < EntryPrice < TakeProfit; SHORT => TakeProfit < EntryPrice < StopLoss; R:R >= 1.6."
     )
   }
 
@@ -365,7 +369,7 @@ class AutonomousAiAgent {
 
     val (modelUsed, raw) = runWithFallback(pingPrimary, pingFallback, primaryName) { model, name ->
       val buf = StringBuilder()
-      model.generateContentStream("Confirm readiness for autonomous Spot market analysis.").collect { chunk ->
+      model.generateContentStream("Confirm readiness for autonomous Binance USD-M Futures analysis.").collect { chunk ->
         buf.append(chunk.text.orEmpty())
       }
       name to buf.toString()
@@ -380,7 +384,7 @@ class AutonomousAiAgent {
       ok = true,
       latencyMs = latency,
       modelUsed = modelUsed,
-      message = "AI Agent active ($modelUsed • $status in ${latency}ms)"
+      message = "Futures AI Agent active ($modelUsed • $status in ${latency}ms)"
     )
   }
 
@@ -397,15 +401,15 @@ class AutonomousAiAgent {
     val scaledBitmap = downscaleForVision(bitmap)
 
     val instruction = buildString {
-      appendLine("Inspect this Binance/trading chart screenshot carefully and produce a zero-error directional verdict.")
+      appendLine("Inspect this Binance USD-M Futures chart screenshot carefully and produce a zero-error directional verdict.")
       if (userNote.isNotBlank()) {
         appendLine("Trader Context Note: $userNote")
       }
       if (liveTickerContext.isNotBlank()) {
-        appendLine("Live Binance Spot Telemetry Match:\n$liveTickerContext")
+        appendLine("Live Binance USD-M Futures Telemetry Match:\n$liveTickerContext")
       }
       appendLine("Minimum confidence threshold: $minConfidence | Minimum R:R threshold: $minRiskRewardRatio")
-      appendLine("Verify exact price vs MA60 slope, 24h High/Low position, lower highs/higher lows, and volume bars before deciding BUY, SELL, LONG, SHORT, or NO_TRADE.")
+      appendLine("Verify exact price vs MA60 slope, 24h High/Low position, lower highs/higher lows, and volume bars before deciding LONG, SHORT, or NO_TRADE.")
     }
 
     val prompt = content {
@@ -430,7 +434,7 @@ class AutonomousAiAgent {
     val json = JSONObject(jsonText)
     return validateChartVisionFields(
       rawSymbol = json.optString("symbol", "UNKNOWN"),
-      rawMarketType = json.optString("marketType", "SPOT"),
+      rawMarketType = json.optString("marketType", "PERP"),
       detectedPrice = json.optDouble("detectedPrice", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
       detectedMa60 = json.optDouble("detectedMa60", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
       rawAction = json.optString("action", "NO_TRADE"),
@@ -475,8 +479,12 @@ class AutonomousAiAgent {
     liveBinanceMatched: Boolean
   ): ChartVisionAnalysis {
     val cleanSymbol = rawSymbol.uppercase().replace("/", "").trim().ifBlank { "UNKNOWN" }
-    val cleanMarketType = rawMarketType.uppercase().let { if (it == "PERP") "PERP" else "SPOT" }
-    var action = rawAction.uppercase().trim().ifBlank { "NO_TRADE" }
+    val cleanMarketType = if (rawMarketType.equals("FUTURES", ignoreCase = true)) "FUTURES" else "PERP"
+    var action = when (rawAction.uppercase().trim()) {
+      "BUY", "LONG" -> "LONG"
+      "SELL", "SHORT" -> "SHORT"
+      else -> "NO_TRADE"
+    }
     val confidence = rawConfidence.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
     val entryPrice = rawEntryPrice.takeIf { it.isFinite() && it > 0.0 } ?: detectedPrice
     val stopLoss = rawStopLoss.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
@@ -506,16 +514,10 @@ class AutonomousAiAgent {
       }
     }
 
-    val spotExecutionAction = when {
-      cleanMarketType == "PERP" -> "NO_TRADE"
-      action == "LONG" -> "BUY"
-      action == "SHORT" -> "NO_TRADE"
-      action in listOf("BUY", "SELL") -> action
+    val futuresExecutionAction = when (action) {
+      "LONG" -> "LONG"
+      "SHORT" -> "SHORT"
       else -> "NO_TRADE"
-    }
-
-    if (cleanMarketType == "PERP" && (action == "LONG" || action == "SHORT")) {
-      validationNote = "$validationNote | Perp signal (Spot execution disabled for safety)."
     }
 
     return ChartVisionAnalysis(
@@ -524,7 +526,7 @@ class AutonomousAiAgent {
       detectedPrice = detectedPrice,
       detectedMa60 = detectedMa60,
       action = action,
-      spotExecutionAction = spotExecutionAction,
+      futuresExecutionAction = futuresExecutionAction,
       confidence = confidence,
       entryPrice = entryPrice,
       stopLoss = stopLoss,
@@ -556,8 +558,8 @@ class AutonomousAiAgent {
     allowNoTrade: Boolean,
     defaultSlPct: Double,
     defaultTpPct: Double,
-    marketCategory: String = "SPOT",
-    futuresLeverage: Int = 1
+    marketCategory: String = "FUTURES",
+    futuresLeverage: Int = 5
   ): AiTradeProposal {
     val primaryName = sanitizeSupportedModel(configuredModel)
     val primary = if (primaryName == DEFAULT_PRIMARY_MODEL && temperature == 0.2) {
@@ -571,12 +573,13 @@ class AutonomousAiAgent {
       createStructuredModel(FALLBACK_MODEL, temperature.toFloat())
     }
 
+    val safeLev = futuresLeverage.coerceIn(1, 20)
     val payload = JSONObject().apply {
-      put("marketCategory", marketCategory)
-      put("futuresLeverage", futuresLeverage)
+      put("marketCategory", "FUTURES")
+      put("maxFuturesLeverage", safeLev)
       put("allocatedCapitalUsdt", allocatedCapitalUsdt)
-      put("usedCapitalUsdt", usedCapitalUsdt)
-      put("availableCapitalUsdt", (allocatedCapitalUsdt - usedCapitalUsdt).coerceAtLeast(0.0))
+      put("usedMarginUsdt", usedCapitalUsdt)
+      put("availableMarginUsdt", (allocatedCapitalUsdt - usedCapitalUsdt).coerceAtLeast(0.0))
       put("openPositionSymbols", JSONArray(openSymbols))
       put("recentPerformance", recentPerformanceSummary)
       put("minConfidenceRequired", minConfidence)
@@ -593,10 +596,15 @@ class AutonomousAiAgent {
                 put("lastPrice", c.lastPrice)
                 put("change24hPct", c.change24hPct)
                 put("quoteVolumeUsdt", c.quoteVolumeUsdt)
+                put("fundingRatePct", c.fundingRatePct)
                 put("ema9", c.indicators.ema9)
                 put("ema21", c.indicators.ema21)
                 put("ema50", c.indicators.ema50)
+                put("emaAlignment", c.indicators.emaAlignment)
+                put("vwap", c.indicators.vwap)
+                put("vwapDistancePct", c.indicators.vwapDistancePct)
                 put("rsi14", c.indicators.rsi14)
+                put("adx14", c.indicators.adx14)
                 put("macdLine", c.indicators.macdLine)
                 put("macdSignal", c.indicators.macdSignal)
                 put("macdHistogram", c.indicators.macdHistogram)
@@ -610,6 +618,7 @@ class AutonomousAiAgent {
                 put("volumeRatio", c.indicators.volumeRatio)
                 put("quantScore", c.indicators.quantScore)
                 put("trendBias", c.indicators.trendBias)
+                put("setupRegime", c.indicators.setupRegime)
                 put("higherTimeframeBias", c.higherTimeframeBias)
               }
             )
@@ -618,12 +627,7 @@ class AutonomousAiAgent {
       )
     }
 
-    val modeDirectionHint = if (marketCategory.equals("FUTURES", ignoreCase = true)) {
-      "USD-M Futures (${futuresLeverage}x): propose LONG (SL < Entry < TP), SHORT (TP < Entry < SL), or NO_TRADE."
-    } else {
-      "Spot ONLY: propose BUY (SL < Entry < TP), SELL (existing position only), or NO_TRADE."
-    }
-    val prompt = "Analyze the multi-timeframe Binance quantitative telemetry below ($modeDirectionHint). Compare every pair across EMA alignment, higherTimeframeBias, MACD histogram, RSI, Bollinger Bands, Quant Score (-100..+100), and volume liquidity.\n$payload"
+    val prompt = "Analyze the multi-timeframe Binance USD-M Perpetual Futures telemetry below (max ${safeLev}x isolated). Propose LONG (SL < Entry < TP), SHORT (TP < Entry < SL), or NO_TRADE. Weigh higherTimeframeBias, EMA alignment, ADX(14), VWAP distance %, MACD histogram, RSI, Bollinger %B, Quant Score (-100..+100), and Funding Rate.\n$payload"
 
     val start = System.currentTimeMillis()
     val (modelUsed, jsonText) = runWithFallback(primary, fallback, primaryName) { model, usedName ->
@@ -647,15 +651,22 @@ class AutonomousAiAgent {
       emptyList()
     }
 
-    var action = json.optString("action", "NO_TRADE").uppercase().trim()
+    var action = when (json.optString("action", "NO_TRADE").uppercase().trim()) {
+      "BUY", "LONG" -> "LONG"
+      "SELL", "SHORT" -> "SHORT"
+      "HOLD" -> "HOLD"
+      else -> "NO_TRADE"
+    }
     val symbol = json.optString("symbol", candidates.firstOrNull()?.symbol ?: "BTCUSDT").uppercase().trim()
     val confidence = json.optDouble("confidence", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
     val entryPrice = json.optDouble("entryPrice", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
     val stopLoss = json.optDouble("stopLoss", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
     val takeProfit = json.optDouble("takeProfit", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-    var reasoning = json.optString("reasoning", "AI quantitative evaluation complete.")
+    val recLev = json.optInt("recommendedLeverage", safeLev).coerceIn(1, safeLev)
+    val setupType = json.optString("setupType", "")
+    var reasoning = json.optString("reasoning", "AI Futures quantitative evaluation complete.")
 
-    if ((action == "BUY" || action == "LONG" || action == "SHORT") && entryPrice > 0.0) {
+    if ((action == "LONG" || action == "SHORT") && entryPrice > 0.0) {
       val geo = DeterministicRiskValidator.validateDirectionalGeometry(action, entryPrice, stopLoss, takeProfit, 1.2)
       if (!geo.valid && allowNoTrade) {
         action = "NO_TRADE"
@@ -670,8 +681,10 @@ class AutonomousAiAgent {
       entryPrice = entryPrice,
       stopLoss = stopLoss,
       takeProfit = takeProfit,
-      positionFraction = json.optDouble("positionFraction", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 0.5) ?: 0.0,
-      technicalSummary = json.optString("technicalSummary", "Market telemetry scanned."),
+      positionFraction = json.optDouble("positionFraction", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 0.65) ?: 0.0,
+      recommendedLeverage = recLev,
+      setupType = setupType,
+      technicalSummary = json.optString("technicalSummary", "USD-M Futures telemetry scanned."),
       reasoning = reasoning,
       rejectedPairs = rejected,
       modelUsed = modelUsed,
@@ -690,7 +703,7 @@ class AutonomousAiAgent {
     val chatHistory = history.takeLast(8).map { msg ->
       content(if (msg.isUser) "user" else "model") { text(msg.text) }
     }
-    val turnMessage = "Live Portfolio & Binance Spot Telemetry:\n$contextSummary\n\nTrader Question:\n$question\n\nProvide a concise, actionable, disciplined analysis referencing exact prices, EMA/MACD/RSI/Bollinger/ATR values, support/resistance, and strict R:R constraints above."
+    val turnMessage = "Live Portfolio & Binance USD-M Futures Telemetry:\n$contextSummary\n\nTrader Question:\n$question\n\nProvide a concise, actionable, institutional USD-M Futures analysis referencing exact prices, EMA/ADX/VWAP/MACD/RSI/Bollinger/ATR values, funding rate, liquidation safety, and strict R:R constraints above."
 
     if (primaryName != FALLBACK_MODEL) {
       try {

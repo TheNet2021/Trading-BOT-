@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AiConfig
 import com.example.data.model.AiDecisionLog
 import com.example.data.model.EngineState
+import com.example.data.repository.FundingRateItem
 import com.example.domain.AgentChatMessage
 import com.example.domain.AppStrings
 import com.example.domain.IndicatorSnapshot
@@ -78,6 +79,7 @@ fun AiCenterScreen(
   engineState: EngineState,
   indicatorSnapshot: IndicatorSnapshot?,
   volatility: VolatilitySnapshot?,
+  fundingRate: FundingRateItem? = null,
   decisions: List<AiDecisionLog>,
   aiStreamState: AiStreamState,
   chatHistory: List<AgentChatMessage>,
@@ -168,14 +170,23 @@ fun AiCenterScreen(
           item {
             TerminalCard {
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Live Technical & Sentiment Matrix (${indicatorSnapshot.symbol})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text("Quant Perp Matrix (${indicatorSnapshot.symbol})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 StatusPill(
                   text = "${indicatorSnapshot.trendBias} (${indicatorSnapshot.quantScore})",
                   color = if (indicatorSnapshot.quantScore >= 0) ProfitEmerald else LossCrimson
                 )
               }
-              MetricKeyValueRow("RSI (14) / Momentum", "${"%.1f".format(indicatorSnapshot.rsi14)} • MACD ${"%.5f".format(indicatorSnapshot.macdHistogram)}")
+              MetricKeyValueRow("RSI (14) / ADX (14)", "${"%.1f".format(indicatorSnapshot.rsi14)} • ADX ${"%.1f".format(indicatorSnapshot.adx14)}")
+              MetricKeyValueRow("EMA Stack / Regime", "${indicatorSnapshot.emaAlignment} • ${indicatorSnapshot.setupRegime}", ElectricBlue)
+              MetricKeyValueRow("VWAP / Dist %", "${formatCryptoPrice(indicatorSnapshot.vwap)} (${if (indicatorSnapshot.vwapDistancePct >= 0) "+" else ""}${"%.2f".format(indicatorSnapshot.vwapDistancePct)}%)")
               MetricKeyValueRow("Support / Resistance", "${formatCryptoPrice(indicatorSnapshot.recentSupport)} / ${formatCryptoPrice(indicatorSnapshot.recentResistance)}")
+              if (fundingRate != null) {
+                MetricKeyValueRow(
+                  "8h Perp Funding Rate",
+                  "${if (fundingRate.fundingRatePct >= 0) "+" else ""}${"%.4f".format(fundingRate.fundingRatePct)}%",
+                  if (fundingRate.fundingRatePct >= 0) ProfitEmerald else LossCrimson
+                )
+              }
               if (volatility != null) {
                 MetricKeyValueRow("Volatility Regime", "${volatility.regime} (ATR ${"%.2f".format(volatility.atrPct)}%)")
               }
@@ -224,7 +235,7 @@ fun AiCenterScreen(
             OutlinedTextField(
               value = chartNote,
               onValueChange = { chartNote = it },
-              label = { Text("Optional context (timeframe, Spot/Perp)") },
+              label = { Text("Optional context (timeframe, LONG/SHORT Perp setup)") },
               singleLine = true,
               modifier = Modifier.fillMaxWidth()
             )
@@ -280,7 +291,7 @@ fun AiCenterScreen(
           ) {
             listOf(
               "Evaluate focus coin trend, S/R, and R:R",
-              "Should I enter Spot right now or stay flat?",
+              "Should I open LONG/SHORT Futures now or stay flat?",
               "Review portfolio risk & daily drawdown"
             ).forEach { prompt ->
               AssistChip(onClick = { onAskAgent(prompt) }, label = { Text(prompt) })

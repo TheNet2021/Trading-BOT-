@@ -346,7 +346,7 @@ fun TradingJournalToolCard(
   TerminalCard {
     Text("15. Trader Execution Journal", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
     OutlinedTextField(value = sym, onValueChange = { sym = it.uppercase() }, label = { Text("Pair") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-    SegmentedTabRow(options = listOf("BUY" to "Spot BUY", "SELL" to "Exit SELL"), selectedKey = side, onSelect = { side = it })
+    SegmentedTabRow(options = listOf("BUY" to "LONG Perp", "SELL" to "SHORT Perp"), selectedKey = side, onSelect = { side = it })
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       OutlinedTextField(value = entryPx, onValueChange = { entryPx = it }, label = { Text("Entry") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
       OutlinedTextField(value = exitPx, onValueChange = { exitPx = it }, label = { Text("Exit") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))

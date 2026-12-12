@@ -410,7 +410,7 @@ fun EmptyStatePanel(
 }
 
 @Composable
-fun SecurityGuardBanner(spotNote: String, keyNote: String) {
+fun SecurityGuardBanner(futuresNote: String, keyNote: String) {
   val accents = LocalNemotradeAccents.current
   TerminalCard(
     containerColor = ObsidianSurface,
@@ -418,11 +418,11 @@ fun SecurityGuardBanner(spotNote: String, keyNote: String) {
     padding = 12.dp
   ) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-      StatusPill("SPOT ONLY", ProfitEmerald)
+      StatusPill("USD-M FUTURES", ProfitEmerald)
       StatusPill("NO WITHDRAWAL", accents.secondary)
       StatusPill("ZERO SECRETS IN APK", accents.primary)
     }
-    Text(spotNote, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+    Text(futuresNote, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
     Text(keyNote, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
   }
 }

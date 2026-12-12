@@ -77,7 +77,7 @@ fun StrategiesScreen(
   onOpenAiLogs: () -> Unit
 ) {
   var selectedTab by remember { mutableStateOf("ACTIVE") }
-  var stratName by remember { mutableStateOf("EMA Momentum Spot") }
+  var stratName by remember { mutableStateOf("EMA Momentum Futures") }
   var stratSymbol by remember { mutableStateOf(watchlistPairs.firstOrNull() ?: "BTCUSDT") }
   var stratTimeframe by remember { mutableStateOf("1h") }
   var fastEma by remember { mutableFloatStateOf(9f) }
@@ -121,7 +121,7 @@ fun StrategiesScreen(
       ),
       TradingStrategy(
         id = "tpl-scalp",
-        name = "High-Frequency Spot Scalper",
+        name = "High-Frequency Perp Scalper",
         description = "Tight EMA 5/13 entry on 5m candles with strict 1.2% SL / 2.6% TP.",
         symbol = sym,
         timeframe = "5m",
@@ -284,7 +284,7 @@ fun StrategiesScreen(
       "BUILDER" -> {
         item {
           TerminalCard {
-            Text("Custom Spot Strategy Builder", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+            Text("Custom Futures Strategy Builder", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             OutlinedTextField(
               value = stratName,
               onValueChange = { stratName = it },
@@ -326,7 +326,7 @@ fun StrategiesScreen(
               onClick = {
                 onRunBacktest(
                   TradingStrategy(
-                    name = stratName.ifBlank { "Custom Spot Strategy" },
+                    name = stratName.ifBlank { "Custom Futures Strategy" },
                     description = "EMA ${fastEma.toInt()}/${slowEma.toInt()} • RSI <= ${rsiMax.toInt()}",
                     symbol = stratSymbol,
                     timeframe = stratTimeframe,
@@ -358,7 +358,7 @@ fun StrategiesScreen(
           item {
             EmptyStatePanel(
               title = "No Walk-Forward Backtests Yet",
-              subtitle = "Backtest any strategy template on live Binance historical candles with 0.10% Spot fee modeling."
+              subtitle = "Backtest any strategy template on live Binance USD-M historical candles with 0.04% Futures fee modeling."
             )
           }
         } else {

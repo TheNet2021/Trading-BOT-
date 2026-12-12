@@ -58,7 +58,7 @@ fun PositionSizeToolCard(defaultBalance: Double, livePrice: Double) {
 
   TerminalCard {
     Text("1. Position Size Calculator", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-    Text("Sizes exact Spot quantity so hitting Stop-Loss risks only your exact % budget.", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+    Text("Sizes exact Futures contract quantity so hitting Stop-Loss risks only your exact % budget.", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       DecimalField(balance, { balance = it }, "Account (USDT)", Modifier.weight(1f))
       DecimalField(riskPct, { riskPct = it }, "Risk (%)", Modifier.weight(1f))
@@ -70,7 +70,7 @@ fun PositionSizeToolCard(defaultBalance: Double, livePrice: Double) {
     MetricKeyValueRow("Max Loss Budget", "$${"%.2f".format(res.riskAmountUsdt)} USDT", WarningAmber)
     MetricKeyValueRow("Stop Distance", "${"%.2f".format(res.stopDistancePct)}%", TextPrimary)
     MetricKeyValueRow("Recommended Notional", "$${"%,.2f".format(res.positionNotionalUsdt)} USDT", ElectricBlue)
-    MetricKeyValueRow("Spot Asset Quantity", "${"%.6f".format(res.assetQuantity)}", ProfitEmerald)
+    MetricKeyValueRow("Futures Contract Qty", "${"%.6f".format(res.assetQuantity)}", ProfitEmerald)
   }
 }
 
@@ -80,20 +80,20 @@ fun PnlCalculatorToolCard(livePrice: Double) {
   var entry by remember(livePrice) { mutableStateOf(if (livePrice > 0) "%.4f".format(livePrice).trimEnd('0').trimEnd('.') else "100") }
   var exit by remember(livePrice) { mutableStateOf(if (livePrice > 0) "%.4f".format(livePrice * 1.05).trimEnd('0').trimEnd('.') else "105") }
   var qty by remember { mutableStateOf("1.0") }
-  var feePct by remember { mutableStateOf("0.10") }
+  var feePct by remember { mutableStateOf("0.04") }
 
   val res = TradingCalculators.calculatePnl(
     isLong,
     entry.toDoubleOrNull() ?: 0.0,
     exit.toDoubleOrNull() ?: 0.0,
     qty.toDoubleOrNull() ?: 0.0,
-    feePct.toDoubleOrNull() ?: 0.10
+    feePct.toDoubleOrNull() ?: 0.04
   )
 
   TerminalCard {
     Text("2. Profit & Loss (PnL) Calculator", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
     SegmentedTabRow(
-      options = listOf("LONG" to "Long / Spot", "SHORT" to "Short Sim"),
+      options = listOf("LONG" to "Long Perp", "SHORT" to "Short Perp"),
       selectedKey = if (isLong) "LONG" else "SHORT",
       onSelect = { isLong = it == "LONG" }
     )
@@ -172,14 +172,14 @@ fun CompoundToolCard() {
 @Composable
 fun TradingFeeToolCard() {
   var notional by remember { mutableStateOf("500") }
-  var tier by remember { mutableStateOf(0.10) }
+  var tier by remember { mutableStateOf(0.04) }
 
   val res = TradingCalculators.calculateTradingFee(notional.toDoubleOrNull() ?: 0.0, tier)
   TerminalCard {
-    Text("5. Binance Spot Fee Estimator", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+    Text("5. Binance Futures Fee Estimator", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
     DecimalField(notional, { notional = it }, "Order Notional (USDT)")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      listOf(0.10 to "Regular 0.10%", 0.075 to "BNB 25% Off 0.075%", 0.09 to "VIP-1 0.09%").forEach { (rate, label) ->
+      listOf(0.04 to "Taker 0.04%", 0.02 to "Maker 0.02%", 0.036 to "BNB 10% Off 0.036%").forEach { (rate, label) ->
         FilterChip(selected = tier == rate, onClick = { tier = rate }, label = { Text(label) })
       }
     }
@@ -216,16 +216,16 @@ fun LiquidationEstimatorToolCard(livePrice: Double) {
 @Composable
 fun BreakEvenToolCard(livePrice: Double) {
   var entry by remember(livePrice) { mutableStateOf(if (livePrice > 0) "%.4f".format(livePrice).trimEnd('0').trimEnd('.') else "100") }
-  var buyFee by remember { mutableStateOf("0.10") }
-  var sellFee by remember { mutableStateOf("0.10") }
-  val res = TradingCalculators.calculateBreakEven(entry.toDoubleOrNull() ?: 0.0, buyFee.toDoubleOrNull() ?: 0.1, sellFee.toDoubleOrNull() ?: 0.1)
+  var buyFee by remember { mutableStateOf("0.04") }
+  var sellFee by remember { mutableStateOf("0.04") }
+  val res = TradingCalculators.calculateBreakEven(entry.toDoubleOrNull() ?: 0.0, buyFee.toDoubleOrNull() ?: 0.04, sellFee.toDoubleOrNull() ?: 0.04)
 
   TerminalCard {
     Text("7. Fee-Adjusted Break-Even Price", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-    DecimalField(entry, { entry = it }, "Buy Entry Price")
+    DecimalField(entry, { entry = it }, "Entry Price")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      DecimalField(buyFee, { buyFee = it }, "Buy Fee %", Modifier.weight(1f))
-      DecimalField(sellFee, { sellFee = it }, "Sell Fee %", Modifier.weight(1f))
+      DecimalField(buyFee, { buyFee = it }, "Open Fee %", Modifier.weight(1f))
+      DecimalField(sellFee, { sellFee = it }, "Close Fee %", Modifier.weight(1f))
     }
     MetricKeyValueRow("Zero-Loss Exit Price", formatCryptoPrice(res.breakEvenPrice), ProfitEmerald)
     MetricKeyValueRow("Required Price Gain", "+${"%.3f".format(res.requiredMovePct)}%", ElectricBlue)

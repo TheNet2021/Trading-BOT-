@@ -25,14 +25,14 @@ export interface BacktestResult {
   notes: string;
 }
 
-const FEE_RATE = 0.001; // 0.10% Binance Spot fee per side
+const FEE_RATE = 0.0004; // 0.04% Binance USD-M Futures taker fee per side
 
 export function runWalkForwardBacktest(
   candles: OHLCVCandle[],
   params: BacktestParams
 ): BacktestResult {
   if (candles.length < 60) {
-    throw new Error("At least 60 historical candles are required for walk-forward validation.");
+    throw new Error("At least 60 historical Futures candles are required for walk-forward validation.");
   }
 
   const splitIndex = Math.floor(candles.length * 0.7);
@@ -46,8 +46,8 @@ export function runWalkForwardBacktest(
     outSample.tradesCount >= 3;
 
   const notes = walkForwardPassed
-    ? "Out-of-sample walk-forward check passed. Eligible for Paper Trading promotion; never auto-deployed to Live."
-    : "Out-of-sample metrics did not clear Sharpe >= 0.8 & positive expectancy threshold. Live deployment blocked.";
+    ? "USD-M Futures out-of-sample walk-forward check passed (0.04% taker fee). Ready for Paper Futures promotion."
+    : "Out-of-sample Futures metrics did not clear Sharpe >= 0.8 & positive expectancy threshold.";
 
   return {
     strategyName: params.strategyName,
@@ -78,22 +78,26 @@ function simulateSegment(candles: OHLCVCandle[], params: BacktestParams): {
   let equity = 1000.0;
   let peakEquity = equity;
   let maxDrawdownPct = 0;
-  let inPosition = false;
+  let positionSide: "NONE" | "LONG" | "SHORT" = "NONE";
   let entryPrice = 0;
   let wins = 0;
   let tradesCount = 0;
   const tradeReturns: number[] = [];
+  const rsiSellMin = Math.max(25, 100 - params.rsiBuyMax);
 
   for (let i = Math.max(params.slowEma, 20); i < candles.length; i++) {
     const price = candles[i].close;
     const rsi = computeRsi14(closes.slice(0, i + 1));
 
-    if (!inPosition) {
+    if (positionSide === "NONE") {
       if (fast[i] > slow[i] && fast[i - 1] <= slow[i - 1] && rsi <= params.rsiBuyMax) {
-        inPosition = true;
+        positionSide = "LONG";
         entryPrice = price * (1 + FEE_RATE);
+      } else if (fast[i] < slow[i] && fast[i - 1] >= slow[i - 1] && rsi >= rsiSellMin) {
+        positionSide = "SHORT";
+        entryPrice = price * (1 - FEE_RATE);
       }
-    } else {
+    } else if (positionSide === "LONG") {
       const stopPrice = entryPrice * (1 - params.stopLossPct / 100);
       const takePrice = entryPrice * (1 + params.takeProfitPct / 100);
       let exitPrice: number | null = null;
@@ -111,7 +115,27 @@ function simulateSegment(candles: OHLCVCandle[], params: BacktestParams): {
         if (equity > peakEquity) peakEquity = equity;
         const dd = ((peakEquity - equity) / peakEquity) * 100;
         if (dd > maxDrawdownPct) maxDrawdownPct = dd;
-        inPosition = false;
+        positionSide = "NONE";
+      }
+    } else {
+      const stopPrice = entryPrice * (1 + params.stopLossPct / 100);
+      const takePrice = entryPrice * (1 - params.takeProfitPct / 100);
+      let exitPrice: number | null = null;
+
+      if (candles[i].high >= stopPrice) exitPrice = stopPrice * (1 + FEE_RATE);
+      else if (candles[i].low <= takePrice) exitPrice = takePrice * (1 + FEE_RATE);
+      else if (fast[i] > slow[i]) exitPrice = price * (1 + FEE_RATE);
+
+      if (exitPrice !== null) {
+        const ret = (entryPrice - exitPrice) / entryPrice;
+        equity *= 1 + ret;
+        tradeReturns.push(ret);
+        tradesCount += 1;
+        if (ret > 0) wins += 1;
+        if (equity > peakEquity) peakEquity = equity;
+        const dd = ((peakEquity - equity) / peakEquity) * 100;
+        if (dd > maxDrawdownPct) maxDrawdownPct = dd;
+        positionSide = "NONE";
       }
     }
   }

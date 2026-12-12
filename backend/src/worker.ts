@@ -1,5 +1,5 @@
 import { runWalkForwardBacktest } from "./analyticsEngine";
-import { BinanceSpotClient, BinanceGeoRestrictedError } from "./binanceClient";
+import { BinanceFuturesClient, BinanceGeoRestrictedError } from "./binanceClient";
 import { timingSafeEqual, verifyFirebaseAppCheckToken, verifyFirebaseIdToken } from "./cryptoWeb";
 import { GeminiAgentClient } from "./geminiAgent";
 import { IsolateRateLimiter } from "./rateLimit";
@@ -9,7 +9,7 @@ import { buildTechnicalSnapshot } from "./technicalAnalysis";
 import { BinanceEnvironment, ExecutionContextLike, ScheduledEventLike, WorkerEnv } from "./types";
 
 const rateLimiter = new IsolateRateLimiter();
-const binanceClient = new BinanceSpotClient();
+const binanceClient = new BinanceFuturesClient();
 const riskEngine = new DeterministicRiskEngine();
 
 function parseAllowedOrigins(env: WorkerEnv): string[] {
@@ -55,7 +55,7 @@ function jsonResponse(
 
 function isOriginAllowed(request: Request, env: WorkerEnv): boolean {
   const origin = request.headers.get("Origin");
-  if (!origin) return true; // Native Android OkHttp requests send no Origin header
+  if (!origin) return true;
   const allowed = parseAllowedOrigins(env);
   return allowed.includes(origin);
 }
@@ -112,7 +112,7 @@ async function authenticateRequest(request: Request, env: WorkerEnv): Promise<{ 
 
 function validateSymbol(raw: unknown): string {
   const s = String(raw || "").trim().toUpperCase();
-  if (!/^[A-Z0-9]{4,16}$/.test(s)) throw new Error("Invalid trading symbol.");
+  if (!/^[A-Z0-9]{4,16}$/.test(s)) throw new Error("Invalid USD-M Futures symbol.");
   return s;
 }
 
@@ -137,11 +137,12 @@ export default {
       return new Response(null, { status: 204, headers: buildSecurityHeaders(request, env) });
     }
 
-    // Public Health Check (no secrets exposed)
+    // Public Health Check
     if (method === "GET" && path === "/health") {
       return jsonResponse(request, env, 200, {
         status: "ok",
-        service: "nemotrade-ai-cloudflare-worker",
+        service: "nemotrade-ai-usd-m-futures-worker",
+        market: "FUTURES",
         runtime: "cloudflare-workers-free",
         model: GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen"),
         kvBound: Boolean(env.NEMOTRADE_KV),
@@ -155,7 +156,7 @@ export default {
     const isSensitiveMutation = method === "POST" || method === "DELETE";
     const limitResult = rateLimiter.check(
       `${clientIp}:${isSensitiveMutation ? "write" : "read"}`,
-      isSensitiveMutation ? 20 : 90,
+      isSensitiveMutation ? 24 : 100,
       60_000
     );
     if (!limitResult.allowed) {
@@ -183,48 +184,77 @@ export default {
     const vault = new FreePlanStorageVault(env);
 
     try {
-      // --- Public Binance Market Data Proxy (Spot & USD-M Futures) ---
-      if (method === "GET" && path === "/api/v1/markets/tickers") {
-        const rawSymbols = url.searchParams.get("symbols") || "BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT";
+      // --- Public Binance USD-M Futures Market Data Proxy ---
+      if (method === "GET" && (path === "/api/v1/markets/tickers" || path === "/api/v1/markets/explorer")) {
+        const rawSymbols = url.searchParams.get("symbols") || "";
         const symbols = rawSymbols
-          .split(",")
-          .map((s) => s.trim().toUpperCase())
-          .filter((s) => /^[A-Z0-9]{4,16}$/.test(s))
-          .slice(0, 15);
+          ? rawSymbols
+              .split(",")
+              .map((s) => s.trim().toUpperCase())
+              .filter((s) => /^[A-Z0-9]{4,16}$/.test(s))
+              .slice(0, 25)
+          : path === "/api/v1/markets/explorer"
+          ? []
+          : ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"];
         const binEnv: BinanceEnvironment =
           url.searchParams.get("env") === "TESTNET" ? "TESTNET" : "MAINNET";
-        const market = url.searchParams.get("market") === "FUTURES" ? "FUTURES" : "SPOT";
-        const cleanSyms = symbols.length ? symbols : ["BTCUSDT"];
-        const tickers =
-          market === "FUTURES"
-            ? await binanceClient.getFutures24hTickers(cleanSyms, binEnv)
-            : await binanceClient.get24hTickers(cleanSyms, binEnv);
-        return jsonResponse(request, env, 200, { market, tickers });
+        const tickers = await binanceClient.getFutures24hTickers(symbols, binEnv);
+        return jsonResponse(request, env, 200, { market: "FUTURES", tickers });
       }
 
       if (method === "GET" && path === "/api/v1/markets/klines") {
         const symbol = validateSymbol(url.searchParams.get("symbol") || "BTCUSDT");
         const interval = url.searchParams.get("interval") || "1h";
-        const limit = Math.min(200, Math.max(20, Number(url.searchParams.get("limit") || 80)));
+        const limit = Math.min(250, Math.max(20, Number(url.searchParams.get("limit") || 80)));
         const binEnv: BinanceEnvironment =
           url.searchParams.get("env") === "TESTNET" ? "TESTNET" : "MAINNET";
-        const market = url.searchParams.get("market") === "FUTURES" ? "FUTURES" : "SPOT";
-        const candles =
-          market === "FUTURES"
-            ? await binanceClient.getFuturesKlines(symbol, interval, limit, binEnv)
-            : await binanceClient.getKlines(symbol, interval, limit, binEnv);
-        return jsonResponse(request, env, 200, { market, symbol, interval, candles });
+        const candles = await binanceClient.getFuturesKlines(symbol, interval, limit, binEnv);
+        return jsonResponse(request, env, 200, { market: "FUTURES", symbol, interval, candles });
       }
 
-      // --- Binance Connectivity Diagnostics & Exchange Info ---
+      if (method === "GET" && path === "/api/v1/markets/depth") {
+        const symbol = validateSymbol(url.searchParams.get("symbol") || "BTCUSDT");
+        const limit = Math.min(50, Math.max(5, Number(url.searchParams.get("limit") || 20)));
+        const binEnv: BinanceEnvironment =
+          url.searchParams.get("env") === "TESTNET" ? "TESTNET" : "MAINNET";
+        const depth = await binanceClient.getFuturesOrderBook(symbol, limit, binEnv);
+        return jsonResponse(request, env, 200, depth);
+      }
+
+      if (method === "GET" && path === "/api/v1/markets/trades") {
+        const symbol = validateSymbol(url.searchParams.get("symbol") || "BTCUSDT");
+        const limit = Math.min(50, Math.max(5, Number(url.searchParams.get("limit") || 25)));
+        const binEnv: BinanceEnvironment =
+          url.searchParams.get("env") === "TESTNET" ? "TESTNET" : "MAINNET";
+        const trades = await binanceClient.getFuturesRecentTrades(symbol, limit, binEnv);
+        return jsonResponse(request, env, 200, { symbol, trades });
+      }
+
+      if (method === "GET" && path === "/api/v1/markets/funding") {
+        const rawSymbols = url.searchParams.get("symbols") || "";
+        const symbols = rawSymbols
+          ? rawSymbols
+              .split(",")
+              .map((s) => s.trim().toUpperCase())
+              .filter((s) => /^[A-Z0-9]{4,16}$/.test(s))
+              .slice(0, 40)
+          : [];
+        const binEnv: BinanceEnvironment =
+          url.searchParams.get("env") === "TESTNET" ? "TESTNET" : "MAINNET";
+        const rates = await binanceClient.getFuturesFundingRates(symbols, binEnv);
+        return jsonResponse(request, env, 200, { market: "FUTURES", rates });
+      }
+
+      // --- Binance Futures Connectivity Diagnostics & Exchange Info ---
       if (method === "GET" && path === "/api/binance/diagnostics") {
         const binEnv: BinanceEnvironment =
           url.searchParams.get("env") === "TESTNET" ? "TESTNET" : "MAINNET";
         const hosts = await binanceClient.diagnoseConnectivity(binEnv);
         const anyGeo451 = hosts.some((h) => h.geoRestricted451);
-        const tradingReachable = hosts.some((h) => h.ok && !h.host.includes("data-api"));
+        const tradingReachable = hosts.some((h) => h.ok);
         return jsonResponse(request, env, 200, {
           environment: binEnv,
+          market: "FUTURES",
           cloudflareColo: (request as Request & { cf?: { colo?: string; country?: string } }).cf?.colo || "UNKNOWN",
           cloudflareCountry: (request as Request & { cf?: { country?: string } }).cf?.country || "UNKNOWN",
           tradingReachable,
@@ -237,15 +267,11 @@ export default {
         const symbol = validateSymbol(url.searchParams.get("symbol") || "BTCUSDT");
         const binEnv: BinanceEnvironment =
           url.searchParams.get("env") === "TESTNET" ? "TESTNET" : "MAINNET";
-        const market = url.searchParams.get("market") === "FUTURES" ? "FUTURES" : "SPOT";
-        const filters =
-          market === "FUTURES"
-            ? await binanceClient.getFuturesSymbolFilters(symbol, binEnv)
-            : await binanceClient.getSymbolFilters(symbol, binEnv);
+        const filters = await binanceClient.getFuturesSymbolFilters(symbol, binEnv);
         return jsonResponse(request, env, 200, filters);
       }
 
-      // --- Binance Account, Status, Connect, Balances, Orders, Trades ---
+      // --- Binance USD-M Futures Account, Status, Connect, Balances, Orders, Trades ---
       if (method === "GET" && path === "/api/binance/status") {
         const st = await vault.getStatus(uid);
         return jsonResponse(request, env, 200, st);
@@ -261,15 +287,17 @@ export default {
           return jsonResponse(request, env, 400, { error: "API Key and Secret must be 16-128 characters." });
         }
 
-        const verification = await binanceClient.verifySpotAccountAndPermissions(apiKey, apiSecret, environment);
-        if (!verification.restrictions.spotEnabled) {
-          return jsonResponse(request, env, 403, {
-            error: verification.restrictions.spotRestrictionReason || "Binance key does not have SPOT trading enabled.",
-          });
-        }
+        const verification = await binanceClient.verifyFuturesAccountAndPermissions(apiKey, apiSecret, environment);
         if (!verification.restrictions.withdrawalsDisabled) {
           return jsonResponse(request, env, 403, {
             error: "SECURITY REJECTION: Disable withdrawal permissions on your Binance API key before connecting.",
+          });
+        }
+        if (!verification.restrictions.futuresEnabled) {
+          return jsonResponse(request, env, 403, {
+            error:
+              verification.restrictions.futuresRestrictionReason ||
+              "Binance key does not have USD-M Futures trading enabled.",
           });
         }
 
@@ -279,13 +307,16 @@ export default {
           apiSecret,
           environment,
           verification.balances.length,
-          Boolean(verification.restrictions.futuresEnabled)
+          true,
+          verification.futuresAccount.totalWalletBalance,
+          verification.futuresAccount.availableBalance
         );
         return jsonResponse(request, env, 200, {
           connected: true,
           environment,
           maskedApiKey: status.maskedApiKey,
           balances: verification.balances,
+          futuresAccount: verification.futuresAccount,
           restrictions: verification.restrictions,
           storageBackend: status.storageBackend,
         });
@@ -296,30 +327,35 @@ export default {
         return jsonResponse(request, env, 200, { disconnected: true });
       }
 
-      if (method === "GET" && (path === "/api/v1/binance/balances" || path === "/api/binance/balances" || path === "/api/binance/account")) {
+      if (
+        method === "GET" &&
+        (path === "/api/v1/binance/balances" || path === "/api/binance/balances" || path === "/api/binance/account")
+      ) {
         const creds = await vault.getCredentials(uid);
         if (!creds) {
           return jsonResponse(request, env, 404, {
-            error: "No Binance Spot API credentials configured. Connect keys or set BINANCE_API_KEY/BINANCE_API_SECRET Worker Secrets.",
+            error:
+              "No Binance USD-M Futures API credentials configured. Connect keys or set BINANCE_API_KEY/BINANCE_API_SECRET Worker Secrets.",
           });
         }
-        const account = await binanceClient.verifySpotAccountAndPermissions(
+        const verification = await binanceClient.verifyFuturesAccountAndPermissions(
           creds.apiKey,
           creds.apiSecret,
           creds.environment
         );
         return jsonResponse(request, env, 200, {
           environment: creds.environment,
-          canTrade: account.canTrade,
-          balances: account.balances,
-          restrictions: account.restrictions,
+          canTrade: verification.canTrade,
+          balances: verification.balances,
+          futuresAccount: verification.futuresAccount,
+          restrictions: verification.restrictions,
         });
       }
 
       if (method === "GET" && path === "/api/binance/futures/account") {
         const creds = await vault.getCredentials(uid);
         if (!creds) {
-          return jsonResponse(request, env, 404, { error: "No Binance API credentials configured." });
+          return jsonResponse(request, env, 404, { error: "No Binance USD-M Futures API credentials configured." });
         }
         const futuresAccount = await binanceClient.getFuturesAccount(
           creds.apiKey,
@@ -336,7 +372,7 @@ export default {
         }
         const body = await readJsonBody(request);
         const symbol = validateSymbol(body.symbol);
-        const leverage = Math.min(20, Math.max(1, Math.round(Number(body.leverage || 3))));
+        const leverage = Math.min(20, Math.max(1, Math.round(Number(body.leverage || 5))));
         const marginType = body.marginType === "CROSSED" ? "CROSSED" : "ISOLATED";
         const updated = await binanceClient.setFuturesLeverageAndMargin(
           creds.apiKey,
@@ -354,51 +390,61 @@ export default {
         if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });
         const symParam = url.searchParams.get("symbol");
         const symbol = symParam ? validateSymbol(symParam) : undefined;
-        const market = url.searchParams.get("market") === "FUTURES" ? "FUTURES" : "SPOT";
-        const orders =
-          market === "FUTURES"
-            ? await binanceClient.getFuturesOpenOrders(creds.apiKey, creds.apiSecret, creds.environment, symbol)
-            : await binanceClient.getOpenOrders(creds.apiKey, creds.apiSecret, creds.environment, symbol);
-        return jsonResponse(request, env, 200, { environment: creds.environment, market, orders });
+        const orders = await binanceClient.getFuturesOpenOrders(
+          creds.apiKey,
+          creds.apiSecret,
+          creds.environment,
+          symbol
+        );
+        return jsonResponse(request, env, 200, { environment: creds.environment, market: "FUTURES", orders });
       }
 
       if (method === "POST" && path === "/api/binance/order") {
         const creds = await vault.getCredentials(uid);
         if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });
         const body = await readJsonBody(request);
-        const marketCategory = body.marketCategory === "FUTURES" ? "FUTURES" : "SPOT";
         const symbol = validateSymbol(body.symbol);
-        const side = body.side === "SELL" || body.side === "SHORT" ? "SELL" : body.side === "BUY" || body.side === "LONG" ? "BUY" : null;
+        const side =
+          body.side === "SELL" || body.side === "SHORT"
+            ? "SELL"
+            : body.side === "BUY" || body.side === "LONG"
+            ? "BUY"
+            : null;
         if (!side) return jsonResponse(request, env, 400, { error: "side must be BUY/LONG or SELL/SHORT." });
 
         const rawType = String(body.type || "MARKET").toUpperCase();
         const type =
-          rawType === "LIMIT" || rawType === "STOP_LOSS_LIMIT" || rawType === "STOP" ? rawType : "MARKET";
+          rawType === "LIMIT" ||
+          rawType === "STOP_LOSS_LIMIT" ||
+          rawType === "STOP" ||
+          rawType === "STOP_MARKET" ||
+          rawType === "TAKE_PROFIT_MARKET"
+            ? rawType
+            : "MARKET";
+
         let quantity = Number(body.quantity || 0);
         const notionalUsdt = Number(body.notionalUsdt || 0);
-        const minNotional = marketCategory === "FUTURES" ? 5 : 10;
+        const minNotional = 5;
         const price = body.price !== undefined && Number(body.price) > 0 ? Number(body.price) : undefined;
         const stopPrice = body.stopPrice !== undefined && Number(body.stopPrice) > 0 ? Number(body.stopPrice) : undefined;
-        const leverage = Math.min(20, Math.max(1, Math.round(Number(body.leverage || 3))));
+        const stopLoss = body.stopLoss !== undefined && Number(body.stopLoss) > 0 ? Number(body.stopLoss) : undefined;
+        const takeProfit = body.takeProfit !== undefined && Number(body.takeProfit) > 0 ? Number(body.takeProfit) : undefined;
+        const leverage = Math.min(20, Math.max(1, Math.round(Number(body.leverage || 5))));
         const marginType = body.marginType === "CROSSED" ? "CROSSED" : "ISOLATED";
         const reduceOnly = body.reduceOnly === true;
 
         if ((!Number.isFinite(quantity) || quantity <= 0) && Number.isFinite(notionalUsdt) && notionalUsdt >= minNotional) {
           const refPrice =
-            price ||
-            (marketCategory === "FUTURES"
-              ? (await binanceClient.getFutures24hTickers([symbol], creds.environment))[0]?.lastPrice
-              : (await binanceClient.get24hTickers([symbol], creds.environment))[0]?.lastPrice) ||
-            0;
+            price || (await binanceClient.getFutures24hTickers([symbol], creds.environment))[0]?.lastPrice || 0;
           if (refPrice > 0) quantity = notionalUsdt / refPrice;
         }
         if (!Number.isFinite(quantity) || quantity <= 0) {
           return jsonResponse(request, env, 400, {
-            error: `Provide positive quantity or notionalUsdt >= ${minNotional}.`,
+            error: `Provide positive quantity or Futures notionalUsdt >= ${minNotional}.`,
           });
         }
 
-        const check = await binanceClient.verifySpotAccountAndPermissions(
+        const check = await binanceClient.verifyFuturesAccountAndPermissions(
           creds.apiKey,
           creds.apiSecret,
           creds.environment
@@ -406,32 +452,28 @@ export default {
         if (!check.restrictions.withdrawalsDisabled) {
           return jsonResponse(request, env, 403, { error: "Binance key failed no-withdrawal safety check." });
         }
-        if (marketCategory === "SPOT" && !check.restrictions.spotEnabled) {
-          return jsonResponse(request, env, 403, { error: "Binance key does not have Spot trading enabled." });
+        if (!check.restrictions.futuresEnabled) {
+          return jsonResponse(request, env, 403, { error: "Binance key does not have USD-M Futures enabled." });
         }
 
-        const result =
-          marketCategory === "FUTURES"
-            ? await binanceClient.placeFuturesOrder(creds.apiKey, creds.apiSecret, creds.environment, {
-                symbol,
-                side,
-                type: type === "STOP_LOSS_LIMIT" ? "STOP" : (type as "MARKET" | "LIMIT" | "STOP"),
-                quantity,
-                price,
-                stopPrice,
-                leverage,
-                marginType,
-                reduceOnly,
-              })
-            : await binanceClient.placeSpotOrder(creds.apiKey, creds.apiSecret, creds.environment, {
-                symbol,
-                side,
-                type: type === "STOP" ? "STOP_LOSS_LIMIT" : (type as "MARKET" | "LIMIT" | "STOP_LOSS_LIMIT"),
-                quantity,
-                price,
-                stopPrice,
-              });
-        return jsonResponse(request, env, 200, { environment: creds.environment, marketCategory, order: result });
+        const result = await binanceClient.placeFuturesOrder(creds.apiKey, creds.apiSecret, creds.environment, {
+          symbol,
+          side,
+          type: type as "MARKET" | "LIMIT" | "STOP_LOSS_LIMIT" | "STOP" | "STOP_MARKET" | "TAKE_PROFIT_MARKET",
+          quantity,
+          price,
+          stopPrice,
+          stopLoss,
+          takeProfit,
+          leverage,
+          marginType,
+          reduceOnly,
+        });
+        return jsonResponse(request, env, 200, {
+          environment: creds.environment,
+          marketCategory: "FUTURES",
+          order: result,
+        });
       }
 
       if (method === "DELETE" && path === "/api/binance/order") {
@@ -439,14 +481,16 @@ export default {
         if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });
         const symbol = validateSymbol(url.searchParams.get("symbol"));
         const orderId = String(url.searchParams.get("orderId") || "").trim();
-        const market = url.searchParams.get("market") === "FUTURES" ? "FUTURES" : "SPOT";
         if (!/^[0-9]{1,30}$/.test(orderId)) {
           return jsonResponse(request, env, 400, { error: "Valid numeric orderId query param required." });
         }
-        const canceled =
-          market === "FUTURES"
-            ? await binanceClient.cancelFuturesOrder(creds.apiKey, creds.apiSecret, creds.environment, symbol, orderId)
-            : await binanceClient.cancelOrder(creds.apiKey, creds.apiSecret, creds.environment, symbol, orderId);
+        const canceled = await binanceClient.cancelFuturesOrder(
+          creds.apiKey,
+          creds.apiSecret,
+          creds.environment,
+          symbol,
+          orderId
+        );
         return jsonResponse(request, env, 200, canceled);
       }
 
@@ -455,15 +499,17 @@ export default {
         if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });
         const symbol = validateSymbol(url.searchParams.get("symbol") || "BTCUSDT");
         const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 40)));
-        const market = url.searchParams.get("market") === "FUTURES" ? "FUTURES" : "SPOT";
-        const trades =
-          market === "FUTURES"
-            ? await binanceClient.getFuturesTrades(creds.apiKey, creds.apiSecret, creds.environment, symbol, limit)
-            : await binanceClient.getMyTrades(creds.apiKey, creds.apiSecret, creds.environment, symbol, limit);
-        return jsonResponse(request, env, 200, { environment: creds.environment, market, symbol, trades });
+        const trades = await binanceClient.getFuturesTrades(
+          creds.apiKey,
+          creds.apiSecret,
+          creds.environment,
+          symbol,
+          limit
+        );
+        return jsonResponse(request, env, 200, { environment: creds.environment, market: "FUTURES", symbol, trades });
       }
 
-      // --- Autonomous AI & Engine Endpoints ---
+      // --- Autonomous AI & Engine Endpoints (USD-M Futures Only) ---
       if (method === "POST" && path === "/api/v1/ai/test-connection") {
         const model = GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen");
         const agent = new GeminiAgentClient(
@@ -530,8 +576,7 @@ export default {
           ? body.symbols.map((s) => validateSymbol(s)).slice(0, 6)
           : ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
         const allocatedCapitalUsdt = Math.max(0, Number(body.allocatedCapitalUsdt || 0));
-        const marketCategory = body.marketCategory === "FUTURES" ? "FUTURES" : "SPOT";
-        const futuresLeverage = marketCategory === "FUTURES" ? Math.min(20, Math.max(1, Math.round(Number(body.futuresLeverage || 3)))) : 1;
+        const futuresLeverage = Math.min(20, Math.max(1, Math.round(Number(body.futuresLeverage || 5))));
         const runtime = await vault.getEngineRuntime(uid);
         const requestedMode =
           body.tradingMode === "TESTNET" || body.tradingMode === "LIVE" || body.tradingMode === "PAPER"
@@ -541,21 +586,34 @@ export default {
           runtime.status === "EMERGENCY_HALT"
             ? "EMERGENCY_HALT"
             : body.engineRunning === true || runtime.status === "RUNNING"
-              ? "RUNNING"
-              : "STOPPED";
+            ? "RUNNING"
+            : "STOPPED";
         const envMode: BinanceEnvironment = requestedMode === "TESTNET" ? "TESTNET" : "MAINNET";
 
-        const tickers =
-          marketCategory === "FUTURES"
-            ? await binanceClient.getFutures24hTickers(symbols, envMode)
-            : await binanceClient.get24hTickers(symbols, envMode);
+        const [tickers, fundingList] = await Promise.all([
+          binanceClient.getFutures24hTickers(symbols, envMode),
+          binanceClient.getFuturesFundingRates(symbols, envMode).catch(() => []),
+        ]);
+        const fundingMap = new Map(fundingList.map((f) => [f.symbol, f.fundingRatePct]));
+
         const snapshots = await Promise.all(
           tickers.map(async (t) => {
-            const klines =
-              marketCategory === "FUTURES"
-                ? await binanceClient.getFuturesKlines(t.symbol, "1h", 80, envMode)
-                : await binanceClient.getKlines(t.symbol, "1h", 80, envMode);
-            return buildTechnicalSnapshot(t.symbol, klines, t.priceChangePercent, t.quoteVolume);
+            const [klines1h, klines4h] = await Promise.all([
+              binanceClient.getFuturesKlines(t.symbol, "1h", 80, envMode),
+              binanceClient.getFuturesKlines(t.symbol, "4h", 60, envMode).catch(() => []),
+            ]);
+            const htfBias =
+              klines4h.length >= 25
+                ? buildTechnicalSnapshot(t.symbol, klines4h, t.priceChangePercent, t.quoteVolume).trendBias
+                : "NEUTRAL";
+            return buildTechnicalSnapshot(
+              t.symbol,
+              klines1h,
+              t.priceChangePercent,
+              t.quoteVolume,
+              htfBias,
+              fundingMap.get(t.symbol) ?? 0
+            );
           })
         );
 
@@ -570,10 +628,9 @@ export default {
           allocatedCapitalUsdt,
           usedCapitalUsdt: runtime.allocatedUsedUsdt,
           openPositionSymbols: [],
-          recentPerformanceSummary: `Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
+          recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
           minConfidence: Number(body.minConfidence || 0.7),
           allowNoTrade: body.allowNoTrade !== false,
-          marketCategory,
           futuresLeverage,
         });
 
@@ -583,12 +640,12 @@ export default {
             allocatedCapitalUsdt,
             tradingMode: requestedMode,
             liveModeUnlocked: body.liveModeUnlocked === true,
-            marketCategory,
+            marketCategory: "FUTURES",
             futuresLeverage,
             maxRiskPerTradePct: Number(body.maxRiskPerTradePct || 1.5),
             maxDailyLossPct: Number(body.maxDailyLossPct || 5.0),
             maxOpenPositions: Number(body.maxOpenPositions || 4),
-            maxExposurePct: Number(body.maxExposurePct || 60.0),
+            maxExposurePct: Number(body.maxExposurePct || 80.0),
             minRiskRewardRatio: Number(body.minRiskRewardRatio || 1.5),
           },
           {
@@ -605,7 +662,7 @@ export default {
         runtime.activeMode = requestedMode;
         runtime.cycleCount += 1;
         runtime.lastCycleTimestampMs = Date.now();
-        runtime.lastActionSummary = `${decision.action} ${decision.symbol} via ${modelUsed} (${validation.approved ? "APPROVED" : "BLOCKED"})`;
+        runtime.lastActionSummary = `${decision.action} ${decision.symbol} (${validation.effectiveLeverage}x) via ${modelUsed} (${validation.approved ? "APPROVED" : "BLOCKED"})`;
         await vault.saveEngineRuntime(runtime);
 
         return jsonResponse(request, env, 200, {
@@ -613,6 +670,8 @@ export default {
           approved: validation.approved,
           reason: validation.reason,
           modelUsed,
+          computedNotionalUsdt: validation.computedOrderNotionalUsdt,
+          effectiveLeverage: validation.effectiveLeverage,
         });
       }
 
@@ -624,22 +683,32 @@ export default {
           if (!creds) {
             return jsonResponse(request, env, 400, {
               started: false,
-              message: "Connect Binance Spot credentials before starting Testnet/Live engine.",
+              message: "Connect Binance USD-M Futures credentials before starting Testnet/Live engine.",
             });
           }
-          await binanceClient.verifySpotAccountAndPermissions(creds.apiKey, creds.apiSecret, creds.environment);
+          const check = await binanceClient.verifyFuturesAccountAndPermissions(
+            creds.apiKey,
+            creds.apiSecret,
+            creds.environment
+          );
+          if (!check.restrictions.futuresEnabled) {
+            return jsonResponse(request, env, 403, {
+              started: false,
+              message: check.restrictions.futuresRestrictionReason || "Binance USD-M Futures trading is disabled.",
+            });
+          }
         } else {
-          await binanceClient.get24hTickers(["BTCUSDT"], "MAINNET");
+          await binanceClient.getFutures24hTickers(["BTCUSDT"], "MAINNET");
         }
         const runtime = await vault.getEngineRuntime(uid);
         runtime.status = "RUNNING";
         runtime.activeMode = mode;
         runtime.lastCycleTimestampMs = Date.now();
-        runtime.lastActionSummary = `Worker engine verified and set to RUNNING (${mode}).`;
+        runtime.lastActionSummary = `Worker USD-M Futures engine verified and set to RUNNING (${mode}).`;
         await vault.saveEngineRuntime(runtime);
         return jsonResponse(request, env, 200, {
           started: true,
-          message: `Cloudflare Worker engine active in ${mode} mode.`,
+          message: `Cloudflare Worker USD-M Futures engine active in ${mode} mode.`,
         });
       }
 
@@ -648,7 +717,7 @@ export default {
         const runtime = await vault.getEngineRuntime(uid);
         runtime.status = emergency ? "EMERGENCY_HALT" : "STOPPED";
         runtime.lastActionSummary = emergency
-          ? "EMERGENCY STOP activated: automated execution halted."
+          ? "EMERGENCY STOP activated: automated Futures execution halted."
           : "STOP AI activated.";
         await vault.saveEngineRuntime(runtime);
         return jsonResponse(request, env, 200, {
@@ -670,7 +739,7 @@ export default {
         const takeProfitPct = Math.min(40, Math.max(1.0, Number(body.takeProfitPct || 4.5)));
         const strategyName = String(body.strategyName || "EMA 9/21").slice(0, 80);
 
-        const candles = await binanceClient.getKlines(symbol, timeframe, 300, "MAINNET");
+        const candles = await binanceClient.getFuturesKlines(symbol, timeframe, 300, "MAINNET");
         const report = runWalkForwardBacktest(candles, {
           strategyName,
           symbol,
@@ -696,7 +765,7 @@ export default {
 
   async scheduled(_event: ScheduledEventLike, env: WorkerEnv, ctx: ExecutionContextLike): Promise<void> {
     ctx.waitUntil(
-      binanceClient.get24hTickers(["BTCUSDT"], "MAINNET").catch(() => {
+      binanceClient.getFutures24hTickers(["BTCUSDT"], "MAINNET").catch(() => {
         // Non-fatal free-tier cron heartbeat
       })
     );

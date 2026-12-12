@@ -85,7 +85,7 @@ fun MarketsExplorerScreen(
     }
   }
 
-  // Merge WebSocket watchlist tickers + full Binance Spot top explorer pairs without duplicates
+  // Merge WebSocket watchlist tickers + full Binance USD-M Futures explorer perpetuals without duplicates
   val combinedTickers = remember(tickers, explorerTickers) {
     val map = linkedMapOf<String, CachedTickerEntity>()
     tickers.forEach { map[it.symbol] = it }
@@ -127,7 +127,7 @@ fun MarketsExplorerScreen(
         Column {
           Text(strings.screenLiveMarkets, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
           Text(
-            "Binance Spot • $activeFeedHost (${combinedTickers.size} pairs)",
+            "Binance USD-M Futures • $activeFeedHost (${combinedTickers.size} perpetuals)",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary
           )
@@ -191,7 +191,7 @@ fun MarketsExplorerScreen(
     if (filtered.isEmpty()) {
       item {
         EmptyStatePanel(
-          title = "No matching Binance Spot pairs",
+          title = "No matching Binance USD-M Futures pairs",
           subtitle = "Adjust your search filter or refresh live market data.",
           actionLabel = "Refresh Live Tickers",
           onAction = onRefreshMarkets

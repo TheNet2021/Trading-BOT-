@@ -1,13 +1,13 @@
 import { AiDecision } from "./geminiAgent";
 
 export type TradingMode = "PAPER" | "TESTNET" | "LIVE";
-export type MarketCategory = "SPOT" | "FUTURES";
+export type MarketCategory = "FUTURES";
 
 export interface RiskConfig {
   allocatedCapitalUsdt: number;
   tradingMode: TradingMode;
   liveModeUnlocked: boolean;
-  marketCategory?: MarketCategory;
+  marketCategory?: "FUTURES" | string;
   futuresLeverage?: number;
   maxRiskPerTradePct: number;
   maxDailyLossPct: number;
@@ -31,6 +31,7 @@ export interface RiskValidationResult {
   computedOrderNotionalUsdt: number;
   computedQuantity: number;
   riskRewardRatio: number;
+  effectiveLeverage: number;
 }
 
 export class DeterministicRiskEngine {
@@ -41,10 +42,10 @@ export class DeterministicRiskEngine {
     nowMs = Date.now()
   ): RiskValidationResult {
     if (runtime.status === "EMERGENCY_HALT") {
-      return this.reject("Emergency stop is active; all automated orders are blocked.");
+      return this.reject("Emergency stop is active; all automated Futures orders are blocked.");
     }
     if (runtime.status !== "RUNNING") {
-      return this.reject("Trading engine is STOPPED; start engine before automated execution.");
+      return this.reject("Trading engine is STOPPED; start engine before automated Futures execution.");
     }
     if (config.tradingMode === "LIVE" && !config.liveModeUnlocked) {
       return this.reject("Live Autonomous mode is locked until explicitly unlocked by the user.");
@@ -52,117 +53,118 @@ export class DeterministicRiskEngine {
     if (decision.action === "NO_TRADE" || decision.action === "HOLD") {
       return {
         approved: false,
-        reason: `AI selected ${decision.action}; no order submitted.`,
+        reason: `AI selected ${decision.action}; no Futures order submitted.`,
         computedOrderNotionalUsdt: 0,
         computedQuantity: 0,
         riskRewardRatio: 0,
+        effectiveLeverage: 1,
       };
     }
 
-    const marketCategory: MarketCategory = config.marketCategory === "FUTURES" ? "FUTURES" : "SPOT";
-    const leverage = marketCategory === "FUTURES" ? Math.min(20, Math.max(1, config.futuresLeverage || 3)) : 1;
-    const minNotionalUsdt = marketCategory === "FUTURES" ? 5 : 10;
+    const leverage = Math.min(20, Math.max(1, Math.round(decision.recommendedLeverage || config.futuresLeverage || 5)));
+    const minNotionalUsdt = 5.0; // Binance USD-M Futures standard MIN_NOTIONAL
 
     const maxDailyLossUsdt = config.allocatedCapitalUsdt * (config.maxDailyLossPct / 100);
-    if (runtime.dailyPnlUsdt <= -maxDailyLossUsdt) {
+    if (config.allocatedCapitalUsdt > 0 && runtime.dailyPnlUsdt <= -maxDailyLossUsdt) {
       return this.reject(
         `Daily loss limit reached (${runtime.dailyPnlUsdt.toFixed(2)} USDT <= -${maxDailyLossUsdt.toFixed(2)} USDT).`
       );
     }
 
-    const isShortEntry = marketCategory === "FUTURES" && (decision.action === "SELL" || decision.action === "SHORT");
+    const isShortEntry = decision.action === "SELL" || decision.action === "SHORT";
     const isLongEntry = decision.action === "BUY" || decision.action === "LONG";
 
-    if (isLongEntry || isShortEntry) {
-      if (runtime.openPositionsCount >= config.maxOpenPositions) {
-        return this.reject(`Max open positions reached (${config.maxOpenPositions}).`);
+    if (!isLongEntry && !isShortEntry) {
+      return this.reject(`Unsupported Futures action: ${decision.action}`);
+    }
+
+    if (runtime.openPositionsCount >= config.maxOpenPositions) {
+      return this.reject(`Max open Futures positions reached (${config.maxOpenPositions}).`);
+    }
+    if (runtime.openSymbols.includes(decision.symbol)) {
+      return this.reject(`Duplicate position guard: ${decision.symbol} Futures position is already open.`);
+    }
+    const lastOrderTs = runtime.recentOrderTimestampsMs[decision.symbol] || 0;
+    if (nowMs - lastOrderTs < 60_000) {
+      return this.reject(`Duplicate order cooldown active for ${decision.symbol}.`);
+    }
+
+    if (decision.entryPrice <= 0 || decision.stopLoss <= 0 || decision.takeProfit <= 0) {
+      return this.reject("Invalid entryPrice, stopLoss, or takeProfit (must be > 0).");
+    }
+
+    let riskPerUnit: number;
+    let rewardPerUnit: number;
+    if (isLongEntry) {
+      if (decision.stopLoss >= decision.entryPrice) {
+        return this.reject("Stop-loss must be strictly below entry price for Futures LONG.");
       }
-      if (runtime.openSymbols.includes(decision.symbol)) {
-        return this.reject(`Duplicate position guard: ${decision.symbol} is already open.`);
+      if (decision.takeProfit <= decision.entryPrice) {
+        return this.reject("Take-profit must be strictly above entry price for Futures LONG.");
       }
-      const lastOrderTs = runtime.recentOrderTimestampsMs[decision.symbol] || 0;
-      if (nowMs - lastOrderTs < 60_000) {
-        return this.reject(`Duplicate order cooldown active for ${decision.symbol}.`);
+      riskPerUnit = decision.entryPrice - decision.stopLoss;
+      rewardPerUnit = decision.takeProfit - decision.entryPrice;
+    } else {
+      if (decision.stopLoss <= decision.entryPrice) {
+        return this.reject("Stop-loss must be strictly above entry price for Futures SHORT.");
       }
-
-      if (decision.entryPrice <= 0 || decision.stopLoss <= 0 || decision.takeProfit <= 0) {
-        return this.reject("Invalid entryPrice, stopLoss, or takeProfit (must be > 0).");
+      if (decision.takeProfit >= decision.entryPrice) {
+        return this.reject("Take-profit must be strictly below entry price for Futures SHORT.");
       }
+      riskPerUnit = decision.stopLoss - decision.entryPrice;
+      rewardPerUnit = decision.entryPrice - decision.takeProfit;
+    }
 
-      let riskPerUnit: number;
-      let rewardPerUnit: number;
-      if (isLongEntry) {
-        if (decision.stopLoss >= decision.entryPrice) {
-          return this.reject("Stop-loss must be strictly below entry price for LONG/BUY.");
-        }
-        if (decision.takeProfit <= decision.entryPrice) {
-          return this.reject("Take-profit must be strictly above entry price for LONG/BUY.");
-        }
-        riskPerUnit = decision.entryPrice - decision.stopLoss;
-        rewardPerUnit = decision.takeProfit - decision.entryPrice;
-      } else {
-        if (decision.stopLoss <= decision.entryPrice) {
-          return this.reject("Stop-loss must be strictly above entry price for Futures SHORT.");
-        }
-        if (decision.takeProfit >= decision.entryPrice) {
-          return this.reject("Take-profit must be strictly below entry price for Futures SHORT.");
-        }
-        riskPerUnit = decision.stopLoss - decision.entryPrice;
-        rewardPerUnit = decision.entryPrice - decision.takeProfit;
-      }
-
-      const rr = rewardPerUnit / riskPerUnit;
-      if (rr < config.minRiskRewardRatio) {
-        return this.reject(
-          `Risk/Reward ${rr.toFixed(2)} below minimum threshold ${config.minRiskRewardRatio.toFixed(2)}.`
-        );
-      }
-
-      const maxRiskUsdt = config.allocatedCapitalUsdt * (config.maxRiskPerTradePct / 100);
-      const stopDistancePct = riskPerUnit / decision.entryPrice;
-      const riskSizedNotional = maxRiskUsdt / Math.max(stopDistancePct, 0.002);
-
-      const maxExposureUsdt = config.allocatedCapitalUsdt * leverage * (config.maxExposurePct / 100);
-      const remainingAllocation = Math.max(0, config.allocatedCapitalUsdt - runtime.allocatedUsedUsdt) * leverage;
-      const remainingExposure = Math.max(0, maxExposureUsdt - runtime.allocatedUsedUsdt);
-
-      const aiRequestedNotional =
-        config.allocatedCapitalUsdt * leverage * Math.min(Math.max(decision.positionFraction, 0.02), 0.5);
-
-      const cappedNotional = Math.min(
-        riskSizedNotional,
-        aiRequestedNotional,
-        remainingAllocation,
-        remainingExposure
+    const stopDistancePct = riskPerUnit / decision.entryPrice;
+    if (stopDistancePct < 0.0015) {
+      return this.reject(`Stop distance (${(stopDistancePct * 100).toFixed(2)}%) too tight for Futures execution.`);
+    }
+    // Prevent liquidation before SL is hit: SL distance must stay strictly inside 80% of 1/leverage
+    if (leverage > 1 && stopDistancePct >= 0.8 / leverage) {
+      return this.reject(
+        `Stop distance (${(stopDistancePct * 100).toFixed(2)}%) risks liquidation at ${leverage}x leverage. Tighten SL or lower leverage.`
       );
-
-      if (cappedNotional < minNotionalUsdt) {
-        return this.reject(
-          `Available capped notional (${cappedNotional.toFixed(2)} USDT) below ${minNotionalUsdt} USDT ${marketCategory} minimum.`
-        );
-      }
-
-      const quantity = Number((cappedNotional / decision.entryPrice).toFixed(6));
-      return {
-        approved: true,
-        reason: `All deterministic ${marketCategory} risk, margin, and R:R checks passed.`,
-        computedOrderNotionalUsdt: Number(cappedNotional.toFixed(2)),
-        computedQuantity: quantity,
-        riskRewardRatio: Number(rr.toFixed(2)),
-      };
     }
 
-    // Spot SELL validation: must already hold an open Spot position in that symbol (Spot-only, no shorting)
-    if (!runtime.openSymbols.includes(decision.symbol)) {
-      return this.reject(`Spot-only constraint: cannot SELL ${decision.symbol} without an open Spot holding.`);
+    const rr = rewardPerUnit / riskPerUnit;
+    if (rr < config.minRiskRewardRatio) {
+      return this.reject(
+        `Risk/Reward ${rr.toFixed(2)} below minimum threshold ${config.minRiskRewardRatio.toFixed(2)}.`
+      );
     }
 
+    const maxRiskUsdt = config.allocatedCapitalUsdt * (config.maxRiskPerTradePct / 100);
+    const riskSizedNotional = maxRiskUsdt / Math.max(stopDistancePct, 0.002);
+
+    const remainingMargin = Math.max(0, config.allocatedCapitalUsdt - runtime.allocatedUsedUsdt);
+    const remainingMarginNotional = remainingMargin * leverage;
+    const maxExposureMargin = config.allocatedCapitalUsdt * (config.maxExposurePct / 100);
+    const remainingExposureNotional = Math.max(0, maxExposureMargin - runtime.allocatedUsedUsdt) * leverage;
+
+    const aiRequestedNotional =
+      config.allocatedCapitalUsdt * leverage * Math.min(Math.max(decision.positionFraction, 0.05), 0.75);
+
+    const cappedNotional = Math.min(
+      riskSizedNotional,
+      aiRequestedNotional,
+      remainingMarginNotional,
+      remainingExposureNotional
+    );
+
+    if (cappedNotional < minNotionalUsdt) {
+      return this.reject(
+        `Available capped Futures notional (${cappedNotional.toFixed(2)} USDT @ ${leverage}x) below ${minNotionalUsdt} USDT minimum.`
+      );
+    }
+
+    const quantity = Number((cappedNotional / decision.entryPrice).toFixed(6));
     return {
       approved: true,
-      reason: "Spot exit approved.",
-      computedOrderNotionalUsdt: 0,
-      computedQuantity: 0,
-      riskRewardRatio: 1.0,
+      reason: `USD-M Futures ${isLongEntry ? "LONG" : "SHORT"} ${leverage}x risk, liquidation buffer, and R:R (${rr.toFixed(2)}) approved.`,
+      computedOrderNotionalUsdt: Number(cappedNotional.toFixed(2)),
+      computedQuantity: quantity,
+      riskRewardRatio: Number(rr.toFixed(2)),
+      effectiveLeverage: leverage,
     };
   }
 
@@ -173,6 +175,7 @@ export class DeterministicRiskEngine {
       computedOrderNotionalUsdt: 0,
       computedQuantity: 0,
       riskRewardRatio: 0,
+      effectiveLeverage: 1,
     };
   }
 }

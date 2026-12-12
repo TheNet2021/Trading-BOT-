@@ -65,7 +65,7 @@ fun CapitalManagementScreen(
   onToggleLiveUnlock: (Boolean) -> Unit,
   binanceConnected: Boolean,
   realBinanceFreeUsdt: Double,
-  realBinanceTotalSpotUsdt: Double,
+  realBinanceEquityUsdt: Double,
   onSyncFromBinance: () -> Unit,
   onResetToZero: () -> Unit,
   onOpenBinanceConnection: () -> Unit,
@@ -75,7 +75,6 @@ fun CapitalManagementScreen(
     mutableStateOf(if (tradingConfig.allocatedCapitalUsdt <= 0.0) "0" else "%.2f".format(tradingConfig.allocatedCapitalUsdt).trimEnd('0').trimEnd('.'))
   }
   var maxExposurePct by remember(tradingConfig.maxExposurePct) { mutableFloatStateOf(tradingConfig.maxExposurePct.toFloat()) }
-  var marketCategory by remember(tradingConfig.marketCategory) { mutableStateOf(if (tradingConfig.marketCategory == "FUTURES") "FUTURES" else "SPOT") }
   var futuresLeverage by remember(tradingConfig.futuresLeverage) { mutableStateOf(tradingConfig.futuresLeverage.toInt().coerceIn(1, 20)) }
   var futuresMarginType by remember(tradingConfig.futuresMarginType) { mutableStateOf(if (tradingConfig.futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED") }
 
@@ -90,21 +89,21 @@ fun CapitalManagementScreen(
 
     item {
       TerminalCard(borderColor = if (binanceConnected) ProfitEmerald.copy(alpha = 0.5f) else WarningAmber.copy(alpha = 0.45f)) {
-        Text("Real Binance Spot Balance", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Text("Real Binance USD-M Futures Balance", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         if (binanceConnected) {
-          MetricKeyValueRow("Free USDT", "$${"%,.2f".format(realBinanceFreeUsdt)}", ElectricBlue)
-          MetricKeyValueRow("Total Spot Equity", "$${"%,.2f".format(realBinanceTotalSpotUsdt)}", ProfitEmerald)
+          MetricKeyValueRow("Free Margin USDT", "$${"%,.2f".format(realBinanceFreeUsdt)}", ElectricBlue)
+          MetricKeyValueRow("Total Futures Equity", "$${"%,.2f".format(realBinanceEquityUsdt)}", ProfitEmerald)
           Button(
             onClick = onSyncFromBinance,
             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sync_real_binance_capital_button"),
             colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = DeepBlack),
             shape = RoundedCornerShape(14.dp)
           ) {
-            Text("Use Real Binance Free USDT ($${"%,.2f".format(realBinanceFreeUsdt)})", fontWeight = FontWeight.Bold)
+            Text("Use Real Futures Margin ($${"%,.2f".format(realBinanceFreeUsdt)})", fontWeight = FontWeight.Bold)
           }
         } else {
           Text(
-            "Binance Spot API is not linked yet. Default capital is $0.00 (no fake balances). Connect Binance or set Paper capital below.",
+            "Binance USD-M Futures API is not linked yet. Default capital is $0.00 (no fake balances). Connect Binance or set Paper Futures margin below.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
           )
@@ -141,7 +140,7 @@ fun CapitalManagementScreen(
               tradingConfig.copy(
                 allocatedCapitalUsdt = parsed.coerceIn(0.0, 10_000_000.0),
                 maxExposurePct = maxExposurePct.toDouble(),
-                marketCategory = marketCategory,
+                marketCategory = "FUTURES",
                 futuresLeverage = futuresLeverage.toLong(),
                 futuresMarginType = futuresMarginType
               )
@@ -161,28 +160,22 @@ fun CapitalManagementScreen(
 
     item {
       TerminalCard {
-        Text("Spot & USD-M Futures Defaults", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Text("USD-M Futures Margin & Leverage Defaults", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Text("Default Margin Mode & Leverage (1x–20x)", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          FilterChip(selected = marketCategory == "SPOT", onClick = { marketCategory = "SPOT" }, label = { Text("Spot") })
-          FilterChip(selected = marketCategory == "FUTURES", onClick = { marketCategory = "FUTURES" }, label = { Text("USD-M Futures") })
+          FilterChip(selected = futuresMarginType == "ISOLATED", onClick = { futuresMarginType = "ISOLATED" }, label = { Text("Isolated") })
+          FilterChip(selected = futuresMarginType == "CROSSED", onClick = { futuresMarginType = "CROSSED" }, label = { Text("Cross") })
         }
-        if (marketCategory == "FUTURES") {
-          Text("Default Futures Margin & Leverage", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = futuresMarginType == "ISOLATED", onClick = { futuresMarginType = "ISOLATED" }, label = { Text("Isolated") })
-            FilterChip(selected = futuresMarginType == "CROSSED", onClick = { futuresMarginType = "CROSSED" }, label = { Text("Cross") })
-          }
-          Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(1, 3, 5, 10, 20).forEach { lev ->
-              FilterChip(selected = futuresLeverage == lev, onClick = { futuresLeverage = lev }, label = { Text("${lev}x") })
-            }
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          listOf(1, 3, 5, 10, 20).forEach { lev ->
+            FilterChip(selected = futuresLeverage == lev, onClick = { futuresLeverage = lev }, label = { Text("${lev}x") })
           }
         }
         OutlinedButton(
           onClick = {
             onSaveConfig(
               tradingConfig.copy(
-                marketCategory = marketCategory,
+                marketCategory = "FUTURES",
                 futuresLeverage = futuresLeverage.toLong(),
                 futuresMarginType = futuresMarginType
               )
@@ -190,7 +183,7 @@ fun CapitalManagementScreen(
           },
           modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_futures_defaults_button")
         ) {
-          Text("Apply Market & Leverage Defaults")
+          Text("Apply Futures Leverage Defaults")
         }
       }
     }
@@ -416,7 +409,7 @@ fun SettingsScreen(
 
     item {
       TerminalCard {
-        MetricKeyValueRow("Architecture", "Binance Spot • Firebase AI Logic", ElectricBlue)
+        MetricKeyValueRow("Architecture", "Binance USD-M Futures • Firebase AI Logic", ElectricBlue)
         MetricKeyValueRow("Security", "App Check + Zero Keys in APK", ProfitEmerald)
         OutlinedButton(
           onClick = onSignOut,

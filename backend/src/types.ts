@@ -44,8 +44,10 @@ export interface StoredBinanceStatus {
   environment: BinanceEnvironment | "PAPER";
   maskedApiKey: string;
   spotPermissionVerified: boolean;
-  futuresPermissionVerified?: boolean;
+  futuresPermissionVerified: boolean;
   withdrawalsDisabledVerified: boolean;
+  walletBalanceUsdt?: number;
+  availableMarginUsdt?: number;
   storageBackend: "KV_ENCRYPTED" | "WORKER_SECRETS" | "MEMORY_EPHEMERAL" | "NONE";
   lastSyncMessage: string;
   updatedAtIso: string;

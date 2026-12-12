@@ -237,7 +237,7 @@ private fun AuthenticatedAppShell(
   val binanceBalances by vm.binanceBalances.collectAsStateWithLifecycle()
   val futuresAccount by vm.futuresAccount.collectAsStateWithLifecycle()
   val realBinanceFreeUsdt by vm.realBinanceFreeUsdt.collectAsStateWithLifecycle()
-  val realBinanceTotalSpotUsdt by vm.realBinanceTotalSpotUsdt.collectAsStateWithLifecycle()
+  val realBinanceEquityUsdt by vm.realBinanceEquityUsdt.collectAsStateWithLifecycle()
   val lastMarketSyncMs by vm.lastMarketSyncMs.collectAsStateWithLifecycle()
   val isWebSocketConnected by vm.isWebSocketConnected.collectAsStateWithLifecycle()
 
@@ -436,7 +436,7 @@ private fun AuthenticatedAppShell(
                         decisions = decisions,
                         tickers = tickers,
                         realBinanceFreeUsdt = realBinanceFreeUsdt,
-                        realBinanceTotalSpotUsdt = realBinanceTotalSpotUsdt,
+                        realBinanceEquityUsdt = realBinanceEquityUsdt,
                         lastMarketSyncMs = lastMarketSyncMs,
                         isWebSocketConnected = isWebSocketConnected,
                         currencyDisplay = currencyDisplay,
@@ -448,7 +448,7 @@ private fun AuthenticatedAppShell(
                         onStopAi = { vm.stopAiEngine(false) },
                         onEmergencyStop = { vm.stopAiEngine(true) },
                         onSelectMode = { mode -> vm.updateTradingConfig(tradingConfig.copy(tradingMode = mode)) },
-                        onSelectMarketCategory = { cat -> vm.updateTradingConfig(tradingConfig.copy(marketCategory = cat)) },
+                        onSelectLeverage = { lev -> vm.setFuturesLeverage(selectedSymbol, lev, tradingConfig.futuresMarginType) },
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
                         onSyncRealCapital = { vm.syncAllocatedCapitalToRealBinance() },
                         onResetCapital = { vm.resetAllocatedCapitalToZero() },
@@ -496,7 +496,7 @@ private fun AuthenticatedAppShell(
                         onCreateAlert = { px, cond, note -> vm.createPriceAlert(selectedSymbol, px, cond, note) },
                         onOpenTradeTerminal = { navigateSingleTop("trade") },
                         onAskAiAboutCoin = {
-                          vm.askAiAgent("Provide a crisp multi-timeframe technical & risk assessment for $selectedSymbol Spot right now.")
+                          vm.askAiAgent("Provide a crisp multi-timeframe USD-M Perpetual technical & risk assessment for $selectedSymbol (LONG vs SHORT, key S/R, and R:R).")
                           navigateSingleTop("agent")
                         }
                       )
@@ -511,6 +511,7 @@ private fun AuthenticatedAppShell(
                         explorerTickers = explorerTickers,
                         orderBook = orderBook,
                         recentTrades = recentTrades,
+                        fundingRates = fundingRates,
                         tradingConfig = tradingConfig,
                         engineState = engine,
                         positions = positions,
@@ -518,8 +519,8 @@ private fun AuthenticatedAppShell(
                         trades = trades,
                         isBusy = isBusy,
                         onSelectSymbolAndInterval = { sym, tf -> vm.selectSymbolAndInterval(sym, tf) },
-                        onPlaceOrder = { sym, side, type, notional, limit, stop, sl, tp, mkt, lev, mgn, red ->
-                          vm.placeManualSpotOrder(sym, side, type, notional, limit, stop, sl, tp, mkt, lev, mgn, red)
+                        onPlaceOrder = { sym, side, type, notional, limit, stop, sl, tp, lev, mgn, red ->
+                          vm.placeManualFuturesOrder(sym, side, type, notional, limit, stop, sl, tp, lev, mgn, red)
                         },
                         onSetFuturesLeverage = { sym, lev, mgn -> vm.setFuturesLeverage(sym, lev, mgn) },
                         onCancelOrder = { id -> vm.cancelOpenOrder(id) },
@@ -532,6 +533,7 @@ private fun AuthenticatedAppShell(
                         engineState = engine,
                         indicatorSnapshot = indicatorSnapshot,
                         volatility = volatilitySnapshot,
+                        fundingRate = fundingRates.firstOrNull { it.symbol.equals(selectedSymbol, ignoreCase = true) },
                         decisions = decisions,
                         aiStreamState = aiStreamState,
                         chatHistory = chatHistory,
@@ -557,7 +559,7 @@ private fun AuthenticatedAppShell(
                         trades = trades,
                         tickers = tickers,
                         realBinanceFreeUsdt = realBinanceFreeUsdt,
-                        realBinanceTotalSpotUsdt = realBinanceTotalSpotUsdt,
+                        realBinanceEquityUsdt = realBinanceEquityUsdt,
                         currencyDisplay = currencyDisplay,
                         isBusy = isBusy,
                         strings = strings,
@@ -644,7 +646,7 @@ private fun AuthenticatedAppShell(
                         diagnostics = binanceDiagnostics,
                         isBusy = isBusy,
                         strings = strings,
-                        onConnectBinance = { key, sec, env -> vm.connectBinanceSpot(key, sec, env) },
+                        onConnectBinance = { key, sec, env -> vm.connectBinanceFutures(key, sec, env) },
                         onDisconnectBinance = { vm.disconnectBinance() },
                         onSyncBalances = { vm.syncBinanceBalances() },
                         onRunDiagnostics = { vm.runBinanceDiagnostics() },
@@ -669,7 +671,7 @@ private fun AuthenticatedAppShell(
                         onToggleLiveUnlock = { unlocked -> vm.setLiveModeUnlocked(unlocked) },
                         binanceConnected = binanceStatus.connected,
                         realBinanceFreeUsdt = realBinanceFreeUsdt,
-                        realBinanceTotalSpotUsdt = realBinanceTotalSpotUsdt,
+                        realBinanceEquityUsdt = realBinanceEquityUsdt,
                         onSyncFromBinance = { vm.syncAllocatedCapitalToRealBinance() },
                         onResetToZero = { vm.resetAllocatedCapitalToZero() },
                         onOpenBinanceConnection = { navController.navigate("binance") },

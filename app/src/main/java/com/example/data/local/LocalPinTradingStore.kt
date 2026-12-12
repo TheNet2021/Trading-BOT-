@@ -79,7 +79,7 @@ object LocalPinTradingStore {
       minRiskRewardRatio = cfg.minRiskRewardRatio.coerceIn(1.0, 10.0),
       stopLossDefaultPct = cfg.stopLossDefaultPct.coerceIn(0.3, 15.0),
       takeProfitDefaultPct = cfg.takeProfitDefaultPct.coerceIn(0.5, 50.0),
-      marketCategory = if (cfg.marketCategory == "FUTURES") "FUTURES" else "SPOT",
+      marketCategory = "FUTURES",
       futuresLeverage = cfg.futuresLeverage.coerceIn(1L, 20L),
       futuresMarginType = if (cfg.futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED",
       watchlistPairs = cfg.watchlistPairs.ifEmpty { listOf("BTCUSDT") }.take(15),
@@ -169,9 +169,8 @@ object LocalPinTradingStore {
   }
 
   fun closePositionAndRecordTrade(position: SpotPosition, exitPrice: Double, terminalStatus: String): Double {
-    val isFutures = position.marketCategory == "FUTURES"
     val isShort = position.positionSide.equals("SHORT", ignoreCase = true)
-    val feeRate = if (isFutures) 0.0004 else 0.001
+    val feeRate = 0.0004
     val fee = (position.quantity * exitPrice) * feeRate
     val grossPnl = if (isShort) {
       (position.entryPrice - exitPrice) * position.quantity
@@ -220,6 +219,13 @@ object LocalPinTradingStore {
         val upd = map[p.id] ?: return@map p
         p.copy(currentPrice = upd.second, unrealizedPnlUsdt = upd.third, updatedAt = now)
       }
+    }
+  }
+
+  fun updatePositionStopLoss(positionId: String, newStopLoss: Double) {
+    val now = Timestamp.now()
+    positions.update { list ->
+      list.map { p -> if (p.id == positionId) p.copy(stopLoss = newStopLoss, updatedAt = now) else p }
     }
   }
 
@@ -314,7 +320,7 @@ object LocalPinTradingStore {
         strategy.copy(
           id = newId("str"),
           userId = LocalPinSession.LOCAL_PIN_USER_ID,
-          name = strategy.name.take(80).ifBlank { "Custom Spot Strategy" },
+          name = strategy.name.take(80).ifBlank { "Custom Futures Strategy" },
           createdAt = now,
           updatedAt = now
         )

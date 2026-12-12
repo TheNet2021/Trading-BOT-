@@ -34,7 +34,9 @@ export class FreePlanStorageVault {
     apiSecret: string,
     environment: BinanceEnvironment,
     balancesCount: number,
-    futuresEnabled = false
+    futuresEnabled = true,
+    walletBalanceUsdt = 0,
+    availableMarginUsdt = 0
   ): Promise<StoredBinanceStatus> {
     const masterSecret = this.env.CREDENTIAL_ENCRYPTION_KEY || "";
     const encryptedKey = await encryptCredentialSecret(apiKey, masterSecret);
@@ -49,19 +51,20 @@ export class FreePlanStorageVault {
     };
 
     const storageBackend = this.env.NEMOTRADE_KV ? "KV_ENCRYPTED" : "MEMORY_EPHEMERAL";
-    const capLabel = futuresEnabled ? "Spot & Futures" : "Spot-only";
     const status: StoredBinanceStatus = {
       userId: uid,
       connected: true,
       environment,
       maskedApiKey: maskApiKey(apiKey),
-      spotPermissionVerified: true,
+      spotPermissionVerified: false,
       futuresPermissionVerified: futuresEnabled,
       withdrawalsDisabledVerified: true,
+      walletBalanceUsdt: Number(walletBalanceUsdt.toFixed(4)),
+      availableMarginUsdt: Number(availableMarginUsdt.toFixed(4)),
       storageBackend,
       lastSyncMessage: this.env.NEMOTRADE_KV
-        ? `Verified ${capLabel} ${environment} connection (${balancesCount} active assets, AES-256-GCM KV).`
-        : `Verified ${capLabel} ${environment} (${balancesCount} assets). Bind NEMOTRADE_KV or set BINANCE_API_KEY Worker Secrets for permanent persistence.`,
+        ? `Verified USD-M Futures ${environment} (${balancesCount} assets, $${availableMarginUsdt.toFixed(2)} avail, AES-256-GCM KV).`
+        : `Verified USD-M Futures ${environment} (${balancesCount} assets, $${availableMarginUsdt.toFixed(2)} avail). Bind NEMOTRADE_KV for persistent storage.`,
       updatedAtIso: nowIso,
     };
 
@@ -102,7 +105,6 @@ export class FreePlanStorageVault {
       }
     }
 
-    // Fallback to encrypted Cloudflare Worker Secrets (zero KV required!)
     const secretKey = (this.env.BINANCE_API_KEY || "").trim();
     const secretVal = (this.env.BINANCE_API_SECRET || "").trim();
     if (secretKey && secretVal) {
@@ -122,7 +124,13 @@ export class FreePlanStorageVault {
   async getStatus(uid: string): Promise<StoredBinanceStatus> {
     if (this.env.NEMOTRADE_KV) {
       const raw = await this.env.NEMOTRADE_KV.get(`status:${uid}`);
-      if (raw) return JSON.parse(raw) as StoredBinanceStatus;
+      if (raw) {
+        const parsed = JSON.parse(raw) as StoredBinanceStatus;
+        return {
+          ...parsed,
+          futuresPermissionVerified: parsed.futuresPermissionVerified ?? parsed.connected,
+        };
+      }
     } else {
       const mem = memoryStatus.get(uid);
       if (mem) return mem;
@@ -138,10 +146,11 @@ export class FreePlanStorageVault {
         connected: true,
         environment: binEnv,
         maskedApiKey: maskApiKey(secretKey),
-        spotPermissionVerified: true,
+        spotPermissionVerified: false,
+        futuresPermissionVerified: true,
         withdrawalsDisabledVerified: true,
         storageBackend: "WORKER_SECRETS",
-        lastSyncMessage: `Configured via Cloudflare Worker Secrets (${binEnv}).`,
+        lastSyncMessage: `USD-M Futures configured via Cloudflare Worker Secrets (${binEnv}).`,
         updatedAtIso: new Date().toISOString(),
       };
     }
@@ -152,9 +161,10 @@ export class FreePlanStorageVault {
       environment: "PAPER",
       maskedApiKey: "",
       spotPermissionVerified: false,
+      futuresPermissionVerified: false,
       withdrawalsDisabledVerified: false,
       storageBackend: this.env.NEMOTRADE_KV ? "KV_ENCRYPTED" : "NONE",
-      lastSyncMessage: "No Binance Spot API credentials connected.",
+      lastSyncMessage: "No Binance USD-M Futures API credentials connected.",
       updatedAtIso: new Date().toISOString(),
     };
   }
@@ -186,7 +196,7 @@ export class FreePlanStorageVault {
       totalRealizedPnlUsdt: 0,
       openPositionsCount: 0,
       cycleCount: 0,
-      lastActionSummary: "Engine ready.",
+      lastActionSummary: "USD-M Futures AI Engine ready.",
       lastCycleTimestampMs: 0,
     };
   }

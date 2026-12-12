@@ -56,7 +56,7 @@ fun OrderBookAndTradesPanel(
 
     if (selectedTab == "BOOK") {
       if (orderBook == null || (orderBook.bids.isEmpty() && orderBook.asks.isEmpty())) {
-        Text("Loading real-time Binance Spot depth...", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+        Text("Loading real-time Binance USD-M Futures depth...", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
       } else {
         val topAsks = orderBook.asks.take(8).reversed()
         val topBids = orderBook.bids.take(8)
@@ -93,7 +93,7 @@ fun OrderBookAndTradesPanel(
       }
     } else {
       if (recentTrades.isEmpty()) {
-        Text("Loading recent Spot fills...", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+        Text("Loading recent Futures fills...", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
       } else {
         Row(
           modifier = Modifier.fillMaxWidth(),

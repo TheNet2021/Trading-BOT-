@@ -224,7 +224,7 @@ fun AuthScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Text(
-            text = "BINANCE SPOT • AI TERMINAL",
+            text = "BINANCE USD-M FUTURES • AI TERMINAL",
             style = MaterialTheme.typography.labelSmall,
             color = ElectricBlue,
             fontWeight = FontWeight.Bold
@@ -518,7 +518,7 @@ fun AuthScreen(
             .padding(14.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-          AuthPillarRow(icon = Icons.Default.Shield, title = strings.binanceSpotOnlyNote, tint = ProfitEmerald)
+          AuthPillarRow(icon = Icons.Default.Shield, title = strings.binanceFuturesOnlyNote, tint = ProfitEmerald)
           AuthPillarRow(icon = Icons.Default.Lock, title = strings.aiAgentSecurityNote, tint = ElectricPurple)
           AuthPillarRow(icon = Icons.Default.VerifiedUser, title = strings.liveLockedNotice, tint = ElectricBlue)
         }

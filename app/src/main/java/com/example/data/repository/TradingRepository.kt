@@ -106,7 +106,8 @@ class TradingRepository(
   fun observeTradingConfig(userId: String): Flow<TradingConfig> =
     if (LocalPinSession.isLocalUser(userId) || db == null) LocalPinTradingStore.tradingConfig
     else userDoc(userId).collection("configs").document("trading").snapshots().map { snap ->
-      snap.toObject(TradingConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: TradingConfig(userId = userId)
+      val raw = snap.toObject(TradingConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: TradingConfig(userId = userId)
+      raw.copy(marketCategory = "FUTURES")
     }
 
   fun observeAiConfig(userId: String): Flow<AiConfig> =
@@ -194,7 +195,7 @@ class TradingRepository(
         "stopLossDefaultPct" to config.stopLossDefaultPct.coerceIn(0.3, 15.0),
         "takeProfitDefaultPct" to config.takeProfitDefaultPct.coerceIn(0.5, 50.0),
         "stopSafetyPolicy" to config.stopSafetyPolicy,
-        "marketCategory" to if (config.marketCategory == "FUTURES") "FUTURES" else "SPOT",
+        "marketCategory" to "FUTURES",
         "futuresLeverage" to config.futuresLeverage.coerceIn(1L, 20L),
         "futuresMarginType" to if (config.futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED",
         "watchlistPairs" to config.watchlistPairs.ifEmpty { listOf("BTCUSDT") }.take(15),
@@ -404,9 +405,8 @@ class TradingRepository(
     return try {
       val uid = requireUserId()
       check(uid == userId)
-      val isFutures = position.marketCategory == "FUTURES"
       val isShort = position.positionSide.equals("SHORT", ignoreCase = true)
-      val feeRate = if (isFutures) 0.0004 else 0.001
+      val feeRate = 0.0004
       val fee = (position.quantity * exitPrice) * feeRate
       val grossPnl = if (isShort) {
         (position.entryPrice - exitPrice) * position.quantity
@@ -480,6 +480,30 @@ class TradingRepository(
         )
       }
       batch.commit().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updatePositionStopLoss(userId: String, positionId: String, newStopLoss: Double): Result<Unit> {
+    if (LocalPinSession.isLocalUser(userId)) {
+      LocalPinTradingStore.updatePositionStopLoss(positionId, newStopLoss)
+      return Result.success(Unit)
+    }
+    val path = "users/$userId/positions/$positionId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId)
+      userDoc(uid).collection("positions").document(positionId).update(
+        mapOf(
+          "stopLoss" to newStopLoss,
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      ).await()
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e

@@ -61,13 +61,13 @@ private data class ProToolMeta(
 )
 
 private val ALL_15_TOOLS = listOf(
-  ProToolMeta(1, "Position Size Calculator", "RISK", "Size Spot orders strictly by % risk & stop-loss distance."),
+  ProToolMeta(1, "Position Size Calculator", "RISK", "Size USD-M Futures orders strictly by % risk & stop-loss distance."),
   ProToolMeta(2, "Profit & Loss Calculator", "PNL", "Gross, fee-adjusted net profit and ROE% simulation."),
   ProToolMeta(3, "Risk / Reward Calculator", "RISK", "Compute R:R multiple and minimum break-even win rate."),
   ProToolMeta(4, "Compound Interest Simulator", "GROWTH", "Project multi-month equity compounding with deposits."),
-  ProToolMeta(5, "Trading Fee Estimator", "FEES", "Calculate Binance Spot regular, VIP, and BNB-discount fees."),
-  ProToolMeta(6, "Liquidation Price Estimator", "RISK", "Reference Futures liquidation price vs 1x Spot safety."),
-  ProToolMeta(7, "Break-Even Price Calculator", "FEES", "Exact exit price needed to cover entry & exit Spot fees."),
+  ProToolMeta(5, "Trading Fee Estimator", "FEES", "Calculate Binance USD-M Futures regular, VIP, and BNB-discount fees."),
+  ProToolMeta(6, "Liquidation Price Estimator", "RISK", "Calculate exact USD-M Futures liquidation price by leverage."),
+  ProToolMeta(7, "Break-Even Price Calculator", "FEES", "Exact exit price needed to cover entry & exit Futures fees."),
   ProToolMeta(8, "Fibonacci Retracement Tool", "LEVELS", "Compute 0.236–1.618 swing retracement & extension targets."),
   ProToolMeta(9, "Support & Resistance Analyzer", "LIVE", "Live structural pivots, Bollinger bands & VWAP from klines."),
   ProToolMeta(10, "Volatility Analyzer", "LIVE", "ATR-14, ATR%, BB Width & annualized realized volatility."),
@@ -126,7 +126,7 @@ fun ToolsHubScreen(
           Spacer(Modifier.width(4.dp))
           Column {
             Text(tool.title, style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-            Text("${selectedSymbol} • Spot Reference ${if (livePrice > 0) "$${"%.4f".format(livePrice)}" else "--"}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text("${selectedSymbol} • Perp Reference ${if (livePrice > 0) "$${"%.4f".format(livePrice)}" else "--"}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
           }
         }
       }

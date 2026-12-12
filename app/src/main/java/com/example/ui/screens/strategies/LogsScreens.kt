@@ -95,7 +95,7 @@ fun TradingHistoryScreen(
         OutlinedTextField(
           value = symbolQuery,
           onValueChange = { symbolQuery = it },
-          label = { Text("Filter by Spot pair (e.g. BTCUSDT)") },
+          label = { Text("Filter by Futures pair (e.g. BTCUSDT)") },
           leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
           singleLine = true,
           shape = RoundedCornerShape(14.dp),

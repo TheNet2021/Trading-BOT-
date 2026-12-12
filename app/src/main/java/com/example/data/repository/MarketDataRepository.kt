@@ -6,6 +6,8 @@ import com.example.data.local.CachedTickerEntity
 import com.example.data.remote.NemotradeBackendApi
 import com.example.data.remote.NetworkFactory
 import com.example.domain.CandleBar
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,8 +24,6 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.Types
 import retrofit2.HttpException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -71,7 +71,7 @@ object BinanceStreamParser {
     interval: String,
     testnet: Boolean = false
   ): String {
-    val base = if (testnet) NetworkFactory.STREAM_TESTNET_BASE else NetworkFactory.STREAM_VISION_BASE
+    val base = if (testnet) NetworkFactory.STREAM_FUTURES_TESTNET else NetworkFactory.STREAM_FUTURES_MAINNET
     val cleanSymbols = (symbols + activeSymbol)
       .map { it.trim().lowercase() }
       .filter { it.length >= 5 }
@@ -189,7 +189,7 @@ class MarketDataRepository(
   private val _liveStreamTickMs = MutableStateFlow(0L)
   val liveStreamTickMs = _liveStreamTickMs.asStateFlow()
 
-  private val _activeFeedHost = MutableStateFlow("data-api.binance.vision")
+  private val _activeFeedHost = MutableStateFlow("fapi.binance.com")
   val activeFeedHost = _activeFeedHost.asStateFlow()
 
   private val _lastFeedError = MutableStateFlow<String?>(null)
@@ -224,7 +224,7 @@ class MarketDataRepository(
   ): Flow<Boolean> = flow {
     val cleanSymbols = symbols.ifEmpty { listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT") }
     val url = BinanceStreamParser.buildCombinedStreamUrl(cleanSymbols, activeSymbol, interval, testnet)
-    val streamHostLabel = if (testnet) "stream.testnet.binance.vision" else "data-stream.binance.vision"
+    val streamHostLabel = if (testnet) "stream.binancefuture.com" else "fstream.binance.com"
 
     var retryDelayMs = 2000L
     while (true) {
@@ -261,7 +261,7 @@ class MarketDataRepository(
 
           override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             _isWebSocketConnected.value = false
-            Log.w("MarketDataRepo", "Binance WebSocket error (${response?.code}): ${t.message}")
+            Log.w("MarketDataRepo", "Futures WebSocket error (${response?.code}): ${t.message}")
             socketClosedSignal.set(true)
           }
 
@@ -294,25 +294,29 @@ class MarketDataRepository(
     testnet: Boolean = false,
     backendFallback: (suspend () -> Pair<NemotradeBackendApi, Pair<String, String?>>)? = null
   ): Result<List<CachedTickerEntity>> {
-    val clean = symbols.ifEmpty { listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT") }
-    val jsonParam = clean.joinToString(prefix = "[", postfix = "]") { "\"$it\"" }
+    val clean = symbols.map { it.trim().uppercase() }.filter { it.length >= 5 }.ifEmpty {
+      listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
+    }
+    val wantedSet = clean.toSet()
 
     var lastException: Exception? = null
-    for ((host, api) in NetworkFactory.publicMarketApis(testnet = testnet)) {
+    for ((host, api) in NetworkFactory.publicFuturesApis(testnet = testnet)) {
       try {
-        val dtos = api.getTickers24h(jsonParam)
+        val dtos = api.getAllTickers24h()
         val now = System.currentTimeMillis()
-        val entities = dtos.map { dto ->
-          CachedTickerEntity(
-            symbol = dto.symbol,
-            lastPrice = dto.lastPrice.toDoubleOrNull() ?: 0.0,
-            priceChangePercent = dto.priceChangePercent.toDoubleOrNull() ?: 0.0,
-            quoteVolume = dto.quoteVolume.toDoubleOrNull() ?: 0.0,
-            highPrice = dto.highPrice.toDoubleOrNull() ?: 0.0,
-            lowPrice = dto.lowPrice.toDoubleOrNull() ?: 0.0,
-            updatedAtMs = now
-          )
-        }
+        val entities = dtos
+          .filter { wantedSet.contains(it.symbol.uppercase()) }
+          .map { dto ->
+            CachedTickerEntity(
+              symbol = dto.symbol.uppercase(),
+              lastPrice = dto.lastPrice.toDoubleOrNull() ?: 0.0,
+              priceChangePercent = dto.priceChangePercent.toDoubleOrNull() ?: 0.0,
+              quoteVolume = dto.quoteVolume.toDoubleOrNull() ?: 0.0,
+              highPrice = dto.highPrice.toDoubleOrNull() ?: 0.0,
+              lowPrice = dto.lowPrice.toDoubleOrNull() ?: 0.0,
+              updatedAtMs = now
+            )
+          }
         entities.forEach { memoryTickers[it.symbol] = it }
         _liveTickers.value = memoryTickers.values.sortedByDescending { it.quoteVolume }
         _liveStreamTickMs.value = now
@@ -338,7 +342,8 @@ class MarketDataRepository(
           bearer = tokens.first,
           appCheck = tokens.second,
           symbolsCsv = clean.joinToString(","),
-          env = if (testnet) "TESTNET" else "MAINNET"
+          env = if (testnet) "TESTNET" else "MAINNET",
+          market = "FUTURES"
         )
         val now = System.currentTimeMillis()
         val entities = res.tickers.map { dto ->
@@ -356,7 +361,7 @@ class MarketDataRepository(
         _liveTickers.value = memoryTickers.values.sortedByDescending { it.quoteVolume }
         _liveStreamTickMs.value = now
         tickerDao.upsertAll(entities)
-        _activeFeedHost.value = "cloud-backend-proxy"
+        _activeFeedHost.value = "cloud-futures-proxy"
         _lastFeedError.value = null
         return Result.success(entities)
       } catch (e: CancellationException) {
@@ -371,14 +376,16 @@ class MarketDataRepository(
     return Result.failure(IllegalStateException(readable, lastException))
   }
 
-  suspend fun fetchExplorerMarkets(): Result<List<CachedTickerEntity>> {
+  suspend fun fetchExplorerMarkets(
+    backendFallback: (suspend () -> Pair<NemotradeBackendApi, Pair<String, String?>>)? = null
+  ): Result<List<CachedTickerEntity>> {
     var lastException: Exception? = null
-    for ((_, api) in NetworkFactory.publicMarketApis(testnet = false)) {
+    for ((_, api) in NetworkFactory.publicFuturesApis(testnet = false)) {
       try {
         val now = System.currentTimeMillis()
         val topUsdt = api.getAllTickers24h()
           .asSequence()
-          .filter { it.symbol.endsWith("USDT") && !it.symbol.contains("UP") && !it.symbol.contains("DOWN") }
+          .filter { it.symbol.endsWith("USDT") && !it.symbol.contains("_") }
           .mapNotNull { dto ->
             val last = dto.lastPrice.toDoubleOrNull() ?: return@mapNotNull null
             val vol = dto.quoteVolume.toDoubleOrNull() ?: 0.0
@@ -406,14 +413,48 @@ class MarketDataRepository(
         lastException = e
       }
     }
+
+    if (backendFallback != null) {
+      try {
+        val (backendApi, tokens) = backendFallback()
+        val res = backendApi.getExplorerMarkets(
+          bearer = tokens.first,
+          appCheck = tokens.second,
+          env = "MAINNET"
+        )
+        val now = System.currentTimeMillis()
+        val list = res.tickers.map { dto ->
+          CachedTickerEntity(
+            symbol = dto.symbol,
+            lastPrice = dto.lastPrice,
+            priceChangePercent = dto.priceChangePercent,
+            quoteVolume = dto.quoteVolume,
+            highPrice = dto.highPrice,
+            lowPrice = dto.lowPrice,
+            updatedAtMs = now
+          )
+        }
+        if (list.isNotEmpty()) {
+          _explorerTickers.value = list
+          return Result.success(list)
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        lastException = e
+      }
+    }
     return Result.failure(IllegalStateException(formatError(lastException), lastException))
   }
 
-  suspend fun fetchOrderBookAndTrades(symbol: String): Result<Unit> {
+  suspend fun fetchOrderBookAndTrades(
+    symbol: String,
+    backendFallback: (suspend () -> Pair<NemotradeBackendApi, Pair<String, String?>>)? = null
+  ): Result<Unit> {
     var lastException: Exception? = null
-    for ((_, api) in NetworkFactory.publicMarketApis(testnet = false)) {
+    for ((_, api) in NetworkFactory.publicFuturesApis(testnet = false)) {
       try {
-        val depth = api.getOrderBook(symbol, limit = 16)
+        val depth = api.getOrderBook(symbol, limit = 20)
         val tradesDto = api.getRecentTrades(symbol, limit = 24)
         var bidAcc = 0.0
         val bids = depth.bids.mapNotNull { row ->
@@ -448,12 +489,45 @@ class MarketDataRepository(
         lastException = e
       }
     }
+
+    if (backendFallback != null) {
+      try {
+        val (backendApi, tokens) = backendFallback()
+        val depth = backendApi.getMarketDepth(tokens.first, tokens.second, symbol, limit = 20)
+        val tradesRes = backendApi.getMarketRecentTrades(tokens.first, tokens.second, symbol, limit = 24)
+        var bidAcc = 0.0
+        val bids = depth.bids.map { lvl ->
+          bidAcc += lvl.qty
+          OrderBookLevel(lvl.price, lvl.qty, bidAcc)
+        }
+        var askAcc = 0.0
+        val asks = depth.asks.map { lvl ->
+          askAcc += lvl.qty
+          OrderBookLevel(lvl.price, lvl.qty, askAcc)
+        }
+        val bestBid = bids.firstOrNull()?.price ?: 0.0
+        val bestAsk = asks.firstOrNull()?.price ?: 0.0
+        val spreadPct = if (bestBid > 0.0 && bestAsk > bestBid) ((bestAsk - bestBid) / bestBid) * 100.0 else 0.0
+        _orderBook.value = OrderBookSnapshot(symbol, bids, asks, spreadPct, System.currentTimeMillis())
+        _recentTrades.value = tradesRes.trades.map { t ->
+          PublicMarketTrade(t.id.toLongOrNull() ?: 0L, t.price, t.qty, t.time, t.isBuyerMaker)
+        }
+        return Result.success(Unit)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        lastException = e
+      }
+    }
+
     return Result.failure(IllegalStateException(formatError(lastException), lastException))
   }
 
-  suspend fun fetchFundingRates(): Result<List<FundingRateItem>> {
+  suspend fun fetchFundingRates(
+    backendFallback: (suspend () -> Pair<NemotradeBackendApi, Pair<String, String?>>)? = null
+  ): Result<List<FundingRateItem>> {
     var lastException: Exception? = null
-    for ((_, api) in NetworkFactory.publicFuturesApis()) {
+    for ((_, api) in NetworkFactory.publicFuturesApis(testnet = false)) {
       try {
         val list = api.getPremiumIndex()
           .filter { it.symbol.endsWith("USDT") }
@@ -473,11 +547,25 @@ class MarketDataRepository(
         lastException = e
       }
     }
-    val errMsg = if (lastException is HttpException && lastException.code() == 451) {
-      "Binance Futures public endpoint (fapi.binance.com) is geo-restricted (HTTP 451) from this region."
-    } else {
-      "Unable to reach Binance Futures funding feed: ${lastException?.localizedMessage ?: "Network unavailable"}"
+
+    if (backendFallback != null) {
+      try {
+        val (backendApi, tokens) = backendFallback()
+        val res = backendApi.getMarketFundingRates(tokens.first, tokens.second)
+        val list = res.rates.map { dto ->
+          FundingRateItem(dto.symbol, dto.markPrice, dto.fundingRatePct, dto.nextFundingTime)
+        }
+        _fundingRates.value = list
+        _fundingRatesError.value = null
+        return Result.success(list)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        lastException = e
+      }
     }
+
+    val errMsg = formatError(lastException)
     _fundingRatesError.value = errMsg
     return Result.failure(IllegalStateException(errMsg, lastException))
   }
@@ -490,7 +578,7 @@ class MarketDataRepository(
     backendFallback: (suspend () -> Pair<NemotradeBackendApi, Pair<String, String?>>)? = null
   ): Result<List<CandleBar>> {
     var lastException: Exception? = null
-    for ((host, api) in NetworkFactory.publicMarketApis(testnet = testnet)) {
+    for ((host, api) in NetworkFactory.publicFuturesApis(testnet = testnet)) {
       try {
         val raw = api.getKlines(symbol, interval, limit)
         val candles = raw.mapNotNull { row ->
@@ -526,12 +614,13 @@ class MarketDataRepository(
           symbol = symbol,
           interval = interval,
           limit = limit,
-          env = if (testnet) "TESTNET" else "MAINNET"
+          env = if (testnet) "TESTNET" else "MAINNET",
+          market = "FUTURES"
         )
         val candles = res.candles.map { c ->
           CandleBar(c.openTime, c.open, c.high, c.low, c.close, c.volume)
         }
-        _activeFeedHost.value = "cloud-backend-proxy"
+        _activeFeedHost.value = "cloud-futures-proxy"
         _lastFeedError.value = null
         return Result.success(candles)
       } catch (e: CancellationException) {
@@ -555,8 +644,8 @@ class MarketDataRepository(
 
   private fun formatError(e: Exception?): String {
     if (e is HttpException && e.code() == 451) {
-      return "Binance HTTP 451 (geo-restricted IP). Market feed requires data-api.binance.vision or your Cloudflare Worker proxy."
+      return "Binance Futures HTTP 451 (geo-restricted IP). Connect your Cloudflare Worker proxy URL in Settings."
     }
-    return e?.localizedMessage ?: "Unable to reach Binance Spot market feed."
+    return e?.localizedMessage ?: "Unable to reach Binance USD-M Futures market feed."
   }
 }

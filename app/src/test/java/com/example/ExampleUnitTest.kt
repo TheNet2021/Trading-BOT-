@@ -96,6 +96,9 @@ class ExampleUnitTest {
     assertTrue(snap.rsi14 in 0.0..100.0)
     assertTrue(snap.vwap > 0.0)
     assertTrue(snap.sma20 > 0.0)
+    assertTrue(snap.adx14 in 0.0..100.0)
+    assertTrue(snap.emaAlignment.isNotBlank())
+    assertTrue(snap.setupRegime.isNotBlank())
 
     val vol = TechnicalIndicators.computeVolatility("BTCUSDT", barsA, "1h")
     assertTrue(vol.atr14 > 0.0)
@@ -115,7 +118,7 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun `trading calculators produce deterministic spot risk, pnl, rr, fee, breakeven, and fibonacci math`() {
+  fun `trading calculators produce deterministic futures risk, pnl, rr, fee, breakeven, and fibonacci math`() {
     val size = TradingCalculators.calculatePositionSize(1000.0, 2.0, 100.0, 95.0)
     assertEquals(20.0, size.riskAmountUsdt, 0.001)
     assertEquals(4.0, size.assetQuantity, 0.001)
@@ -148,10 +151,10 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun `binance public market endpoints prioritize vision host to prevent HTTP 451`() {
-    assertEquals("https://data-api.binance.vision/", NetworkFactory.PUBLIC_MARKET_HOSTS.first())
-    assertEquals("https://testnet.binance.vision/", NetworkFactory.TESTNET_MARKET_HOSTS.first())
-    assertTrue(NetworkFactory.publicMarketApis(testnet = false).size >= 4)
+  fun `binance futures public endpoints prioritize fapi host with testnet failover`() {
+    assertEquals("https://fapi.binance.com/", NetworkFactory.FUTURES_PUBLIC_HOSTS.first())
+    assertEquals("https://testnet.binancefuture.com/", NetworkFactory.FUTURES_TESTNET_HOSTS.first())
+    assertTrue(NetworkFactory.publicFuturesApis(testnet = false).size >= 2)
   }
 
   @Test
@@ -185,14 +188,22 @@ class ExampleUnitTest {
     assertEquals(0.0, TradingConfig().allocatedCapitalUsdt, 0.0001)
 
     val wsUrl = BinanceStreamParser.buildCombinedStreamUrl(
-      symbols = listOf("BTCUSDT", "HOMEUSDT"),
-      activeSymbol = "HOMEUSDT",
+      symbols = listOf("BTCUSDT", "ETHUSDT"),
+      activeSymbol = "ETHUSDT",
       interval = "15m",
       testnet = false
     )
-    assertTrue(wsUrl.startsWith("wss://data-stream.binance.vision/stream?streams="))
+    assertTrue(wsUrl.startsWith("wss://fstream.binance.com/stream?streams="))
     assertTrue(wsUrl.contains("btcusdt@ticker"))
-    assertTrue(wsUrl.contains("homeusdt@kline_15m"))
+    assertTrue(wsUrl.contains("ethusdt@kline_15m"))
+
+    val testnetWsUrl = BinanceStreamParser.buildCombinedStreamUrl(
+      symbols = listOf("BTCUSDT"),
+      activeSymbol = "BTCUSDT",
+      interval = "1h",
+      testnet = true
+    )
+    assertTrue(testnetWsUrl.startsWith("wss://stream.binancefuture.com/stream?streams="))
 
     val tickerJson = """
       {"stream":"homeusdt@ticker","data":{"e":"24hrTicker","E":1765300000000,"s":"HOMEUSDT","P":"16.03","c":"0.003807","o":"0.003281","h":"0.004213","l":"0.003249","q":"18060000.0"}}
@@ -293,13 +304,15 @@ class ExampleUnitTest {
       liveBinanceMatched = true
     )
     assertEquals("BTCUSDT", vision.symbol)
-    assertEquals("BUY", vision.action)
+    assertEquals("PERP", vision.marketType)
+    assertEquals("LONG", vision.action)
+    assertEquals("LONG", vision.futuresExecutionAction)
     assertTrue(vision.geometryVerified)
     assertTrue(vision.riskRewardRatio >= 1.9)
   }
 
   @Test
-  fun `futures risk validator supports LONG and SHORT with leverage and blocks SHORT in SPOT`() {
+  fun `futures risk validator supports LONG and SHORT with leverage, $1_80 account, and liquidation buffer guard`() {
     val futShortInput = RiskEvaluationInput(
       action = "SHORT",
       symbol = "BTCUSDT",
@@ -341,10 +354,33 @@ class ExampleUnitTest {
     )
     assertFalse(invertedShort.approved)
 
-    val spotShortBlocked = DeterministicRiskValidator.evaluate(
-      futShortInput.copy(marketCategory = "SPOT", futuresLeverage = 1)
+    // Small $1.80 USD-M account at 10x leverage ($1.80 * 10 = $18 capacity >= $5 min notional)
+    val smallAcctOk = DeterministicRiskValidator.evaluate(
+      futShortInput.copy(
+        action = "LONG",
+        allocatedCapitalUsdt = 1.80,
+        futuresLeverage = 10,
+        positionFraction = 0.50,
+        entryPrice = 100.0,
+        stopLoss = 98.5,
+        takeProfit = 103.5
+      )
     )
-    assertFalse(spotShortBlocked.approved)
+    assertTrue(smallAcctOk.approved)
+    assertTrue(smallAcctOk.notionalUsdt >= 5.0)
+
+    // Wide 10% SL at 10x leverage violates liquidation safety buffer (0.80 / 10 = 8%)
+    val liqUnsafe = DeterministicRiskValidator.evaluate(
+      futShortInput.copy(
+        action = "LONG",
+        allocatedCapitalUsdt = 100.0,
+        futuresLeverage = 10,
+        entryPrice = 100.0,
+        stopLoss = 90.0,
+        takeProfit = 125.0
+      )
+    )
+    assertFalse(liqUnsafe.approved)
   }
 
   @Test

@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import org.json.JSONObject
 import retrofit2.HttpException
 
 sealed interface UiState<out T> {
@@ -69,16 +68,38 @@ fun <T> Flow<T>.toUiState(scope: CoroutineScope, tag: String): StateFlow<UiState
 fun formatNetworkThrowable(t: Throwable): String {
   if (t is HttpException) {
     val code = t.code()
-    val errJson = try {
-      val raw = t.response()?.errorBody()?.string().orEmpty()
-      if (raw.startsWith("{")) JSONObject(raw).optString("error", raw) else raw
+    val errText = try {
+      val raw = t.response()?.errorBody()?.string().orEmpty().trim()
+      if (raw.startsWith("{")) {
+        val extracted = mutableMapOf<String, String>()
+        com.squareup.moshi.JsonReader.of(okio.Buffer().writeUtf8(raw)).use { reader ->
+          reader.beginObject()
+          while (reader.hasNext()) {
+            val name = reader.nextName()
+            if (reader.peek() == com.squareup.moshi.JsonReader.Token.STRING) {
+              extracted[name] = reader.nextString().trim()
+            } else {
+              reader.skipValue()
+            }
+          }
+          reader.endObject()
+        }
+        listOfNotNull(extracted["error"], extracted["detail"], extracted["message"])
+          .filter { it.isNotBlank() }
+          .distinct()
+          .joinToString(" — ")
+          .ifBlank { raw }
+      } else raw
     } catch (_: Exception) {
       ""
     }
-    if (code == 451 || errJson.contains("451") || errJson.contains("restricted location", ignoreCase = true)) {
+    if (code == 451 || errText.contains("451") || errText.contains("restricted location", ignoreCase = true)) {
       return "Binance HTTP 451: Your Cloudflare Worker edge PoP is in a geo-restricted location. Switch to Binance Spot Testnet or check Binance Diagnostics."
     }
-    return if (errJson.isNotBlank()) "HTTP $code: $errJson" else "HTTP $code error from server"
+    if (code == 401 && errText.isBlank()) {
+      return "HTTP 401: Unauthorized — check Worker Access Token in Settings matches Cloudflare WORKER_ACCESS_TOKEN secret."
+    }
+    return if (errText.isNotBlank()) "HTTP $code: $errText" else "HTTP $code error from server"
   }
   val msg = t.localizedMessage ?: t.message ?: "Unexpected error"
   if (msg.contains("451")) {

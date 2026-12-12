@@ -71,12 +71,12 @@ Open **nemotrade-ai-worker → Settings → Variables and Secrets → Add** (sel
 
 | Secret Name | Required? | Purpose |
 |---|---|---|
-| `CREDENTIAL_ENCRYPTION_KEY` | Recommended (32+ chars) | AES-256-GCM master key for encrypting Binance keys in KV |
+| `WORKER_ACCESS_TOKEN` | **Required for PIN `1995`** (and scripts/curl) | Shared secret token entered in Settings → *Worker Access Token*; prevents HTTP 401 when connecting Binance or scanning |
+| `CREDENTIAL_ENCRYPTION_KEY` | **Required for KV key connect** (32+ chars) | AES-256-GCM master key for encrypting Binance keys inside `NEMOTRADE_KV` |
+| `GEMINI_API_KEY` | **Required for Worker AI routes** (`/api/v1/ai/*`) | Powers AI Chat, Chart Vision, and Quant Signal scans when using Cloudflare Worker AI or GitHub APKs built without `google-services.json` |
 | `BINANCE_API_KEY` | Optional (if not using KV connect) | Your Binance Spot Testnet or Mainnet API Key |
 | `BINANCE_API_SECRET` | Optional (if not using KV connect) | Your Binance Spot Testnet or Mainnet API Secret |
 | `BINANCE_ENV` | Optional (`TESTNET` or `MAINNET`) | Defaults to `TESTNET` when using secret-stored Binance keys |
-| `WORKER_ACCESS_TOKEN` | Optional | Bearer token fallback if calling Worker from scripts/curl |
-| `GEMINI_API_KEY` | Optional | Used only for Worker-side `/api/v1/ai/*` routes (Android AI Center already uses Firebase AI Logic natively) |
 
 *(Note: Keep `ALLOWED_ORIGINS` non-wildcard and `ENFORCE_APP_CHECK = "false"` in `wrangler.toml` unless your Android build includes `google-services.json` with App Check enforced.)*
 
@@ -112,12 +112,12 @@ curl -H "Authorization: Bearer <TOKEN>" \
 ---
 
 ## 6. Connect the Worker Inside the NEMOTRADE AI Android App
-1. Sign in to the Android app with **Google Sign-In**.
+1. Sign in to the Android app with **Google Sign-In** or **4-Digit Access Code (`1995`)**.
 2. Tap **Settings** (top-right gear icon).
 3. Under **Cloudflare Worker URL (Free HTTPS)**:
    - Paste `https://nemotrade-ai-worker.<your-subdomain>.workers.dev`
-   - Optionally enter **Worker Access Token** only if you are authenticating via `WORKER_ACCESS_TOKEN`.
-   - Tap **Save Configuration**, then tap **Test Cloudflare Worker Health**.
+   - If you unlocked via **PIN `1995`**, enter the exact **Worker Access Token** matching your Cloudflare `WORKER_ACCESS_TOKEN` secret.
+   - Tap **Save Settings**, then tap **Test Cloudflare Worker Health & Auth** and confirm it reports `Auth=OK`.
 4. Tap **Binance Spot Connection**:
    - Tap **Run Cloudflare → Binance Diagnostics** to verify Cloudflare edge PoP (`colo`), latency, and HTTP 451 status.
    - Start with **Spot Testnet** first, verify balances & test order execution, and only unlock **Live Autonomous** mode after verifying your PoP is not geo-restricted.

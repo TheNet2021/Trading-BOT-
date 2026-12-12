@@ -3,6 +3,7 @@ package com.example.domain
 import android.graphics.Bitmap
 import android.util.Log
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
@@ -114,6 +115,13 @@ class AutonomousAiAgent {
       "timed out",
       "timeout"
     )
+
+    fun isFirebaseAiAvailable(): Boolean = try {
+      FirebaseApp.getInstance()
+      true
+    } catch (_: Exception) {
+      false
+    }
 
     fun sanitizeSupportedModel(raw: String): String {
       val clean = raw.trim().lowercase()
@@ -420,19 +428,59 @@ class AutonomousAiAgent {
     }
 
     val json = JSONObject(jsonText)
-    val rawSymbol = json.optString("symbol", "UNKNOWN").uppercase().replace("/", "").trim()
-    val rawMarketType = json.optString("marketType", "SPOT").uppercase().let {
-      if (it == "PERP") "PERP" else "SPOT"
-    }
-    val detectedPrice = json.optDouble("detectedPrice", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-    val detectedMa60 = json.optDouble("detectedMa60", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-    var action = json.optString("action", "NO_TRADE").uppercase().trim()
-    val confidence = json.optDouble("confidence", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
-    val entryPrice = json.optDouble("entryPrice", detectedPrice).takeIf { it.isFinite() && it > 0.0 } ?: detectedPrice
-    val stopLoss = json.optDouble("stopLoss", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-    val takeProfit = json.optDouble("takeProfit", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-    val supportLevel = json.optDouble("supportLevel", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-    val resistanceLevel = json.optDouble("resistanceLevel", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    return validateChartVisionFields(
+      rawSymbol = json.optString("symbol", "UNKNOWN"),
+      rawMarketType = json.optString("marketType", "SPOT"),
+      detectedPrice = json.optDouble("detectedPrice", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
+      detectedMa60 = json.optDouble("detectedMa60", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+      rawAction = json.optString("action", "NO_TRADE"),
+      rawConfidence = json.optDouble("confidence", 0.0),
+      rawEntryPrice = json.optDouble("entryPrice", 0.0),
+      rawStopLoss = json.optDouble("stopLoss", 0.0),
+      rawTakeProfit = json.optDouble("takeProfit", 0.0),
+      supportLevel = json.optDouble("supportLevel", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+      resistanceLevel = json.optDouble("resistanceLevel", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+      patternDetected = json.optString("patternDetected", "Price action structure evaluated"),
+      volumeAnalysis = json.optString("volumeAnalysis", "Volume histogram evaluated"),
+      invalidationCondition = json.optString("invalidationCondition", "Close past Stop-Loss invalidates thesis."),
+      reasoning = json.optString("reasoning", "Chart vision evaluation completed."),
+      minConfidence = minConfidence,
+      minRiskRewardRatio = minRiskRewardRatio,
+      modelUsed = modelUsed,
+      latencyMs = latencyMs,
+      liveBinanceMatched = liveTickerContext.isNotBlank()
+    )
+  }
+
+  fun validateChartVisionFields(
+    rawSymbol: String,
+    rawMarketType: String,
+    detectedPrice: Double,
+    detectedMa60: Double,
+    rawAction: String,
+    rawConfidence: Double,
+    rawEntryPrice: Double,
+    rawStopLoss: Double,
+    rawTakeProfit: Double,
+    supportLevel: Double,
+    resistanceLevel: Double,
+    patternDetected: String,
+    volumeAnalysis: String,
+    invalidationCondition: String,
+    reasoning: String,
+    minConfidence: Double,
+    minRiskRewardRatio: Double,
+    modelUsed: String,
+    latencyMs: Long,
+    liveBinanceMatched: Boolean
+  ): ChartVisionAnalysis {
+    val cleanSymbol = rawSymbol.uppercase().replace("/", "").trim().ifBlank { "UNKNOWN" }
+    val cleanMarketType = rawMarketType.uppercase().let { if (it == "PERP") "PERP" else "SPOT" }
+    var action = rawAction.uppercase().trim().ifBlank { "NO_TRADE" }
+    val confidence = rawConfidence.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
+    val entryPrice = rawEntryPrice.takeIf { it.isFinite() && it > 0.0 } ?: detectedPrice
+    val stopLoss = rawStopLoss.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val takeProfit = rawTakeProfit.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
 
     val effectiveMinRr = minRiskRewardRatio.coerceAtLeast(1.5)
     val geo = DeterministicRiskValidator.validateDirectionalGeometry(
@@ -459,20 +507,20 @@ class AutonomousAiAgent {
     }
 
     val spotExecutionAction = when {
-      rawMarketType == "PERP" -> "NO_TRADE"
+      cleanMarketType == "PERP" -> "NO_TRADE"
       action == "LONG" -> "BUY"
       action == "SHORT" -> "NO_TRADE"
       action in listOf("BUY", "SELL") -> action
       else -> "NO_TRADE"
     }
 
-    if (rawMarketType == "PERP" && (action == "LONG" || action == "SHORT")) {
+    if (cleanMarketType == "PERP" && (action == "LONG" || action == "SHORT")) {
       validationNote = "$validationNote | Perp signal (Spot execution disabled for safety)."
     }
 
     return ChartVisionAnalysis(
-      symbol = rawSymbol,
-      marketType = rawMarketType,
+      symbol = cleanSymbol,
+      marketType = cleanMarketType,
       detectedPrice = detectedPrice,
       detectedMa60 = detectedMa60,
       action = action,
@@ -484,15 +532,15 @@ class AutonomousAiAgent {
       riskRewardRatio = geo.riskRewardRatio,
       supportLevel = supportLevel,
       resistanceLevel = resistanceLevel,
-      patternDetected = json.optString("patternDetected", "Price action structure evaluated"),
-      volumeAnalysis = json.optString("volumeAnalysis", "Volume histogram evaluated"),
-      invalidationCondition = json.optString("invalidationCondition", "Close past Stop-Loss invalidates thesis."),
-      reasoning = json.optString("reasoning", "Chart vision evaluation completed."),
+      patternDetected = patternDetected.ifBlank { "Price action structure evaluated" },
+      volumeAnalysis = volumeAnalysis.ifBlank { "Volume histogram evaluated" },
+      invalidationCondition = invalidationCondition.ifBlank { "Close past Stop-Loss invalidates thesis." },
+      reasoning = reasoning.ifBlank { "Chart vision evaluation completed." },
       geometryVerified = geometryVerified,
       validationNote = validationNote,
       modelUsed = modelUsed,
       latencyMs = latencyMs,
-      liveBinanceMatched = liveTickerContext.isNotBlank()
+      liveBinanceMatched = liveBinanceMatched
     )
   }
 

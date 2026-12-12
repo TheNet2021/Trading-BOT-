@@ -207,6 +207,28 @@ test("Worker /health, CORS enforcement, and 401 auth boundary", async () => {
     dummyCtx
   );
   assert.equal(unauth.status, 401);
+
+  const mismatch = await worker.fetch(
+    new Request("https://worker.example.dev/api/binance/status", {
+      headers: { Authorization: "Bearer wrong-token" },
+    }),
+    env,
+    dummyCtx
+  );
+  assert.equal(mismatch.status, 401);
+  const mismatchBody = (await mismatch.json()) as { detail: string };
+  assert.match(mismatchBody.detail, /mismatch/i);
+
+  const missingSecret = await worker.fetch(
+    new Request("https://worker.example.dev/api/binance/status", {
+      headers: { Authorization: "Bearer 1995" },
+    }),
+    makeEnv({ WORKER_ACCESS_TOKEN: "" }),
+    dummyCtx
+  );
+  assert.equal(missingSecret.status, 401);
+  const missingBody = (await missingSecret.json()) as { detail: string };
+  assert.match(missingBody.detail, /WORKER_ACCESS_TOKEN/);
 });
 
 test("Worker full Binance Spot API & engine flows with mocked fetch", async () => {
@@ -495,6 +517,84 @@ test("Worker full Binance Spot API & engine flows with mocked fetch", async () =
     const snap = buildTechnicalSnapshot("BTCUSDT", makeCandles(80, 60000), 2.1, 1_000_000_000);
     assert.ok(snap.rsi14 >= 0 && snap.rsi14 <= 100);
     assert.ok(BinanceGeoRestrictedError.name.length > 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Worker /api/v1/ai/chat and /api/v1/ai/vision proxy Gemini REST cleanly", async () => {
+  const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key-1234" });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const bodyText = String(init?.body || "");
+    const isVision = bodyText.includes("inlineData");
+    const responseText = isVision
+      ? JSON.stringify({
+          symbol: "BTCUSDT",
+          marketType: "SPOT",
+          detectedPrice: 65000,
+          detectedMa60: 64200,
+          action: "BUY",
+          confidence: 0.82,
+          entryPrice: 65000,
+          stopLoss: 63500,
+          takeProfit: 68500,
+          supportLevel: 63500,
+          resistanceLevel: 68500,
+          patternDetected: "Breakout above MA60",
+          volumeAnalysis: "Expanding volume",
+          invalidationCondition: "Close below 63500",
+          reasoning: "Strong trend alignment",
+        })
+      : "BTCUSDT holds bullish structure above $64,200 MA60 with favorable 2.33x R:R.";
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: responseText }] } }],
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  try {
+    const headers = {
+      Authorization: "Bearer test-worker-secret-token",
+      "Content-Type": "application/json",
+    };
+    const chatRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/chat", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          question: "Evaluate BTCUSDT",
+          contextSummary: "BTC=65000",
+          history: [],
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(chatRes.status, 200);
+    const chatJson = (await chatRes.json()) as { text: string; modelUsed: string };
+    assert.match(chatJson.text, /BTCUSDT/);
+    assert.equal(chatJson.modelUsed, "gemini-4-hydrogen");
+
+    const visionRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/vision", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          imageBase64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          mimeType: "image/jpeg",
+          note: "Check breakout",
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(visionRes.status, 200);
+    const visionJson = (await visionRes.json()) as { vision: { symbol: string; action: string } };
+    assert.equal(visionJson.vision.symbol, "BTCUSDT");
+    assert.equal(visionJson.vision.action, "BUY");
   } finally {
     globalThis.fetch = originalFetch;
   }

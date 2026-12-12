@@ -82,6 +82,15 @@ async function authenticateRequest(request: Request, env: WorkerEnv): Promise<{ 
     return { uid: "worker_owner" };
   }
 
+  if (workerTokenHeader || (bearerToken && bearerToken.split(".").length !== 3)) {
+    if (!configuredAccessToken) {
+      throw new Error(
+        "Cloudflare WORKER_ACCESS_TOKEN secret is not set. Add WORKER_ACCESS_TOKEN in Cloudflare Dashboard -> Settings -> Variables and Secrets."
+      );
+    }
+    throw new Error("Worker Access Token mismatch. Verify Settings -> Worker Access Token matches Cloudflare WORKER_ACCESS_TOKEN.");
+  }
+
   if (!bearerToken) {
     throw new Error("Missing Authorization Bearer token or X-Worker-Token.");
   }
@@ -390,6 +399,55 @@ export default {
         );
         const status = await agent.testConnectivity();
         return jsonResponse(request, env, status.ok ? 200 : 502, status);
+      }
+
+      if (method === "POST" && path === "/api/v1/ai/chat") {
+        const body = await readJsonBody(request, 128 * 1024);
+        const question = String(body.question || "").trim();
+        if (!question) {
+          return jsonResponse(request, env, 400, { error: "Question is required." });
+        }
+        const contextSummary = String(body.contextSummary || "");
+        const rawHistory = Array.isArray(body.history) ? body.history : [];
+        const history = rawHistory
+          .filter((h): h is Record<string, unknown> => typeof h === "object" && h !== null)
+          .map((h) => ({ isUser: Boolean(h.isUser), text: String(h.text || "") }));
+
+        const model = GeminiAgentClient.sanitizeSupportedModel(
+          String(body.modelId || env.GEMINI_MODEL || "gemini-4-hydrogen")
+        );
+        const agent = new GeminiAgentClient(
+          (env.GEMINI_API_KEY || "").trim(),
+          (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
+          model
+        );
+        const result = await agent.chatWithContext(question, contextSummary, history);
+        return jsonResponse(request, env, 200, result);
+      }
+
+      if (method === "POST" && path === "/api/v1/ai/vision") {
+        const body = await readJsonBody(request, 2 * 1024 * 1024);
+        const imageBase64 = String(body.imageBase64 || "").trim();
+        if (imageBase64.length < 32) {
+          return jsonResponse(request, env, 400, { error: "Base64 chart image is required." });
+        }
+        const model = GeminiAgentClient.sanitizeSupportedModel(
+          String(body.modelId || env.GEMINI_MODEL || "gemini-4-hydrogen")
+        );
+        const agent = new GeminiAgentClient(
+          (env.GEMINI_API_KEY || "").trim(),
+          (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
+          model
+        );
+        const result = await agent.analyzeChartVision({
+          imageBase64,
+          mimeType: String(body.mimeType || "image/jpeg"),
+          note: String(body.note || ""),
+          liveTickerContext: String(body.liveTickerContext || ""),
+          minConfidence: Number(body.minConfidence || 0.7),
+          minRiskRewardRatio: Number(body.minRiskRewardRatio || 1.6),
+        });
+        return jsonResponse(request, env, 200, result);
       }
 
       if (method === "POST" && path === "/api/v1/ai/analyze-now") {

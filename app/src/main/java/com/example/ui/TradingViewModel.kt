@@ -3,6 +3,7 @@ package com.example.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,6 +13,7 @@ import com.example.data.local.AppPreferencesStore
 import com.example.data.local.CachedTickerEntity
 import com.example.data.local.DashboardWidgetIds
 import com.example.data.local.LocalPinSession
+import com.example.data.local.LocalPinTradingStore
 import com.example.data.model.AiConfig
 import com.example.data.model.AiDecisionLog
 import com.example.data.model.BacktestReport
@@ -25,6 +27,9 @@ import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.model.TradingStrategy
 import com.example.data.model.UserProfile
+import com.example.data.remote.AiChatHistoryItemDto
+import com.example.data.remote.AiChatRequest
+import com.example.data.remote.AiVisionRequest
 import com.example.data.remote.AnalyzeMarketsRequest
 import com.example.data.remote.BinanceBalanceDto
 import com.example.data.remote.BinanceDiagnosticsResponse
@@ -34,6 +39,7 @@ import com.example.data.remote.NemotradeBackendApi
 import com.example.data.remote.NetworkFactory
 import com.example.data.remote.StartEngineRequest
 import com.example.data.remote.WalkForwardRequest
+import java.io.ByteArrayOutputStream
 import com.example.data.repository.BinanceStreamParser
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingFeaturesRepository
@@ -98,10 +104,17 @@ class TradingViewModel(
     tradingRepo, featuresRepo, marketRepo, notificationDao, prefsStore, currentUserId
   ) { msg -> _actionBanner.value = msg }
 
+  private val _workerBinanceStatus = MutableStateFlow<BinanceStatus?>(null)
+
   val profileState: StateFlow<UiState<UserProfile>> = tradingRepo.observeProfile(currentUserId).toUiState(viewModelScope, "profile")
   val tradingConfigState: StateFlow<UiState<TradingConfig>> = tradingRepo.observeTradingConfig(currentUserId).toUiState(viewModelScope, "tradingConfig")
   val aiConfigState: StateFlow<UiState<AiConfig>> = tradingRepo.observeAiConfig(currentUserId).toUiState(viewModelScope, "aiConfig")
-  val binanceStatusState: StateFlow<UiState<BinanceStatus>> = tradingRepo.observeBinanceStatus(currentUserId).toUiState(viewModelScope, "binanceStatus")
+  val binanceStatusState: StateFlow<UiState<BinanceStatus>> = combine(
+    tradingRepo.observeBinanceStatus(currentUserId),
+    _workerBinanceStatus
+  ) { repoStatus, workerStatus ->
+    workerStatus ?: repoStatus
+  }.toUiState(viewModelScope, "binanceStatus")
   val engineState: StateFlow<UiState<EngineState>> = tradingRepo.observeEngineState(currentUserId).toUiState(viewModelScope, "engineState")
   val positionsState: StateFlow<UiState<List<SpotPosition>>> = tradingRepo.observePositions(currentUserId).toUiState(viewModelScope, "positions")
   val tradesState: StateFlow<UiState<List<TradeRecord>>> = tradingRepo.observeTrades(currentUserId).toUiState(viewModelScope, "trades")
@@ -211,7 +224,9 @@ class TradingViewModel(
 
   init {
     viewModelScope.launch {
-      val user = try { Firebase.auth.currentUser } catch (_: Exception) { null }
+      val user = if (AutonomousAiAgent.isFirebaseAiAvailable()) {
+        try { Firebase.auth.currentUser } catch (_: Exception) { null }
+      } else null
       val isLocalPin = LocalPinSession.isLocalUser(currentUserId)
       tradingRepo.ensureUserInitialized(
         currentUserId,
@@ -301,6 +316,16 @@ class TradingViewModel(
 
   private fun observeBinanceWalletSync() {
     viewModelScope.launch {
+      combine(backendUrlState, profileState, workerTokenState) { url, prof, token ->
+        val cleanUrl = url.ifBlank { (prof as? UiState.Success)?.data?.backendBaseUrl.orEmpty() }.trim()
+        cleanUrl to token.trim()
+      }.distinctUntilChanged().collect { (cleanUrl, _) ->
+        if (cleanUrl.isNotBlank()) {
+          syncWorkerBinanceStatusInternal()
+        }
+      }
+    }
+    viewModelScope.launch {
       combine(binanceStatusState, backendUrlState, profileState) { st, url, prof ->
         val connected = (st as? UiState.Success)?.data?.connected == true
         val cleanUrl = url.ifBlank { (prof as? UiState.Success)?.data?.backendBaseUrl.orEmpty() }
@@ -379,20 +404,22 @@ class TradingViewModel(
   }
 
   private suspend fun authTokens(): Pair<String, String?> {
-    val user = try { Firebase.auth.currentUser } catch (_: Exception) { null }
+    val user = if (AutonomousAiAgent.isFirebaseAiAvailable()) {
+      try { Firebase.auth.currentUser } catch (_: Exception) { null }
+    } else null
     if (user != null) {
       val idToken = user.getIdToken(false).await()?.token ?: throw IllegalStateException("Not authenticated")
       val appCheckToken = try { FirebaseAppCheck.getInstance().getAppCheckToken(false).await().token } catch (_: Exception) { null }
       return "Bearer $idToken" to appCheckToken
     }
-    val workerToken = workerTokenState.value.trim()
+    val workerToken = workerTokenState.value.trim().ifBlank { prefsStore.workerTokenFlow.first().trim() }
     if (workerToken.isNotBlank()) {
       return "Bearer $workerToken" to null
     }
     if (LocalPinSession.isLocalUser(currentUserId)) {
-      throw IllegalStateException("Enter your Worker Access Token in Settings or sign in with Google to call protected Worker routes.")
+      throw IllegalStateException("Worker Access Token required in Settings (matching Cloudflare WORKER_ACCESS_TOKEN) when using PIN 1995.")
     }
-    throw IllegalStateException("Not authenticated")
+    throw IllegalStateException("Sign in with Google or set Worker Access Token in Settings.")
   }
 
   private fun currentBackendUrl(): String =
@@ -402,6 +429,28 @@ class TradingViewModel(
     val api = NetworkFactory.createBackendApi(currentBackendUrl()) ?: return null
     val tokens = try { authTokens() } catch (_: Exception) { return null }
     return api to tokens
+  }
+
+  private suspend fun syncWorkerBinanceStatusInternal() {
+    try {
+      val pair = backendFallbackPair() ?: return
+      val (api, tokens) = pair
+      val st = api.getBinanceStatus(tokens.first, tokens.second)
+      val mapped = BinanceStatus(
+        userId = currentUserId,
+        connected = st.connected,
+        environment = st.environment.ifBlank { "TESTNET" },
+        maskedApiKey = st.maskedApiKey,
+        spotPermissionVerified = st.spotPermissionVerified,
+        withdrawalsDisabledVerified = st.withdrawalsDisabledVerified,
+        lastSyncMessage = st.lastSyncMessage
+      )
+      _workerBinanceStatus.value = mapped
+      if (LocalPinSession.isLocalUser(currentUserId)) {
+        LocalPinTradingStore.updateBinanceStatus(mapped)
+      }
+    } catch (_: Exception) {
+    }
   }
 
   fun refreshMarketsNow() {
@@ -445,8 +494,12 @@ class TradingViewModel(
     prefsStore.setBackendUrl(url.trim()); tradingRepo.updateUserSettings(currentUserId, backendBaseUrl = url.trim()); _actionBanner.value = "Cloudflare Worker URL saved."
   }
   fun saveWorkerToken(token: String) = viewModelScope.launch {
-    prefsStore.setWorkerToken(token.trim())
-    _actionBanner.value = if (token.isBlank()) "Worker Access Token cleared." else "Worker Access Token saved securely."
+    val clean = token.trim()
+    prefsStore.setWorkerToken(clean)
+    if (clean.isNotBlank() && currentBackendUrl().isNotBlank()) {
+      syncWorkerBinanceStatusInternal()
+    }
+    _actionBanner.value = if (clean.isBlank()) "Worker Access Token cleared." else "Worker Access Token saved securely."
   }
   fun testBackendHealth() = viewModelScope.launch {
     _isBusy.value = true
@@ -457,9 +510,33 @@ class TradingViewModel(
         return@launch
       }
       val health = api.getHealth()
-      val summary = "OK (${health.runtime.ifBlank { health.service }}) | KV=${if (health.kvBound) "Bound" else "Off"} | BinanceSecrets=${if (health.binanceSecretsConfigured) "Set" else "Unset"}"
+      val authDiag = try {
+        val (b, ac) = authTokens()
+        val st = api.getBinanceStatus(b, ac)
+        val mapped = BinanceStatus(
+          userId = currentUserId,
+          connected = st.connected,
+          environment = st.environment.ifBlank { "TESTNET" },
+          maskedApiKey = st.maskedApiKey,
+          spotPermissionVerified = st.spotPermissionVerified,
+          withdrawalsDisabledVerified = st.withdrawalsDisabledVerified,
+          lastSyncMessage = st.lastSyncMessage
+        )
+        _workerBinanceStatus.value = mapped
+        if (LocalPinSession.isLocalUser(currentUserId)) {
+          LocalPinTradingStore.updateBinanceStatus(mapped)
+        }
+        "Auth=OK (${if (st.connected) "Binance=${st.environment}" else "Binance=Unlinked"})"
+      } catch (authErr: Exception) {
+        "Auth=FAILED (${formatNetworkThrowable(authErr)})"
+      }
+      val summary = "OK (${health.runtime.ifBlank { health.service }}) | KV=${if (health.kvBound) "Bound" else "Off"} | Secrets=${if (health.binanceSecretsConfigured) "Set" else "Unset"} | $authDiag"
       _workerHealthSummary.value = summary
-      _actionBanner.value = "Worker reachable: ${health.status.uppercase()} (${health.model})"
+      _actionBanner.value = if (authDiag.startsWith("Auth=OK")) {
+        "Worker & Auth OK (${health.model})"
+      } else {
+        "Worker reachable, $authDiag"
+      }
     } catch (e: Exception) {
       val msg = formatNetworkThrowable(e)
       _workerHealthSummary.value = "Health check failed: $msg"
@@ -600,9 +677,19 @@ class TradingViewModel(
     _isBusy.value = true
     val cfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
     try {
-      val res = aiAgent.verifyConnectivity(cfg.modelId)
-      tradingRepo.updateAiConfig(currentUserId, cfg.copy(modelId = AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId), endpointHost = "firebase-ai-logic", connectionStatus = if (res.ok) "CONNECTED" else "ERROR", lastLatencyMs = res.latencyMs))
-      _actionBanner.value = res.message
+      if (AutonomousAiAgent.isFirebaseAiAvailable()) {
+        val res = aiAgent.verifyConnectivity(cfg.modelId)
+        tradingRepo.updateAiConfig(currentUserId, cfg.copy(modelId = AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId), endpointHost = "firebase-ai-logic", connectionStatus = if (res.ok) "CONNECTED" else "ERROR", lastLatencyMs = res.latencyMs))
+        _actionBanner.value = res.message
+      } else {
+        val api = NetworkFactory.createBackendApi(currentBackendUrl())
+          ?: throw IllegalStateException("AI requires google-services.json OR Cloudflare Worker URL + Worker Access Token + GEMINI_API_KEY in Settings.")
+        val (b, ac) = authTokens()
+        val wRes = api.testAiAgent(b, ac)
+        val model = wRes.modelUsed.ifBlank { AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId) }
+        tradingRepo.updateAiConfig(currentUserId, cfg.copy(modelId = model, endpointHost = "cloudflare-worker", connectionStatus = if (wRes.ok) "CONNECTED" else "ERROR", lastLatencyMs = wRes.latencyMs))
+        _actionBanner.value = wRes.message.ifBlank { "Worker AI ${if (wRes.ok) "active" else "failed"} ($model)" }
+      }
     } catch (e: Exception) {
       tradingRepo.updateAiConfig(currentUserId, cfg.copy(connectionStatus = "ERROR"))
       _actionBanner.value = "AI Agent check failed: ${formatNetworkThrowable(e)}"
@@ -622,14 +709,37 @@ class TradingViewModel(
         val engine = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
         val snap = indicatorSnapshot.value
         val ctx = "Mode=${tradingCfg.tradingMode}, Engine=${engine.status}, Capital=${tradingCfg.allocatedCapitalUsdt}, Used=${engine.allocatedUsedUsdt}, Focus=${snap?.symbol ?: selectedSymbol.value} RSI=${snap?.rsi14?.let { "%.1f".format(it) } ?: "--"} Bias=${snap?.trendBias ?: "--"}"
-        var lastModel = AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId); var lastText = ""
-        aiAgent.streamAnalystQuery(cleanQ, ctx, prev, cfg.modelId).collect { (m, txt) ->
-          lastModel = m; lastText = txt; _aiStreamState.value = AiStreamState.Streaming(m, txt)
+        if (AutonomousAiAgent.isFirebaseAiAvailable()) {
+          var lastModel = AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId); var lastText = ""
+          aiAgent.streamAnalystQuery(cleanQ, ctx, prev, cfg.modelId).collect { (m, txt) ->
+            lastModel = m; lastText = txt; _aiStreamState.value = AiStreamState.Streaming(m, txt)
+          }
+          if (lastText.isNotBlank()) {
+            _chatHistory.value = _chatHistory.value + AgentChatMessage("a-${System.currentTimeMillis()}", false, lastText, lastModel)
+            _aiStreamState.value = AiStreamState.Success(lastModel, lastText)
+          } else _aiStreamState.value = AiStreamState.Error("Empty response.")
+        } else {
+          val api = NetworkFactory.createBackendApi(currentBackendUrl())
+            ?: throw IllegalStateException("AI Chat requires google-services.json OR Cloudflare Worker URL + Worker Access Token + GEMINI_API_KEY in Settings.")
+          val (b, ac) = authTokens()
+          val res = api.chatWithAi(
+            b,
+            ac,
+            AiChatRequest(
+              question = cleanQ,
+              contextSummary = ctx,
+              history = prev.takeLast(8).map { AiChatHistoryItemDto(it.isUser, it.text) },
+              modelId = cfg.modelId
+            )
+          )
+          if (res.text.isNotBlank()) {
+            val model = res.modelUsed.ifBlank { AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId) }
+            _chatHistory.value = _chatHistory.value + AgentChatMessage("a-${System.currentTimeMillis()}", false, res.text, model)
+            _aiStreamState.value = AiStreamState.Success(model, res.text)
+          } else {
+            _aiStreamState.value = AiStreamState.Error("Empty response from Worker AI.")
+          }
         }
-        if (lastText.isNotBlank()) {
-          _chatHistory.value = _chatHistory.value + AgentChatMessage("a-${System.currentTimeMillis()}", false, lastText, lastModel)
-          _aiStreamState.value = AiStreamState.Success(lastModel, lastText)
-        } else _aiStreamState.value = AiStreamState.Error("Empty response.")
       } catch (e: CancellationException) { throw e } catch (e: Exception) { _aiStreamState.value = AiStreamState.Error(formatNetworkThrowable(e)) }
     }
   }
@@ -639,7 +749,21 @@ class TradingViewModel(
     try {
       val api = NetworkFactory.createBackendApi(currentBackendUrl()) ?: run { _actionBanner.value = "Cloud Backend URL required in Settings."; return@launch }
       val (b, ac) = authTokens(); val res = api.connectBinance(b, ac, ConnectBinanceRequest(apiKey, apiSecret, env))
-      _binanceBalances.value = res.balances; _actionBanner.value = "Binance ${res.environment} verified (${res.maskedApiKey})."
+      _binanceBalances.value = res.balances
+      val st = BinanceStatus(
+        userId = currentUserId,
+        connected = res.connected,
+        environment = res.environment.ifBlank { env },
+        maskedApiKey = res.maskedApiKey,
+        spotPermissionVerified = res.restrictions?.spotEnabled ?: true,
+        withdrawalsDisabledVerified = res.restrictions?.withdrawalsDisabled ?: true,
+        lastSyncMessage = "Binance ${res.environment} verified (${res.maskedApiKey})."
+      )
+      _workerBinanceStatus.value = st
+      if (LocalPinSession.isLocalUser(currentUserId)) {
+        LocalPinTradingStore.updateBinanceStatus(st)
+      }
+      _actionBanner.value = "Binance ${res.environment} verified (${res.maskedApiKey})."
     } catch (e: Exception) { _actionBanner.value = formatNetworkThrowable(e) } finally { _isBusy.value = false }
   }
   fun syncBinanceBalances() = viewModelScope.launch { _isBusy.value = true; fetchBalancesInternal(true); _isBusy.value = false }
@@ -654,7 +778,22 @@ class TradingViewModel(
     _isBusy.value = true
     try {
       val api = NetworkFactory.createBackendApi(currentBackendUrl()) ?: throw IllegalStateException("Backend URL not configured.")
-      val (b, ac) = authTokens(); api.disconnectBinance(b, ac); _binanceBalances.value = emptyList(); _actionBanner.value = "Binance keys wiped from vault."
+      val (b, ac) = authTokens(); api.disconnectBinance(b, ac)
+      _binanceBalances.value = emptyList()
+      val st = BinanceStatus(
+        userId = currentUserId,
+        connected = false,
+        environment = "TESTNET",
+        maskedApiKey = "",
+        spotPermissionVerified = false,
+        withdrawalsDisabledVerified = true,
+        lastSyncMessage = "Binance keys wiped from vault."
+      )
+      _workerBinanceStatus.value = st
+      if (LocalPinSession.isLocalUser(currentUserId)) {
+        LocalPinTradingStore.updateBinanceStatus(st)
+      }
+      _actionBanner.value = "Binance keys wiped from vault."
     } catch (e: Exception) { _actionBanner.value = formatNetworkThrowable(e) } finally { _isBusy.value = false }
   }
 
@@ -667,6 +806,9 @@ class TradingViewModel(
       if (api != null) { val (b, ac) = authTokens(); _actionBanner.value = api.startEngine(b, ac, StartEngineRequest(cfg.tradingMode)).message; fetchBalancesInternal(false); return@launch }
       if (cfg.tradingMode != "PAPER") { _actionBanner.value = "${cfg.tradingMode} requires Cloudflare Worker URL in Settings."; return@launch }
       if (cfg.allocatedCapitalUsdt < 10.0) { _actionBanner.value = "Allocated capital must be at least 10 USDT."; return@launch }
+      if (!AutonomousAiAgent.isFirebaseAiAvailable()) {
+        throw IllegalStateException("Bundle google-services.json OR configure Cloudflare Worker URL + Worker Access Token + GEMINI_API_KEY in Settings.")
+      }
       marketRepo.refreshTickers(cfg.watchlistPairs, false).getOrThrow()
       val aiHealth = aiAgent.verifyConnectivity(aiCfg.modelId)
       tradingRepo.updateAiConfig(currentUserId, aiCfg.copy(modelId = AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId), connectionStatus = if (aiHealth.ok) "CONNECTED" else "ERROR", lastLatencyMs = aiHealth.latencyMs))
@@ -706,7 +848,7 @@ class TradingViewModel(
       if (api != null) {
         val (b, ac) = authTokens()
         val aiCfgReq = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
-        api.analyzeMarketsNow(
+        val res = api.analyzeMarketsNow(
           b,
           ac,
           AnalyzeMarketsRequest(
@@ -721,10 +863,37 @@ class TradingViewModel(
             allowNoTrade = aiCfgReq.allowNoTrade
           )
         )
-        if (showBanner) _actionBanner.value = "Cloudflare Worker AI scan finished."
+        val d = res.decision
+        val entry = if (d.entryPrice > 0.0) d.entryPrice else (tickersState.value.find { it.symbol == d.symbol }?.lastPrice ?: 0.0)
+        val rr = if (entry > 0.0 && d.stopLoss > 0.0 && d.takeProfit > 0.0) {
+          DeterministicRiskValidator.validateDirectionalGeometry(d.action, entry, d.stopLoss, d.takeProfit, cfg.minRiskRewardRatio).riskRewardRatio
+        } else 0.0
+        tradingRepo.recordDecision(
+          currentUserId,
+          AiDecisionLog(
+            userId = currentUserId,
+            symbol = d.symbol,
+            action = d.action,
+            mode = cfg.tradingMode,
+            confidence = d.confidence,
+            entryPrice = entry,
+            stopLoss = d.stopLoss,
+            takeProfit = d.takeProfit,
+            riskRewardRatio = rr,
+            positionFraction = if (res.approved) d.positionFraction else 0.0,
+            technicalSummary = d.technicalSummary,
+            reasoning = "${d.reasoning} [${res.modelUsed.ifBlank { "worker" }}]".take(1190),
+            riskApproved = res.approved,
+            rejectionReason = if (res.approved) "" else res.reason
+          )
+        )
+        if (showBanner) _actionBanner.value = "${d.action} ${d.symbol} — ${res.reason}"
         return
       }
       if (cfg.tradingMode != "PAPER") { if (showBanner) _actionBanner.value = "${cfg.tradingMode} requires Cloud Backend URL."; return }
+      if (!AutonomousAiAgent.isFirebaseAiAvailable()) {
+        throw IllegalStateException("Bundle google-services.json OR configure Cloudflare Worker URL + Worker Access Token + GEMINI_API_KEY in Settings for AI scans.")
+      }
       val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
       val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
       val prof = (profileState.value as? UiState.Success)?.data ?: UserProfile(userId = currentUserId)
@@ -766,7 +935,55 @@ class TradingViewModel(
       val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
       val tCfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
       val ctx = tickersState.value.take(8).joinToString("; ") { "${it.symbol}: ${it.lastPrice} (24h=${"%.2f".format(it.priceChangePercent)}%)" }
-      val res = aiAgent.analyzeChartScreenshot(bmp, note.trim(), ctx, aiCfg.minConfidence, tCfg.minRiskRewardRatio, aiCfg.modelId)
+      val res = if (AutonomousAiAgent.isFirebaseAiAvailable()) {
+        aiAgent.analyzeChartScreenshot(bmp, note.trim(), ctx, aiCfg.minConfidence, tCfg.minRiskRewardRatio, aiCfg.modelId)
+      } else {
+        val api = NetworkFactory.createBackendApi(currentBackendUrl())
+          ?: throw IllegalStateException("Chart Vision requires google-services.json OR Cloudflare Worker URL + Worker Access Token + GEMINI_API_KEY in Settings.")
+        val (b, ac) = authTokens()
+        val scaled = AutonomousAiAgent.downscaleForVision(bmp)
+        val jpegB64 = withContext(Dispatchers.Default) {
+          val baos = ByteArrayOutputStream()
+          scaled.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+          Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        }
+        val wRes = api.analyzeChartVision(
+          b,
+          ac,
+          AiVisionRequest(
+            imageBase64 = jpegB64,
+            mimeType = "image/jpeg",
+            note = note.trim(),
+            liveTickerContext = ctx,
+            minConfidence = aiCfg.minConfidence,
+            minRiskRewardRatio = tCfg.minRiskRewardRatio,
+            modelId = aiCfg.modelId
+          )
+        )
+        val v = wRes.vision
+        aiAgent.validateChartVisionFields(
+          rawSymbol = v.symbol,
+          rawMarketType = v.marketType,
+          detectedPrice = v.detectedPrice,
+          detectedMa60 = v.detectedMa60,
+          rawAction = v.action,
+          rawConfidence = v.confidence,
+          rawEntryPrice = v.entryPrice,
+          rawStopLoss = v.stopLoss,
+          rawTakeProfit = v.takeProfit,
+          supportLevel = v.supportLevel,
+          resistanceLevel = v.resistanceLevel,
+          patternDetected = v.patternDetected,
+          volumeAnalysis = v.volumeAnalysis,
+          invalidationCondition = v.invalidationCondition,
+          reasoning = v.reasoning,
+          minConfidence = aiCfg.minConfidence,
+          minRiskRewardRatio = tCfg.minRiskRewardRatio,
+          modelUsed = wRes.modelUsed.ifBlank { AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId) },
+          latencyMs = wRes.latencyMs,
+          liveBinanceMatched = ctx.isNotBlank()
+        )
+      }
       tradingRepo.recordDecision(currentUserId, AiDecisionLog(userId = currentUserId, symbol = res.symbol, action = res.action, mode = "VISION_${res.marketType}", confidence = res.confidence, entryPrice = res.entryPrice, stopLoss = res.stopLoss, takeProfit = res.takeProfit, riskRewardRatio = res.riskRewardRatio, positionFraction = 0.0, technicalSummary = "${res.patternDetected} | ${res.volumeAnalysis}".take(500), reasoning = "${res.reasoning}\nInvalidation: ${res.invalidationCondition}".take(1190), riskApproved = res.geometryVerified && res.action != "NO_TRADE", rejectionReason = res.validationNote))
       _chartVisionState.value = ChartVisionUiState.Success(res)
     } catch (e: CancellationException) { throw e } catch (e: Exception) { _chartVisionState.value = ChartVisionUiState.Error(formatNetworkThrowable(e)) }

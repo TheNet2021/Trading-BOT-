@@ -131,6 +131,8 @@ data class BinanceStatusResponse(
   val connected: Boolean = false,
   val environment: String = "",
   val maskedApiKey: String = "",
+  val spotPermissionVerified: Boolean = false,
+  val withdrawalsDisabledVerified: Boolean = true,
   val storageBackend: String = "",
   val lastSyncMessage: String = ""
 )
@@ -305,7 +307,88 @@ data class StopEngineResponse(
 data class AiTestResponse(
   val ok: Boolean = false,
   val latencyMs: Long = 0L,
+  val modelUsed: String = "",
   val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class AnalyzeMarketsDecisionDto(
+  val action: String = "NO_TRADE",
+  val symbol: String = "BTCUSDT",
+  val confidence: Double = 0.0,
+  val entryPrice: Double = 0.0,
+  val stopLoss: Double = 0.0,
+  val takeProfit: Double = 0.0,
+  val positionFraction: Double = 0.0,
+  val technicalSummary: String = "",
+  val reasoning: String = "",
+  val rejectedPairs: List<String> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class AnalyzeMarketsResponse(
+  val decision: AnalyzeMarketsDecisionDto = AnalyzeMarketsDecisionDto(),
+  val approved: Boolean = false,
+  val reason: String = "",
+  val modelUsed: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class AiChatHistoryItemDto(
+  val isUser: Boolean,
+  val text: String
+)
+
+@JsonClass(generateAdapter = true)
+data class AiChatRequest(
+  val question: String,
+  val contextSummary: String = "",
+  val history: List<AiChatHistoryItemDto> = emptyList(),
+  val modelId: String = "gemini-4-hydrogen"
+)
+
+@JsonClass(generateAdapter = true)
+data class AiChatResponse(
+  val text: String = "",
+  val modelUsed: String = "",
+  val latencyMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class AiVisionRequest(
+  val imageBase64: String,
+  val mimeType: String = "image/jpeg",
+  val note: String = "",
+  val liveTickerContext: String = "",
+  val minConfidence: Double = 0.7,
+  val minRiskRewardRatio: Double = 1.6,
+  val modelId: String = "gemini-4-hydrogen"
+)
+
+@JsonClass(generateAdapter = true)
+data class AiVisionPayloadDto(
+  val symbol: String = "UNKNOWN",
+  val marketType: String = "SPOT",
+  val detectedPrice: Double = 0.0,
+  val detectedMa60: Double = 0.0,
+  val action: String = "NO_TRADE",
+  val confidence: Double = 0.0,
+  val entryPrice: Double = 0.0,
+  val stopLoss: Double = 0.0,
+  val takeProfit: Double = 0.0,
+  val supportLevel: Double = 0.0,
+  val resistanceLevel: Double = 0.0,
+  val patternDetected: String = "",
+  val volumeAnalysis: String = "",
+  val invalidationCondition: String = "",
+  val reasoning: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class AiVisionResponse(
+  val vision: AiVisionPayloadDto = AiVisionPayloadDto(),
+  val modelUsed: String = "",
+  val latencyMs: Long = 0L
 )
 
 @JsonClass(generateAdapter = true)
@@ -410,12 +493,26 @@ interface NemotradeBackendApi {
     @Header("X-Firebase-AppCheck") appCheck: String?
   ): AiTestResponse
 
+  @POST("api/v1/ai/chat")
+  suspend fun chatWithAi(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: AiChatRequest
+  ): AiChatResponse
+
+  @POST("api/v1/ai/vision")
+  suspend fun analyzeChartVision(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: AiVisionRequest
+  ): AiVisionResponse
+
   @POST("api/v1/ai/analyze-now")
   suspend fun analyzeMarketsNow(
     @Header("Authorization") bearer: String,
     @Header("X-Firebase-AppCheck") appCheck: String?,
     @Body body: AnalyzeMarketsRequest = AnalyzeMarketsRequest()
-  )
+  ): AnalyzeMarketsResponse
 
   @POST("api/v1/engine/start")
   suspend fun startEngine(

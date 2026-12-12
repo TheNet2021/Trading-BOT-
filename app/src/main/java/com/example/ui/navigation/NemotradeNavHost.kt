@@ -627,9 +627,14 @@ private fun AuthenticatedAppShell(
                       AiDecisionLogsScreen(decisions = decisions, strings = strings)
                     }
                     composable("binance") {
+                      val hasWorkerAuth = workerToken.isNotBlank() || (
+                        FirebaseApp.getApps(context.applicationContext).isNotEmpty() &&
+                          try { Firebase.auth.currentUser != null } catch (_: Exception) { false }
+                      )
                       BinanceConnectionScreen(
                         binanceStatus = binanceStatus,
                         backendUrl = backendUrl.ifBlank { profile.backendBaseUrl },
+                        hasWorkerAuth = hasWorkerAuth,
                         binanceBalances = binanceBalances,
                         diagnostics = binanceDiagnostics,
                         isBusy = isBusy,

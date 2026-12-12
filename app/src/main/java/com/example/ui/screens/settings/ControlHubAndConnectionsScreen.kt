@@ -137,6 +137,7 @@ fun ControlHubScreen(
 fun BinanceConnectionScreen(
   binanceStatus: BinanceStatus,
   backendUrl: String,
+  hasWorkerAuth: Boolean = true,
   binanceBalances: List<BinanceBalanceDto>,
   diagnostics: BinanceDiagnosticsResponse? = null,
   isBusy: Boolean,
@@ -174,6 +175,23 @@ fun BinanceConnectionScreen(
             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_open_settings_button")
           ) {
             Text(strings.screenAppSettings)
+          }
+        }
+      }
+    } else if (!hasWorkerAuth) {
+      item {
+        TerminalCard(borderColor = LossCrimson.copy(alpha = 0.7f)) {
+          Text("Worker Access Token Required (Prevents 401)", style = MaterialTheme.typography.titleMedium, color = LossCrimson)
+          Text(
+            "You unlocked the app with PIN 1995. Add WORKER_ACCESS_TOKEN in Cloudflare Worker Secrets and enter the same token in Settings -> Worker Access Token before connecting Binance.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary
+          )
+          OutlinedButton(
+            onClick = onOpenSettings,
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_missing_token_settings_button")
+          ) {
+            Text("Set Worker Access Token in Settings")
           }
         }
       }

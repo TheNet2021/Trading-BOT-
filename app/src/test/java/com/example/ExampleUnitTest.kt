@@ -242,4 +242,57 @@ class ExampleUnitTest {
     LocalPinTradingStore.deleteAlert(alertId)
     assertFalse(LocalPinTradingStore.alerts.value.any { it.id == alertId })
   }
+
+  @Test
+  fun `local pin store syncs binance status, error formatter extracts json detail, and chart vision validates geometry`() {
+    val status = com.example.data.model.BinanceStatus(
+      connected = true,
+      environment = "TESTNET",
+      maskedApiKey = "6KhE****8ysV",
+      spotPermissionVerified = true,
+      withdrawalsDisabledVerified = true,
+      lastSyncMessage = "Verified"
+    )
+    LocalPinTradingStore.updateBinanceStatus(status)
+    assertTrue(LocalPinTradingStore.binanceStatus.value.connected)
+    assertEquals("6KhE****8ysV", LocalPinTradingStore.binanceStatus.value.maskedApiKey)
+
+    val errJson = """{"error":"Unauthorized","detail":"Missing Authorization Bearer token or X-Worker-Token."}"""
+    val httpEx = retrofit2.HttpException(
+      retrofit2.Response.error<String>(
+        401,
+        okhttp3.ResponseBody.create(null, errJson)
+      )
+    )
+    val formatted = com.example.ui.formatNetworkThrowable(httpEx)
+    assertTrue(formatted.contains("HTTP 401"))
+    assertTrue(formatted.contains("Missing Authorization Bearer token"))
+
+    val vision = AutonomousAiAgent().validateChartVisionFields(
+      rawSymbol = "BTC/USDT",
+      rawMarketType = "SPOT",
+      detectedPrice = 95000.0,
+      detectedMa60 = 94000.0,
+      rawAction = "BUY",
+      rawConfidence = 0.85,
+      rawEntryPrice = 95000.0,
+      rawStopLoss = 93000.0,
+      rawTakeProfit = 99000.0,
+      supportLevel = 92500.0,
+      resistanceLevel = 100000.0,
+      patternDetected = "Breakout",
+      volumeAnalysis = "Strong",
+      invalidationCondition = "Below 93000",
+      reasoning = "Clean R:R setup",
+      minConfidence = 0.7,
+      minRiskRewardRatio = 1.6,
+      modelUsed = "gemini-4-hydrogen",
+      latencyMs = 420L,
+      liveBinanceMatched = true
+    )
+    assertEquals("BTCUSDT", vision.symbol)
+    assertEquals("BUY", vision.action)
+    assertTrue(vision.geometryVerified)
+    assertTrue(vision.riskRewardRatio >= 1.9)
+  }
 }

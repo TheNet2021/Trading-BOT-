@@ -97,6 +97,13 @@ object LocalPinTradingStore {
     )
   }
 
+  fun updateBinanceStatus(status: BinanceStatus) {
+    binanceStatus.value = status.copy(
+      userId = LocalPinSession.LOCAL_PIN_USER_ID,
+      updatedAt = Timestamp.now()
+    )
+  }
+
   fun updateEngineState(
     status: String,
     activeMode: String,

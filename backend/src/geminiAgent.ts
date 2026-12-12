@@ -59,10 +59,12 @@ export class GeminiAgentClient {
   private async callGenerateContent(
     modelName: string,
     systemInstruction: string,
-    userText: string,
+    parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>,
     temperature: number,
     maxOutputTokens: number,
-    timeoutMs: number
+    timeoutMs: number,
+    responseMimeType?: string,
+    historyContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = []
   ): Promise<{ text: string; status: number }> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -71,21 +73,25 @@ export class GeminiAgentClient {
         modelName
       )}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
 
+      const generationConfig: Record<string, unknown> = {
+        temperature,
+        maxOutputTokens,
+        thinkingConfig: {
+          thinkingLevel: GeminiAgentClient.thinkingLevelFor(modelName),
+        },
+      };
+      if (responseMimeType) {
+        generationConfig.responseMimeType = responseMimeType;
+      }
+
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemInstruction }] },
-          contents: [{ role: "user", parts: [{ text: userText }] }],
-          generationConfig: {
-            temperature,
-            maxOutputTokens,
-            responseMimeType: "application/json",
-            thinkingConfig: {
-              thinkingLevel: GeminiAgentClient.thinkingLevelFor(modelName),
-            },
-          },
+          contents: [...historyContents, { role: "user", parts }],
+          generationConfig,
         }),
       });
 
@@ -114,19 +120,24 @@ export class GeminiAgentClient {
 
   private async runWithFailover(
     systemInstruction: string,
-    userText: string,
+    userTextOrParts: string | Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>,
     temperature: number,
-    maxOutputTokens: number
+    maxOutputTokens: number,
+    responseMimeType: string | undefined = "application/json",
+    historyContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = []
   ): Promise<{ text: string; modelUsed: string; latencyMs: number }> {
+    const parts = typeof userTextOrParts === "string" ? [{ text: userTextOrParts }] : userTextOrParts;
     const start = Date.now();
     try {
       const primary = await this.callGenerateContent(
         this.primaryModel,
         systemInstruction,
-        userText,
+        parts,
         temperature,
         maxOutputTokens,
-        PRIMARY_TIMEOUT_MS
+        PRIMARY_TIMEOUT_MS,
+        responseMimeType,
+        historyContents
       );
       return { text: primary.text, modelUsed: this.primaryModel, latencyMs: Date.now() - start };
     } catch (err) {
@@ -139,21 +150,24 @@ export class GeminiAgentClient {
       const fallback = await this.callGenerateContent(
         FALLBACK_GEMINI_MODEL,
         systemInstruction,
-        userText,
+        parts,
         temperature,
         maxOutputTokens,
-        FALLBACK_TIMEOUT_MS
+        FALLBACK_TIMEOUT_MS,
+        responseMimeType,
+        historyContents
       );
       return { text: fallback.text, modelUsed: FALLBACK_GEMINI_MODEL, latencyMs: Date.now() - start };
     }
   }
 
-  async testConnectivity(): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+  async testConnectivity(): Promise<{ ok: boolean; latencyMs: number; modelUsed?: string; message: string }> {
     if (!this.apiKey) {
       return {
         ok: false,
         latencyMs: 0,
-        message: "Server GEMINI_API_KEY secret is not configured. Android AI Center continues working independently via Firebase AI Logic.",
+        modelUsed: this.primaryModel,
+        message: "Server GEMINI_API_KEY secret is not configured. Configure GEMINI_API_KEY in Cloudflare Worker Secrets or bundle google-services.json.",
       };
     }
     const start = Date.now();
@@ -164,14 +178,91 @@ export class GeminiAgentClient {
         0.0,
         256
       );
-      return { ok: true, latencyMs: result.latencyMs, message: `Connected to ${result.modelUsed}` };
+      return { ok: true, latencyMs: result.latencyMs, modelUsed: result.modelUsed, message: `Connected to ${result.modelUsed}` };
     } catch (err) {
       return {
         ok: false,
         latencyMs: Date.now() - start,
+        modelUsed: this.primaryModel,
         message: err instanceof Error ? err.message : "Network error contacting Gemini AI Agent",
       };
     }
+  }
+
+  async chatWithContext(
+    question: string,
+    contextSummary: string,
+    history: Array<{ isUser: boolean; text: string }> = []
+  ): Promise<{ text: string; modelUsed: string; latencyMs: number }> {
+    if (!this.apiKey) {
+      throw new Error("Server GEMINI_API_KEY secret is not configured on Cloudflare Worker.");
+    }
+    const systemPrompt = [
+      "You are the Autonomous AI Trading Agent for NEMOTRADE AI, an institutional cryptocurrency quantitative analyst with zero tolerance for fabrication.",
+      "Rules:",
+      "1. Automated execution uses Binance Spot ONLY (BUY/SELL/NO_TRADE).",
+      "2. Reference exact prices, EMA/RSI/MACD/Bollinger/ATR values, support/resistance, and strict risk/reward geometry.",
+      "3. Never fabricate prices or ask for/output API keys or secrets.",
+    ].join("\n");
+
+    const historyContents = history
+      .filter((h) => h.text && h.text.trim().length > 0)
+      .slice(-8)
+      .map((h) => ({
+        role: (h.isUser ? "user" : "model") as "user" | "model",
+        parts: [{ text: h.text.slice(0, 2000) }],
+      }));
+
+    const turnMessage = `Live Portfolio & Binance Spot Telemetry:\n${contextSummary}\n\nTrader Question:\n${question}\n\nProvide a crisp, actionable, disciplined analysis.`;
+
+    return this.runWithFailover(systemPrompt, turnMessage, 0.2, 2048, undefined, historyContents);
+  }
+
+  async analyzeChartVision(opts: {
+    imageBase64: string;
+    mimeType: string;
+    note: string;
+    liveTickerContext: string;
+    minConfidence: number;
+    minRiskRewardRatio: number;
+  }): Promise<{ vision: Record<string, unknown>; modelUsed: string; latencyMs: number }> {
+    if (!this.apiKey) {
+      throw new Error("Server GEMINI_API_KEY secret is not configured on Cloudflare Worker.");
+    }
+    const systemPrompt = [
+      "You are the NEMOTRADE AI Vision Quant Engine — an institutional chart-reading trading specialist.",
+      "Return strictly valid JSON with keys:",
+      '{"symbol":"BTCUSDT","marketType":"SPOT|PERP","detectedPrice":0,"detectedMa60":0,"action":"BUY|SELL|LONG|SHORT|NO_TRADE","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"supportLevel":0,"resistanceLevel":0,"patternDetected":"...","volumeAnalysis":"...","invalidationCondition":"...","reasoning":"..."}',
+      "Geometry MUST obey: BUY/LONG => StopLoss < EntryPrice < TakeProfit; SHORT/SELL => TakeProfit < EntryPrice < StopLoss.",
+    ].join("\n");
+
+    const instruction = [
+      "Inspect this trading chart screenshot carefully and produce a zero-error directional verdict.",
+      opts.note ? `Trader Context Note: ${opts.note}` : "",
+      opts.liveTickerContext ? `Live Binance Spot Telemetry Match:\n${opts.liveTickerContext}` : "",
+      `Minimum confidence: ${opts.minConfidence} | Minimum R:R: ${opts.minRiskRewardRatio}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const { text, modelUsed, latencyMs } = await this.runWithFailover(
+      systemPrompt,
+      [
+        { inlineData: { mimeType: opts.mimeType || "image/jpeg", data: opts.imageBase64 } },
+        { text: instruction },
+      ],
+      0.1,
+      2048,
+      "application/json"
+    );
+
+    const startIdx = text.indexOf("{");
+    const endIdx = text.lastIndexOf("}");
+    if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
+      throw new Error("Vision AI Agent did not return valid JSON.");
+    }
+    const vision = JSON.parse(text.slice(startIdx, endIdx + 1)) as Record<string, unknown>;
+    return { vision, modelUsed, latencyMs };
   }
 
   async analyzeMarkets(

@@ -329,14 +329,14 @@ fun SettingsScreen(
         OutlinedTextField(
           value = tokenInput,
           onValueChange = { tokenInput = it },
-          label = { Text("Worker Access Token (For PIN 1995 backend auth)") },
-          placeholder = { Text("Matches Cloudflare WORKER_ACCESS_TOKEN secret") },
+          label = { Text("Worker Access Token (Required for PIN 1995)") },
+          placeholder = { Text("Must match Cloudflare WORKER_ACCESS_TOKEN secret") },
           visualTransformation = PasswordVisualTransformation(),
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("worker_token_input")
         )
         Text(
-          "Required only for Testnet/Live Binance API signing. Paper trading and Gemini AI run natively.",
+          "Required for Binance API linking/orders and Worker AI fallback (set WORKER_ACCESS_TOKEN, CREDENTIAL_ENCRYPTION_KEY & GEMINI_API_KEY secrets in Cloudflare Dashboard).",
           style = MaterialTheme.typography.labelSmall,
           color = TextMuted
         )
@@ -357,7 +357,7 @@ fun SettingsScreen(
           onClick = onTestWorkerHealth,
           modifier = Modifier.fillMaxWidth().height(48.dp).testTag("test_worker_health_button")
         ) {
-          Text("Test Cloudflare Worker Health")
+          Text("Test Cloudflare Worker Health & Auth")
         }
         OutlinedButton(onClick = onOpenBinance, modifier = Modifier.fillMaxWidth().height(48.dp)) {
           Icon(Icons.Default.Security, contentDescription = null)

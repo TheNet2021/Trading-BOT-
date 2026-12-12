@@ -498,6 +498,76 @@ test("Worker full Binance Spot API & engine flows with mocked fetch", async () =
     );
     assert.equal(withdrawReject.status, 403);
 
+    // 5b. Accept Binance TRD_GRP_* permissions with SAPI enableSpotAndMarginTrading=true
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v3/time")) return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+      if (url.includes("/api/v3/account")) {
+        return new Response(
+          JSON.stringify({ canTrade: true, permissions: ["TRD_GRP_009"], balances: [{ asset: "USDT", free: "100", locked: "0" }] }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/sapi/v1/account/apiRestrictions")) {
+        return new Response(
+          JSON.stringify({ enableWithdrawals: false, enableSpotAndMarginTrading: true, ipRestrict: false }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const trdGrpConnect = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/binance/connect", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          apiKey: "mainnet_api_key_1234567890abcdef",
+          apiSecret: "mainnet_api_secret_1234567890abcdef",
+          environment: "MAINNET",
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(trdGrpConnect.status, 200);
+    const trdGrpJson = (await trdGrpConnect.json()) as { connected: boolean; restrictions: { spotEnabled: boolean } };
+    assert.equal(trdGrpJson.connected, true);
+    assert.equal(trdGrpJson.restrictions.spotEnabled, true);
+
+    // 5c. Surface clear reason when Binance SAPI reports enableSpotAndMarginTrading=false
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v3/time")) return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+      if (url.includes("/api/v3/account")) {
+        return new Response(JSON.stringify({ canTrade: true, permissions: ["TRD_GRP_009"], balances: [] }), { status: 200 });
+      }
+      if (url.includes("/sapi/v1/account/apiRestrictions")) {
+        return new Response(
+          JSON.stringify({ enableWithdrawals: false, enableSpotAndMarginTrading: false, ipRestrict: false }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const spotDisabledReject = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/binance/connect", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          apiKey: "mainnet_api_key_1234567890abcdef",
+          apiSecret: "mainnet_api_secret_1234567890abcdef",
+          environment: "MAINNET",
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(spotDisabledReject.status, 403);
+    const spotDisabledJson = (await spotDisabledReject.json()) as { error: string };
+    assert.match(spotDisabledJson.error, /Unrestricted IP|Spot/i);
+
     // 6. Surface Binance HTTP 451 clearly
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ code: 0, msg: "Service unavailable from a restricted location." }), {

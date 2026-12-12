@@ -250,7 +250,9 @@ export default {
 
         const verification = await binanceClient.verifySpotAccountAndPermissions(apiKey, apiSecret, environment);
         if (!verification.restrictions.spotEnabled) {
-          return jsonResponse(request, env, 403, { error: "Binance key does not have SPOT trading enabled." });
+          return jsonResponse(request, env, 403, {
+            error: verification.restrictions.spotRestrictionReason || "Binance key does not have SPOT trading enabled.",
+          });
         }
         if (!verification.restrictions.withdrawalsDisabled) {
           return jsonResponse(request, env, 403, {

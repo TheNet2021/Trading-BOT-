@@ -66,6 +66,7 @@ export interface ApiRestrictionCheck {
   spotEnabled: boolean;
   withdrawalsDisabled: boolean;
   permissions: string[];
+  spotRestrictionReason?: string;
 }
 
 export interface BinanceDiagnosticHostResult {
@@ -387,9 +388,16 @@ export class BinanceSpotClient {
       balances: Array<{ asset: string; free: string; locked: string }>;
     };
 
-    const permissions = account.permissions || ["SPOT"];
-    const spotEnabled = Boolean(account.canTrade) && permissions.includes("SPOT");
+    const permissions = Array.isArray(account.permissions) ? account.permissions : [];
+    const hasAccountSpotPerm =
+      permissions.length === 0 ||
+      permissions.includes("SPOT") ||
+      permissions.some((p) => p.startsWith("TRD_GRP_"));
+
     let withdrawalsDisabled = true;
+    let sapiSpotEnabled: boolean | undefined;
+    let ipRestrict: boolean | undefined;
+    let tradingAuthorityExpirationTime: number | undefined;
 
     if (env === "MAINNET") {
       try {
@@ -398,12 +406,54 @@ export class BinanceSpotClient {
           hosts,
           `/sapi/v1/account/apiRestrictions?${signedSapi}`,
           { headers: { "X-MBX-APIKEY": apiKey } }
-        )) as { enableWithdrawals?: boolean };
+        )) as {
+          enableWithdrawals?: boolean;
+          enableSpotAndMarginTrading?: boolean;
+          ipRestrict?: boolean;
+          tradingAuthorityExpirationTime?: number;
+        };
         if (restrictions.enableWithdrawals === true) {
           withdrawalsDisabled = false;
         }
+        if (typeof restrictions.enableSpotAndMarginTrading === "boolean") {
+          sapiSpotEnabled = restrictions.enableSpotAndMarginTrading;
+        }
+        if (typeof restrictions.ipRestrict === "boolean") {
+          ipRestrict = restrictions.ipRestrict;
+        }
+        if (typeof restrictions.tradingAuthorityExpirationTime === "number") {
+          tradingAuthorityExpirationTime = restrictions.tradingAuthorityExpirationTime;
+        }
       } catch {
         // Keys without SAPI restriction read access keep conservative default
+      }
+    }
+
+    const canTrade = Boolean(account.canTrade);
+    const spotEnabled =
+      sapiSpotEnabled !== undefined
+        ? sapiSpotEnabled && canTrade && hasAccountSpotPerm
+        : canTrade && hasAccountSpotPerm;
+
+    let spotRestrictionReason: string | undefined;
+    if (!spotEnabled) {
+      if (sapiSpotEnabled === false) {
+        const expired =
+          typeof tradingAuthorityExpirationTime === "number" &&
+          tradingAuthorityExpirationTime > 0 &&
+          tradingAuthorityExpirationTime < Date.now();
+        if (ipRestrict === false || expired) {
+          spotRestrictionReason =
+            "Binance reports Spot Trading is inactive on this API key (Unrestricted IP Spot authority expired or disabled). Re-enable Spot or add Trusted IPs in Binance API Management.";
+        } else {
+          spotRestrictionReason =
+            "Binance reports enableSpotAndMarginTrading=false on this API key. Open Edit Restrictions in Binance, check Spot & Margin Trading, and save.";
+        }
+      } else if (!canTrade) {
+        spotRestrictionReason =
+          "Binance account reports canTrade=false (trading is restricted or KYC verification is incomplete on this Binance account).";
+      } else {
+        spotRestrictionReason = `Binance account permissions (${permissions.join(", ") || "none"}) do not include SPOT trading.`;
       }
     }
 
@@ -416,9 +466,14 @@ export class BinanceSpotClient {
       .filter((b) => b.free > 0 || b.locked > 0);
 
     return {
-      canTrade: Boolean(account.canTrade),
+      canTrade,
       balances,
-      restrictions: { spotEnabled, withdrawalsDisabled, permissions },
+      restrictions: {
+        spotEnabled,
+        withdrawalsDisabled,
+        permissions: permissions.length > 0 ? permissions : ["SPOT"],
+        spotRestrictionReason,
+      },
     };
   }
 

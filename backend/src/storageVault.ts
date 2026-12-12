@@ -33,7 +33,8 @@ export class FreePlanStorageVault {
     apiKey: string,
     apiSecret: string,
     environment: BinanceEnvironment,
-    balancesCount: number
+    balancesCount: number,
+    futuresEnabled = false
   ): Promise<StoredBinanceStatus> {
     const masterSecret = this.env.CREDENTIAL_ENCRYPTION_KEY || "";
     const encryptedKey = await encryptCredentialSecret(apiKey, masterSecret);
@@ -48,17 +49,19 @@ export class FreePlanStorageVault {
     };
 
     const storageBackend = this.env.NEMOTRADE_KV ? "KV_ENCRYPTED" : "MEMORY_EPHEMERAL";
+    const capLabel = futuresEnabled ? "Spot & Futures" : "Spot-only";
     const status: StoredBinanceStatus = {
       userId: uid,
       connected: true,
       environment,
       maskedApiKey: maskApiKey(apiKey),
       spotPermissionVerified: true,
+      futuresPermissionVerified: futuresEnabled,
       withdrawalsDisabledVerified: true,
       storageBackend,
       lastSyncMessage: this.env.NEMOTRADE_KV
-        ? `Verified Spot-only ${environment} connection (${balancesCount} active assets, AES-256-GCM KV).`
-        : `Verified Spot-only ${environment} (${balancesCount} assets). Bind NEMOTRADE_KV or set BINANCE_API_KEY Worker Secrets for permanent persistence.`,
+        ? `Verified ${capLabel} ${environment} connection (${balancesCount} active assets, AES-256-GCM KV).`
+        : `Verified ${capLabel} ${environment} (${balancesCount} assets). Bind NEMOTRADE_KV or set BINANCE_API_KEY Worker Secrets for permanent persistence.`,
       updatedAtIso: nowIso,
     };
 

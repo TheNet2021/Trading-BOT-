@@ -45,6 +45,9 @@ data class TradingConfig(
   val stopLossDefaultPct: Double = 2.0,
   val takeProfitDefaultPct: Double = 4.5,
   val stopSafetyPolicy: String = "KEEP_SL_TP",
+  val marketCategory: String = "SPOT",
+  val futuresLeverage: Long = 3L,
+  val futuresMarginType: String = "ISOLATED",
   val watchlistPairs: List<String> = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"),
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null
@@ -61,6 +64,9 @@ data class TradingConfig(
     "stopLossDefaultPct" to stopLossDefaultPct.coerceIn(0.3, 15.0),
     "takeProfitDefaultPct" to takeProfitDefaultPct.coerceIn(0.5, 50.0),
     "stopSafetyPolicy" to stopSafetyPolicy,
+    "marketCategory" to if (marketCategory == "FUTURES") "FUTURES" else "SPOT",
+    "futuresLeverage" to futuresLeverage.coerceIn(1L, 20L),
+    "futuresMarginType" to if (futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED",
     "watchlistPairs" to watchlistPairs.ifEmpty { listOf("BTCUSDT") }.take(15),
     "createdAt" to FieldValue.serverTimestamp(),
     "updatedAt" to FieldValue.serverTimestamp()
@@ -105,6 +111,7 @@ data class BinanceStatus(
   val environment: String = "PAPER",
   val maskedApiKey: String = "",
   val spotPermissionVerified: Boolean = false,
+  val futuresPermissionVerified: Boolean = false,
   val withdrawalsDisabledVerified: Boolean = false,
   val backendKeyStored: Boolean = false,
   val lastSyncMessage: String = "Public market feed active (Paper mode ready).",
@@ -117,6 +124,7 @@ data class BinanceStatus(
     "environment" to environment,
     "maskedApiKey" to maskedApiKey.take(32),
     "spotPermissionVerified" to spotPermissionVerified,
+    "futuresPermissionVerified" to futuresPermissionVerified,
     "withdrawalsDisabledVerified" to withdrawalsDisabledVerified,
     "backendKeyStored" to backendKeyStored,
     "lastSyncMessage" to lastSyncMessage.take(240),
@@ -164,6 +172,10 @@ data class SpotPosition(
   val userId: String = "",
   val symbol: String = "",
   val mode: String = "PAPER",
+  val marketCategory: String = "SPOT",
+  val positionSide: String = "LONG",
+  val leverage: Long = 1L,
+  val marginUsdt: Double = 0.0,
   val entryPrice: Double = 0.0,
   val currentPrice: Double = 0.0,
   val quantity: Double = 0.0,
@@ -174,7 +186,9 @@ data class SpotPosition(
   val status: String = "OPEN",
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+  fun effectiveMarginUsdt(): Double = if (marginUsdt > 0.0) marginUsdt else notionalUsdt / leverage.coerceAtLeast(1L)
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -184,6 +198,9 @@ data class TradeRecord(
   val symbol: String = "",
   val side: String = "BUY",
   val mode: String = "PAPER",
+  val marketCategory: String = "SPOT",
+  val positionSide: String = "LONG",
+  val leverage: Long = 1L,
   val orderType: String = "MARKET",
   val quantity: Double = 0.0,
   val price: Double = 0.0,
@@ -248,6 +265,11 @@ data class OpenOrder(
   val symbol: String = "",
   val side: String = "BUY",
   val mode: String = "PAPER",
+  val marketCategory: String = "SPOT",
+  val positionSide: String = "LONG",
+  val leverage: Long = 1L,
+  val marginType: String = "ISOLATED",
+  val reduceOnly: Boolean = false,
   val orderType: String = "LIMIT",
   val limitPrice: Double = 0.0,
   val stopPrice: Double = 0.0,

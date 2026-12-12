@@ -235,6 +235,7 @@ private fun AuthenticatedAppShell(
   val activeFeedHost by vm.activeFeedHost.collectAsStateWithLifecycle()
   val lastFeedError by vm.lastFeedError.collectAsStateWithLifecycle()
   val binanceBalances by vm.binanceBalances.collectAsStateWithLifecycle()
+  val futuresAccount by vm.futuresAccount.collectAsStateWithLifecycle()
   val realBinanceFreeUsdt by vm.realBinanceFreeUsdt.collectAsStateWithLifecycle()
   val realBinanceTotalSpotUsdt by vm.realBinanceTotalSpotUsdt.collectAsStateWithLifecycle()
   val lastMarketSyncMs by vm.lastMarketSyncMs.collectAsStateWithLifecycle()
@@ -447,6 +448,7 @@ private fun AuthenticatedAppShell(
                         onStopAi = { vm.stopAiEngine(false) },
                         onEmergencyStop = { vm.stopAiEngine(true) },
                         onSelectMode = { mode -> vm.updateTradingConfig(tradingConfig.copy(tradingMode = mode)) },
+                        onSelectMarketCategory = { cat -> vm.updateTradingConfig(tradingConfig.copy(marketCategory = cat)) },
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
                         onSyncRealCapital = { vm.syncAllocatedCapitalToRealBinance() },
                         onResetCapital = { vm.resetAllocatedCapitalToZero() },
@@ -516,9 +518,10 @@ private fun AuthenticatedAppShell(
                         trades = trades,
                         isBusy = isBusy,
                         onSelectSymbolAndInterval = { sym, tf -> vm.selectSymbolAndInterval(sym, tf) },
-                        onPlaceOrder = { sym, side, type, notional, limit, stop, sl, tp ->
-                          vm.placeManualSpotOrder(sym, side, type, notional, limit, stop, sl, tp)
+                        onPlaceOrder = { sym, side, type, notional, limit, stop, sl, tp, mkt, lev, mgn, red ->
+                          vm.placeManualSpotOrder(sym, side, type, notional, limit, stop, sl, tp, mkt, lev, mgn, red)
                         },
+                        onSetFuturesLeverage = { sym, lev, mgn -> vm.setFuturesLeverage(sym, lev, mgn) },
                         onCancelOrder = { id -> vm.cancelOpenOrder(id) },
                         onCreatePriceAlert = { px, cond, note -> vm.createPriceAlert(selectedSymbol, px, cond, note) }
                       )
@@ -558,11 +561,13 @@ private fun AuthenticatedAppShell(
                         currencyDisplay = currencyDisplay,
                         isBusy = isBusy,
                         strings = strings,
+                        futuresAccount = futuresAccount,
                         onSyncBalances = { vm.syncBinanceBalances() },
                         onOpenBinanceSetup = { navController.navigate("binance") },
                         onOpenTradeTerminal = { navigateSingleTop("trade") },
                         onOpenHistory = { navController.navigate("history") },
-                        onClosePosition = { pos -> vm.closePositionManually(pos) }
+                        onClosePosition = { pos -> vm.closePositionManually(pos) },
+                        onCloseLiveFuturesPosition = { fp -> vm.closeLiveFuturesPosition(fp) }
                       )
                     }
                     composable("strategies") {

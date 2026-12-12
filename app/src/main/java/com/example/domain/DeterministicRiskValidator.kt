@@ -24,7 +24,9 @@ data class RiskEvaluationInput(
   val engineStatus: String,
   val tradingMode: String,
   val liveModeUnlocked: Boolean,
-  val minConfidence: Double = 0.65
+  val minConfidence: Double = 0.65,
+  val marketCategory: String = "SPOT",
+  val futuresLeverage: Int = 1
 )
 
 data class RiskEvaluationOutput(
@@ -110,8 +112,13 @@ object DeterministicRiskValidator {
     if (action == "NO_TRADE" || action == "HOLD") {
       return RiskEvaluationOutput(false, "AI selected $action; capital preserved.", 0.0, 0.0, 0.0)
     }
-    if (action == "SHORT") {
-      return reject("Spot-only rule: SHORT execution blocked on Binance Spot API (analysis only).")
+
+    val isFutures = input.marketCategory.equals("FUTURES", ignoreCase = true)
+    val leverage = if (isFutures) input.futuresLeverage.coerceIn(1, 20) else 1
+    val minNotional = if (isFutures) 5.0 else 10.0
+
+    if (action == "SHORT" && !isFutures) {
+      return reject("Spot-only rule: SHORT execution blocked on Binance Spot API (switch to FUTURES for SHORT).")
     }
 
     val maxDailyLossUsdt = input.allocatedCapitalUsdt * (input.maxDailyLossPct / 100.0)
@@ -119,7 +126,10 @@ object DeterministicRiskValidator {
       return reject("Daily loss limit reached (${"%.2f".format(input.dailyPnlUsdt)} USDT).")
     }
 
-    if (action == "BUY") {
+    val isLongEntry = action == "BUY" || action == "LONG"
+    val isShortEntry = isFutures && (action == "SELL" || action == "SHORT")
+
+    if (isLongEntry || isShortEntry) {
       if (input.confidence < input.minConfidence) {
         return reject("Confidence ${(input.confidence * 100).toInt()}% below minimum ${(input.minConfidence * 100).toInt()}%.")
       }
@@ -134,14 +144,29 @@ object DeterministicRiskValidator {
       ) {
         return reject("Invalid price levels (entry, SL, and TP must be finite positive numbers).")
       }
-      if (input.stopLoss >= input.entryPrice) {
-        return reject("Stop-loss must be strictly below entry price for Spot BUY.")
-      }
-      if (input.takeProfit <= input.entryPrice) {
-        return reject("Take-profit must be strictly above entry price for Spot BUY.")
+
+      val risk: Double
+      val reward: Double
+      if (isLongEntry) {
+        if (input.stopLoss >= input.entryPrice) {
+          return reject("Stop-loss must be strictly below entry price for LONG/BUY.")
+        }
+        if (input.takeProfit <= input.entryPrice) {
+          return reject("Take-profit must be strictly above entry price for LONG/BUY.")
+        }
+        risk = input.entryPrice - input.stopLoss
+        reward = input.takeProfit - input.entryPrice
+      } else {
+        if (input.stopLoss <= input.entryPrice) {
+          return reject("Stop-loss must be strictly above entry price for Futures SHORT.")
+        }
+        if (input.takeProfit >= input.entryPrice) {
+          return reject("Take-profit must be strictly below entry price for Futures SHORT.")
+        }
+        risk = input.stopLoss - input.entryPrice
+        reward = input.entryPrice - input.takeProfit
       }
 
-      val risk = input.entryPrice - input.stopLoss
       val stopDistPct = risk / input.entryPrice
       if (stopDistPct < 0.003) {
         return reject("Stop-loss distance (${"%.2f".format(stopDistPct * 100)}%) too tight (<0.30% noise floor).")
@@ -150,7 +175,6 @@ object DeterministicRiskValidator {
         return reject("Stop-loss distance (${"%.2f".format(stopDistPct * 100)}%) exceeds 15.0% safety ceiling.")
       }
 
-      val reward = input.takeProfit - input.entryPrice
       val rr = reward / risk
       if (rr < input.minRiskRewardRatio) {
         return reject("Risk/Reward ${"%.2f".format(rr)} below minimum ${"%.2f".format(input.minRiskRewardRatio)}.")
@@ -158,20 +182,20 @@ object DeterministicRiskValidator {
 
       val maxRiskUsdt = input.allocatedCapitalUsdt * (input.maxRiskPerTradePct / 100.0)
       val riskSizedNotional = maxRiskUsdt / max(stopDistPct, 0.003)
-      val maxExposureUsdt = input.allocatedCapitalUsdt * (input.maxExposurePct / 100.0)
-      val remainingAlloc = max(0.0, input.allocatedCapitalUsdt - input.usedCapitalUsdt)
+      val maxExposureUsdt = input.allocatedCapitalUsdt * leverage * (input.maxExposurePct / 100.0)
+      val remainingAlloc = max(0.0, input.allocatedCapitalUsdt - input.usedCapitalUsdt) * leverage
       val remainingExp = max(0.0, maxExposureUsdt - input.usedCapitalUsdt)
-      val requested = input.allocatedCapitalUsdt * min(max(input.positionFraction, 0.02), 0.5)
+      val requested = input.allocatedCapitalUsdt * leverage * min(max(input.positionFraction, 0.02), 0.5)
       val cappedNotional = min(min(riskSizedNotional, requested), min(remainingAlloc, remainingExp))
 
-      if (cappedNotional < 10.0) {
-        return reject("Available allocation (${"%.2f".format(cappedNotional)} USDT) below 10 USDT Spot minimum.")
+      if (cappedNotional < minNotional) {
+        return reject("Available allocation (${"%.2f".format(cappedNotional)} USDT) below ${minNotional.toInt()} USDT ${input.marketCategory} minimum.")
       }
 
       val qty = cappedNotional / input.entryPrice
       return RiskEvaluationOutput(
         approved = true,
-        reason = "Approved by deterministic risk engine.",
+        reason = "Approved by deterministic ${input.marketCategory} risk engine.",
         notionalUsdt = cappedNotional,
         quantity = qty,
         riskRewardRatio = rr

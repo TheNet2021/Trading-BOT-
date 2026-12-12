@@ -1,7 +1,7 @@
 import { TechnicalSnapshot } from "./technicalAnalysis";
 
 export interface AiDecision {
-  action: "BUY" | "SELL" | "HOLD" | "NO_TRADE";
+  action: "BUY" | "SELL" | "LONG" | "SHORT" | "HOLD" | "NO_TRADE";
   symbol: string;
   confidence: number;
   entryPrice: number;
@@ -21,6 +21,8 @@ export interface AiPromptContext {
   recentPerformanceSummary: string;
   minConfidence: number;
   allowNoTrade: boolean;
+  marketCategory?: "SPOT" | "FUTURES";
+  futuresLeverage?: number;
 }
 
 export const DEFAULT_PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen";
@@ -273,19 +275,28 @@ export class GeminiAgentClient {
       throw new Error("Server GEMINI_API_KEY secret is not configured on Cloudflare Worker.");
     }
 
+    const isFutures = ctx.marketCategory === "FUTURES";
     const systemPrompt = [
-      "You are the Autonomous AI Trading Agent for NEMOTRADE AI acting as an institutional Spot cryptocurrency quantitative analyst.",
+      isFutures
+        ? `You are the Autonomous AI Trading Agent for NEMOTRADE AI acting as an institutional USD-M Perpetual Futures analyst (${ctx.futuresLeverage || 3}x max leverage).`
+        : "You are the Autonomous AI Trading Agent for NEMOTRADE AI acting as an institutional Spot cryptocurrency quantitative analyst.",
       "Rules:",
-      "- Spot market ONLY (no leverage, no futures, no margin, no shorting).",
+      isFutures
+        ? "- USD-M Perpetual Futures ONLY: LONG/BUY when bullish (StopLoss < Entry < TakeProfit), SHORT/SELL when bearish (TakeProfit < Entry < StopLoss)."
+        : "- Spot market ONLY (no leverage, no futures, no margin, no shorting).",
       "- Compare all provided trading pairs across EMA trend alignment, RSI momentum, ATR volatility, and 24h liquidity.",
       "- You MUST return strictly valid JSON matching the exact schema:",
-      '  {"action":"BUY|SELL|HOLD|NO_TRADE","symbol":"BTCUSDT","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"technicalSummary":"...","reasoning":"...","rejectedPairs":["..."]}',
+      isFutures
+        ? '  {"action":"LONG|SHORT|HOLD|NO_TRADE","symbol":"BTCUSDT","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"technicalSummary":"...","reasoning":"...","rejectedPairs":["..."]}'
+        : '  {"action":"BUY|SELL|HOLD|NO_TRADE","symbol":"BTCUSDT","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"technicalSummary":"...","reasoning":"...","rejectedPairs":["..."]}',
       "- Choose NO_TRADE whenever setup quality, liquidity, or risk/reward is unfavorable.",
       `- Minimum confidence required for entry: ${ctx.minConfidence}.`,
       "- Never invent prices; use exact lastPrice and ATR/EMA levels from provided telemetry.",
     ].join("\n");
 
     const userPayload = {
+      marketCategory: isFutures ? "FUTURES" : "SPOT",
+      futuresLeverage: isFutures ? ctx.futuresLeverage || 3 : 1,
       allocatedCapitalUsdt: ctx.allocatedCapitalUsdt,
       usedCapitalUsdt: ctx.usedCapitalUsdt,
       openPositionSymbols: ctx.openPositionSymbols,
@@ -312,8 +323,8 @@ export class GeminiAgentClient {
       throw new Error("AI Agent response did not contain a valid JSON object.");
     }
     const raw = JSON.parse(rawContent.slice(startIdx, endIdx + 1)) as Record<string, unknown>;
-    const action = String(raw.action || "");
-    if (!["BUY", "SELL", "HOLD", "NO_TRADE"].includes(action)) {
+    const action = String(raw.action || "").toUpperCase();
+    if (!["BUY", "SELL", "LONG", "SHORT", "HOLD", "NO_TRADE"].includes(action)) {
       throw new Error(`Invalid AI action: ${action}`);
     }
     const symbol = String(raw.symbol || "").toUpperCase();

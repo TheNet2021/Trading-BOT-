@@ -31,10 +31,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -91,7 +93,8 @@ fun TradeTerminalScreen(
   trades: List<TradeRecord>,
   isBusy: Boolean,
   onSelectSymbolAndInterval: (String, String) -> Unit,
-  onPlaceOrder: (String, String, String, Double, Double, Double, Double, Double) -> Unit,
+  onPlaceOrder: (String, String, String, Double, Double, Double, Double, Double, String, Int, String, Boolean) -> Unit,
+  onSetFuturesLeverage: (String, Int, String) -> Unit = { _, _, _ -> },
   onCancelOrder: (String) -> Unit,
   onCreatePriceAlert: (Double, String, String) -> Unit
 ) {
@@ -103,35 +106,76 @@ fun TradeTerminalScreen(
   val chg24h = ticker?.priceChangePercent ?: 0.0
 
   var pairMenuOpen by remember { mutableStateOf(false) }
+  var marketCategory by remember(tradingConfig.marketCategory) {
+    mutableStateOf(if (tradingConfig.marketCategory == "FUTURES") "FUTURES" else "SPOT")
+  }
+  var leverage by remember(tradingConfig.futuresLeverage) {
+    mutableIntStateOf(tradingConfig.futuresLeverage.toInt().coerceIn(1, 20))
+  }
+  var marginType by remember(tradingConfig.futuresMarginType) {
+    mutableStateOf(if (tradingConfig.futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED")
+  }
+  var reduceOnly by remember { mutableStateOf(false) }
   var side by remember { mutableStateOf("BUY") }
   var orderType by remember { mutableStateOf("MARKET") }
   var notionalInput by remember { mutableStateOf("50") }
   var limitPriceInput by remember(selectedSymbol) { mutableStateOf(if (livePrice > 0) livePrice.toString() else "") }
   var stopPriceInput by remember(selectedSymbol) { mutableStateOf("") }
   var slInput by remember(selectedSymbol, livePrice) {
-    val defSl = if (livePrice > 0) livePrice * (1.0 - tradingConfig.stopLossDefaultPct / 100.0) else 0.0
+    val isShort = marketCategory == "FUTURES" && side == "SELL"
+    val defSl = if (livePrice > 0) {
+      if (isShort) livePrice * (1.0 + tradingConfig.stopLossDefaultPct / 100.0)
+      else livePrice * (1.0 - tradingConfig.stopLossDefaultPct / 100.0)
+    } else 0.0
     mutableStateOf(if (defSl > 0) "%.4f".format(defSl) else "")
   }
   var tpInput by remember(selectedSymbol, livePrice) {
-    val defTp = if (livePrice > 0) livePrice * (1.0 + tradingConfig.takeProfitDefaultPct / 100.0) else 0.0
+    val isShort = marketCategory == "FUTURES" && side == "SELL"
+    val defTp = if (livePrice > 0) {
+      if (isShort) livePrice * (1.0 - tradingConfig.takeProfitDefaultPct / 100.0)
+      else livePrice * (1.0 + tradingConfig.takeProfitDefaultPct / 100.0)
+    } else 0.0
     mutableStateOf(if (defTp > 0) "%.4f".format(defTp) else "")
   }
   var showConfirmDialog by remember { mutableStateOf(false) }
 
+  fun applyDirectionalSlTp(targetSide: String, basePx: Double) {
+    if (basePx <= 0.0) return
+    val isShort = marketCategory == "FUTURES" && targetSide == "SELL"
+    val sl = if (isShort) basePx * (1.0 + tradingConfig.stopLossDefaultPct / 100.0) else basePx * (1.0 - tradingConfig.stopLossDefaultPct / 100.0)
+    val tp = if (isShort) basePx * (1.0 - tradingConfig.takeProfitDefaultPct / 100.0) else basePx * (1.0 + tradingConfig.takeProfitDefaultPct / 100.0)
+    slInput = "%.4f".format(sl)
+    tpInput = "%.4f".format(tp)
+  }
+
+  val isFutures = marketCategory == "FUTURES"
+  val effectiveLev = if (isFutures) leverage.coerceIn(1, 20) else 1
   val availableUsdt = (tradingConfig.allocatedCapitalUsdt - engineState.allocatedUsedUsdt).coerceAtLeast(0.0)
   val parsedNotional = notionalInput.toDoubleOrNull() ?: 0.0
   val effectivePrice = if (orderType == "MARKET") livePrice else (limitPriceInput.toDoubleOrNull() ?: livePrice)
   val parsedSl = slInput.toDoubleOrNull() ?: 0.0
   val parsedTp = tpInput.toDoubleOrNull() ?: 0.0
-  val feeEst = parsedNotional * 0.001
+  val feeRate = if (isFutures) 0.0004 else 0.001
+  val feeEst = parsedNotional * feeRate
+  val marginReq = if (isFutures) parsedNotional / effectiveLev.toDouble() else parsedNotional
   val qtyEst = if (effectivePrice > 0.0) parsedNotional / effectivePrice else 0.0
   val rrEst = if (effectivePrice > 0.0 && parsedSl > 0.0 && parsedTp > 0.0) {
     TradingCalculators.calculateRiskReward(effectivePrice, parsedSl, parsedTp).ratio
   } else 0.0
+  val liqEst = if (isFutures && effectivePrice > 0.0) {
+    TradingCalculators.estimateLiquidationPrice(
+      isLong = side == "BUY",
+      entryPrice = effectivePrice,
+      leverage = effectiveLev.toDouble()
+    ).estimatedLiquidationPrice
+  } else 0.0
 
   val pendingOrders = remember(openOrders) { openOrders.filter { it.status == "OPEN" } }
-  val holdingForSymbol = remember(positions, selectedSymbol) {
-    positions.firstOrNull { it.symbol == selectedSymbol && it.status == "OPEN" }
+  val holdingForSymbol = remember(positions, selectedSymbol, marketCategory) {
+    positions.firstOrNull {
+      it.symbol == selectedSymbol && it.status == "OPEN" &&
+        (it.marketCategory.equals(marketCategory, ignoreCase = true) || (!isFutures && it.marketCategory.isBlank()))
+    }
   }
 
   LazyColumn(
@@ -169,7 +213,11 @@ fun TradeTerminalScreen(
                 )
               }
             }
-            Text("Spot Terminal • ${tradingConfig.tradingMode}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+            Text(
+              text = if (isFutures) "USD-M Futures ${effectiveLev}x • ${tradingConfig.tradingMode}" else "Spot Terminal • ${tradingConfig.tradingMode}",
+              style = MaterialTheme.typography.labelSmall,
+              color = TextMuted
+            )
           }
           Column(horizontalAlignment = Alignment.End) {
             PriceFlashText(livePrice, formatCryptoPrice(livePrice), style = MaterialTheme.typography.titleLarge)
@@ -196,10 +244,66 @@ fun TradeTerminalScreen(
     item {
       TerminalCard {
         SegmentedTabRow(
-          options = listOf("BUY" to "BUY SPOT", "SELL" to "SELL SPOT"),
-          selectedKey = side,
-          onSelect = { side = it }
+          options = listOf("SPOT" to "SPOT", "FUTURES" to "FUTURES USD-M"),
+          selectedKey = marketCategory,
+          onSelect = { selectedMarket ->
+            marketCategory = selectedMarket
+            if (selectedMarket == "SPOT") reduceOnly = false
+            applyDirectionalSlTp(side, effectivePrice)
+          }
         )
+
+        SegmentedTabRow(
+          options = if (isFutures) listOf("BUY" to "LONG (BUY)", "SELL" to "SHORT (SELL)") else listOf("BUY" to "BUY SPOT", "SELL" to "SELL SPOT"),
+          selectedKey = side,
+          onSelect = { nextSide ->
+            side = nextSide
+            applyDirectionalSlTp(nextSide, effectivePrice)
+          }
+        )
+
+        if (isFutures) {
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            listOf("ISOLATED" to "Isolated", "CROSSED" to "Cross").forEach { (k, label) ->
+              FilterChip(
+                selected = marginType == k,
+                onClick = {
+                  marginType = k
+                  onSetFuturesLeverage(selectedSymbol, leverage, k)
+                },
+                label = { Text(label) },
+                modifier = Modifier.testTag("futures_margin_$k")
+              )
+            }
+            listOf(1, 3, 5, 10, 20).forEach { lev ->
+              FilterChip(
+                selected = leverage == lev,
+                onClick = {
+                  leverage = lev
+                  onSetFuturesLeverage(selectedSymbol, lev, marginType)
+                },
+                label = { Text("${lev}x") },
+                modifier = Modifier.testTag("futures_lev_${lev}x")
+              )
+            }
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text("Reduce-Only (Close Existing Position)", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            Switch(
+              checked = reduceOnly,
+              onCheckedChange = { reduceOnly = it },
+              modifier = Modifier.testTag("futures_reduce_only_switch")
+            )
+          }
+        }
 
         Row(
           modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -234,7 +338,12 @@ fun TradeTerminalScreen(
         OutlinedTextField(
           value = notionalInput,
           onValueChange = { notionalInput = it },
-          label = { Text("Order Total (USDT) • Avail: $${"%.2f".format(availableUsdt)}") },
+          label = {
+            Text(
+              if (isFutures) "Position Notional (USDT) • Margin Free: $${"%.2f".format(availableUsdt)}"
+              else "Order Total (USDT) • Avail: $${"%.2f".format(availableUsdt)}"
+            )
+          },
           singleLine = true,
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
           modifier = Modifier.fillMaxWidth().testTag("trade_notional_input")
@@ -249,7 +358,11 @@ fun TradeTerminalScreen(
               modifier = Modifier
                 .weight(1f)
                 .clickable {
-                  val target = if (side == "BUY") availableUsdt * pct else (holdingForSymbol?.notionalUsdt ?: 0.0) * pct
+                  val target = when {
+                    isFutures && !reduceOnly -> availableUsdt * effectiveLev * pct
+                    side == "BUY" && !isFutures -> availableUsdt * pct
+                    else -> (holdingForSymbol?.notionalUsdt ?: 0.0) * pct
+                  }
                   notionalInput = "%.2f".format(target.coerceAtLeast(0.0))
                 }
             ) {
@@ -264,7 +377,7 @@ fun TradeTerminalScreen(
           }
         }
 
-        if (side == "BUY") {
+        if ((side == "BUY" && !isFutures) || (isFutures && !reduceOnly)) {
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
               value = slInput,
@@ -286,9 +399,25 @@ fun TradeTerminalScreen(
         }
 
         MetricKeyValueRow("Est. Asset Quantity", "${"%.5f".format(qtyEst)} ${selectedSymbol.removeSuffix("USDT")}")
-        MetricKeyValueRow("Est. Spot Fee (0.10%)", "$${"%.3f".format(feeEst)}")
-        if (side == "BUY" && rrEst > 0.0) {
+        if (isFutures && !reduceOnly) {
+          MetricKeyValueRow("Initial Margin (${effectiveLev}x $marginType)", "$${"%.2f".format(marginReq)} USDT", ElectricBlue)
+          if (liqEst > 0.0) {
+            MetricKeyValueRow("Est. Liquidation Price", formatCryptoPrice(liqEst), LossCrimson)
+          }
+        }
+        MetricKeyValueRow(
+          label = if (isFutures) "Est. Futures Fee (0.04%)" else "Est. Spot Fee (0.10%)",
+          value = "$${"%.3f".format(feeEst)}"
+        )
+        if (((side == "BUY" && !isFutures) || (isFutures && !reduceOnly)) && rrEst > 0.0) {
           MetricKeyValueRow("Est. Risk / Reward", "1 : ${"%.2f".format(rrEst)}", if (rrEst >= 1.5) ProfitEmerald else LossCrimson)
+        }
+
+        val actionLabel = if (isFutures) {
+          val dir = if (side == "BUY") "LONG" else "SHORT"
+          "$dir ${effectiveLev}x $selectedSymbol ($orderType)"
+        } else {
+          "$side $selectedSymbol ($orderType)"
         }
 
         Button(
@@ -297,10 +426,7 @@ fun TradeTerminalScreen(
           modifier = Modifier.fillMaxWidth().height(50.dp).testTag("place_order_button"),
           colors = ButtonDefaults.buttonColors(containerColor = if (side == "BUY") ProfitEmerald else LossCrimson)
         ) {
-          Text(
-            text = "$side $selectedSymbol ($orderType)",
-            fontWeight = FontWeight.Bold
-          )
+          Text(text = actionLabel, fontWeight = FontWeight.Bold)
         }
       }
     }
@@ -335,7 +461,8 @@ fun TradeTerminalScreen(
               verticalAlignment = Alignment.CenterVertically
             ) {
               Column {
-                Text("${ord.orderType} ${ord.side} ${ord.symbol}", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                val mktLabel = if (ord.marketCategory == "FUTURES") "FUT ${ord.leverage}x " else ""
+                Text("$mktLabel${ord.orderType} ${ord.side} ${ord.symbol}", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
                 Text("Limit ${formatCryptoPrice(ord.limitPrice)} • $${"%.2f".format(ord.notionalUsdt)}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
               }
               IconButton(onClick = { onCancelOrder(ord.id) }) {
@@ -355,7 +482,8 @@ fun TradeTerminalScreen(
       items(trades.take(6), key = { it.id }) { tr ->
         TerminalCard(padding = 12.dp) {
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("${tr.side} ${tr.symbol} (${tr.orderType})", style = MaterialTheme.typography.labelLarge, color = if (tr.side == "BUY") ProfitEmerald else LossCrimson)
+            val futBadge = if (tr.marketCategory == "FUTURES") " [${tr.positionSide} ${tr.leverage}x]" else ""
+            Text("${tr.side} ${tr.symbol}$futBadge (${tr.orderType})", style = MaterialTheme.typography.labelLarge, color = if (tr.side == "BUY") ProfitEmerald else LossCrimson)
             Text(formatCryptoPrice(tr.price), style = MaterialTheme.typography.labelMedium, color = TextPrimary)
           }
           MetricKeyValueRow("Notional / Fee", "$${"%.2f".format(tr.notionalUsdt)} / $${"%.3f".format(tr.feeUsdt)}")
@@ -365,17 +493,28 @@ fun TradeTerminalScreen(
   }
 
   if (showConfirmDialog) {
+    val sideTitle = if (isFutures) (if (side == "BUY") "LONG Futures" else "SHORT Futures") else "$side Spot"
     AlertDialog(
       onDismissRequest = { showConfirmDialog = false },
       containerColor = DarkNavySurface,
-      title = { Text("Confirm $side Spot Order", color = TextPrimary) },
+      title = { Text("Confirm $sideTitle Order", color = TextPrimary) },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          MetricKeyValueRow("Pair / Mode", "$selectedSymbol (${tradingConfig.tradingMode})")
+          MetricKeyValueRow(
+            "Market / Mode",
+            if (isFutures) "$selectedSymbol FUTURES ${effectiveLev}x $marginType (${tradingConfig.tradingMode})"
+            else "$selectedSymbol SPOT (${tradingConfig.tradingMode})"
+          )
           MetricKeyValueRow("Type / Price", "$orderType @ ${formatCryptoPrice(effectivePrice)}")
           MetricKeyValueRow("Notional", "$${"%.2f".format(parsedNotional)} USDT")
+          if (isFutures && !reduceOnly) {
+            MetricKeyValueRow("Margin Required", "$${"%.2f".format(marginReq)} USDT", ElectricBlue)
+          }
+          if (isFutures && reduceOnly) {
+            MetricKeyValueRow("Reduce-Only", "YES (Closes open position)", ElectricBlue)
+          }
           MetricKeyValueRow("Est. Fee", "$${"%.3f".format(feeEst)} USDT")
-          if (side == "BUY") {
+          if ((side == "BUY" && !isFutures) || (isFutures && !reduceOnly)) {
             MetricKeyValueRow("Stop-Loss / Take-Profit", "${formatCryptoPrice(parsedSl)} / ${formatCryptoPrice(parsedTp)}")
           }
         }
@@ -392,11 +531,15 @@ fun TradeTerminalScreen(
               limitPriceInput.toDoubleOrNull() ?: livePrice,
               stopPriceInput.toDoubleOrNull() ?: 0.0,
               parsedSl,
-              parsedTp
+              parsedTp,
+              marketCategory,
+              effectiveLev,
+              marginType,
+              reduceOnly
             )
           },
           colors = ButtonDefaults.buttonColors(containerColor = if (side == "BUY") ProfitEmerald else LossCrimson)
-        ) { Text("Confirm $side") }
+        ) { Text("Confirm $sideTitle") }
       },
       dismissButton = {
         TextButton(onClick = { showConfirmDialog = false }) { Text("Cancel") }

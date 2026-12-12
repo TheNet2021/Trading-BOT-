@@ -60,6 +60,7 @@ data class BinanceBalanceDto(
 @JsonClass(generateAdapter = true)
 data class BinanceRestrictionsDto(
   val spotEnabled: Boolean = false,
+  val futuresEnabled: Boolean = false,
   val withdrawalsDisabled: Boolean = true,
   val permissions: List<String> = emptyList()
 )
@@ -132,6 +133,7 @@ data class BinanceStatusResponse(
   val environment: String = "",
   val maskedApiKey: String = "",
   val spotPermissionVerified: Boolean = false,
+  val futuresPermissionVerified: Boolean = false,
   val withdrawalsDisabledVerified: Boolean = true,
   val storageBackend: String = "",
   val lastSyncMessage: String = ""
@@ -145,7 +147,49 @@ data class BinanceSpotOrderRequest(
   val notionalUsdt: Double? = null,
   val quantity: Double? = null,
   val price: Double? = null,
-  val stopPrice: Double? = null
+  val stopPrice: Double? = null,
+  val marketCategory: String = "SPOT",
+  val leverage: Int? = null,
+  val marginType: String? = null,
+  val reduceOnly: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceFuturesPositionDto(
+  val symbol: String = "",
+  val positionSide: String = "LONG",
+  val positionAmt: Double = 0.0,
+  val entryPrice: Double = 0.0,
+  val markPrice: Double = 0.0,
+  val unrealizedProfit: Double = 0.0,
+  val leverage: Int = 1,
+  val marginType: String = "ISOLATED",
+  val isolatedMargin: Double = 0.0,
+  val notional: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceFuturesAccountResponse(
+  val environment: String = "",
+  val canTrade: Boolean = false,
+  val totalWalletBalance: Double = 0.0,
+  val availableBalance: Double = 0.0,
+  val totalUnrealizedProfit: Double = 0.0,
+  val positions: List<BinanceFuturesPositionDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class SetFuturesLeverageRequest(
+  val symbol: String,
+  val leverage: Int,
+  val marginType: String = "ISOLATED"
+)
+
+@JsonClass(generateAdapter = true)
+data class SetFuturesLeverageResponse(
+  val symbol: String = "",
+  val leverage: Int = 1,
+  val marginType: String = "ISOLATED"
 )
 
 @JsonClass(generateAdapter = true)
@@ -166,6 +210,7 @@ data class PlacedBinanceOrderDto(
 @JsonClass(generateAdapter = true)
 data class PlaceBinanceOrderResponse(
   val environment: String = "",
+  val marketCategory: String = "SPOT",
   val order: PlacedBinanceOrderDto = PlacedBinanceOrderDto()
 )
 
@@ -232,7 +277,12 @@ data class AnalyzeMarketsRequest(
   val maxOpenPositions: Long = 4L,
   val maxExposurePct: Double = 60.0,
   val minRiskRewardRatio: Double = 1.5,
-  val allowNoTrade: Boolean = true
+  val allowNoTrade: Boolean = true,
+  val tradingMode: String = "PAPER",
+  val engineRunning: Boolean = false,
+  val liveModeUnlocked: Boolean = false,
+  val marketCategory: String = "SPOT",
+  val futuresLeverage: Int = 3
 )
 
 @JsonClass(generateAdapter = true)
@@ -424,8 +474,22 @@ interface NemotradeBackendApi {
   suspend fun getBinanceOpenOrders(
     @Header("Authorization") bearer: String,
     @Header("X-Firebase-AppCheck") appCheck: String?,
-    @Query("symbol") symbol: String? = null
+    @Query("symbol") symbol: String? = null,
+    @Query("market") market: String? = null
   ): BinanceOpenOrdersResponse
+
+  @GET("api/binance/futures/account")
+  suspend fun getBinanceFuturesAccount(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?
+  ): BinanceFuturesAccountResponse
+
+  @POST("api/binance/futures/leverage")
+  suspend fun setBinanceFuturesLeverage(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: SetFuturesLeverageRequest
+  ): SetFuturesLeverageResponse
 
   @POST("api/binance/order")
   suspend fun placeBinanceOrder(
@@ -439,7 +503,8 @@ interface NemotradeBackendApi {
     @Header("Authorization") bearer: String,
     @Header("X-Firebase-AppCheck") appCheck: String?,
     @Query("symbol") symbol: String,
-    @Query("orderId") orderId: String
+    @Query("orderId") orderId: String,
+    @Query("market") market: String? = null
   ): CancelBinanceOrderResponse
 
   @GET("api/binance/trades")
@@ -447,7 +512,8 @@ interface NemotradeBackendApi {
     @Header("Authorization") bearer: String,
     @Header("X-Firebase-AppCheck") appCheck: String?,
     @Query("symbol") symbol: String,
-    @Query("limit") limit: Int = 40
+    @Query("limit") limit: Int = 40,
+    @Query("market") market: String? = null
   ): BinanceTradesResponse
 
   @GET("api/v1/markets/tickers")
@@ -455,7 +521,8 @@ interface NemotradeBackendApi {
     @Header("Authorization") bearer: String,
     @Header("X-Firebase-AppCheck") appCheck: String?,
     @Query("symbols") symbolsCsv: String,
-    @Query("env") env: String = "MAINNET"
+    @Query("env") env: String = "MAINNET",
+    @Query("market") market: String? = null
   ): BackendTickersResponse
 
   @GET("api/v1/markets/klines")
@@ -465,7 +532,8 @@ interface NemotradeBackendApi {
     @Query("symbol") symbol: String,
     @Query("interval") interval: String = "1h",
     @Query("limit") limit: Int = 90,
-    @Query("env") env: String = "MAINNET"
+    @Query("env") env: String = "MAINNET",
+    @Query("market") market: String? = null
   ): BackendKlinesResponse
 
   @POST("api/v1/binance/connect")

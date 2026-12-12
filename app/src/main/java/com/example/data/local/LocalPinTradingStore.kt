@@ -79,6 +79,9 @@ object LocalPinTradingStore {
       minRiskRewardRatio = cfg.minRiskRewardRatio.coerceIn(1.0, 10.0),
       stopLossDefaultPct = cfg.stopLossDefaultPct.coerceIn(0.3, 15.0),
       takeProfitDefaultPct = cfg.takeProfitDefaultPct.coerceIn(0.5, 50.0),
+      marketCategory = if (cfg.marketCategory == "FUTURES") "FUTURES" else "SPOT",
+      futuresLeverage = cfg.futuresLeverage.coerceIn(1L, 20L),
+      futuresMarginType = if (cfg.futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED",
       watchlistPairs = cfg.watchlistPairs.ifEmpty { listOf("BTCUSDT") }.take(15),
       updatedAt = Timestamp.now()
     )
@@ -166,8 +169,16 @@ object LocalPinTradingStore {
   }
 
   fun closePositionAndRecordTrade(position: SpotPosition, exitPrice: Double, terminalStatus: String): Double {
-    val fee = (position.quantity * exitPrice) * 0.001
-    val realized = (exitPrice - position.entryPrice) * position.quantity - fee
+    val isFutures = position.marketCategory == "FUTURES"
+    val isShort = position.positionSide.equals("SHORT", ignoreCase = true)
+    val feeRate = if (isFutures) 0.0004 else 0.001
+    val fee = (position.quantity * exitPrice) * feeRate
+    val grossPnl = if (isShort) {
+      (position.entryPrice - exitPrice) * position.quantity
+    } else {
+      (exitPrice - position.entryPrice) * position.quantity
+    }
+    val realized = grossPnl - fee
     val now = Timestamp.now()
     positions.update { list ->
       list.map { p ->
@@ -179,8 +190,11 @@ object LocalPinTradingStore {
       id = newId("trd"),
       userId = LocalPinSession.LOCAL_PIN_USER_ID,
       symbol = position.symbol,
-      side = "SELL",
+      side = if (isShort) "BUY" else "SELL",
       mode = position.mode,
+      marketCategory = position.marketCategory,
+      positionSide = position.positionSide,
+      leverage = position.leverage,
       orderType = "MARKET",
       quantity = position.quantity,
       price = exitPrice,

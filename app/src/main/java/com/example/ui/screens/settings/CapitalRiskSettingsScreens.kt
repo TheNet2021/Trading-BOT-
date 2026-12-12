@@ -75,6 +75,9 @@ fun CapitalManagementScreen(
     mutableStateOf(if (tradingConfig.allocatedCapitalUsdt <= 0.0) "0" else "%.2f".format(tradingConfig.allocatedCapitalUsdt).trimEnd('0').trimEnd('.'))
   }
   var maxExposurePct by remember(tradingConfig.maxExposurePct) { mutableFloatStateOf(tradingConfig.maxExposurePct.toFloat()) }
+  var marketCategory by remember(tradingConfig.marketCategory) { mutableStateOf(if (tradingConfig.marketCategory == "FUTURES") "FUTURES" else "SPOT") }
+  var futuresLeverage by remember(tradingConfig.futuresLeverage) { mutableStateOf(tradingConfig.futuresLeverage.toInt().coerceIn(1, 20)) }
+  var futuresMarginType by remember(tradingConfig.futuresMarginType) { mutableStateOf(if (tradingConfig.futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED") }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -134,7 +137,15 @@ fun CapitalManagementScreen(
               onValidationError("Enter a valid capital limit (>= 0 USDT).")
               return@Button
             }
-            onSaveConfig(tradingConfig.copy(allocatedCapitalUsdt = parsed.coerceIn(0.0, 10_000_000.0), maxExposurePct = maxExposurePct.toDouble()))
+            onSaveConfig(
+              tradingConfig.copy(
+                allocatedCapitalUsdt = parsed.coerceIn(0.0, 10_000_000.0),
+                maxExposurePct = maxExposurePct.toDouble(),
+                marketCategory = marketCategory,
+                futuresLeverage = futuresLeverage.toLong(),
+                futuresMarginType = futuresMarginType
+              )
+            )
           },
           modifier = Modifier.fillMaxWidth().height(50.dp).testTag("save_capital_button"),
           colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
@@ -144,6 +155,42 @@ fun CapitalManagementScreen(
         }
         OutlinedButton(onClick = onResetToZero, modifier = Modifier.fillMaxWidth().height(48.dp).testTag("reset_capital_zero_button")) {
           Text("Reset Allocation to $0.00 USDT")
+        }
+      }
+    }
+
+    item {
+      TerminalCard {
+        Text("Spot & USD-M Futures Defaults", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          FilterChip(selected = marketCategory == "SPOT", onClick = { marketCategory = "SPOT" }, label = { Text("Spot") })
+          FilterChip(selected = marketCategory == "FUTURES", onClick = { marketCategory = "FUTURES" }, label = { Text("USD-M Futures") })
+        }
+        if (marketCategory == "FUTURES") {
+          Text("Default Futures Margin & Leverage", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = futuresMarginType == "ISOLATED", onClick = { futuresMarginType = "ISOLATED" }, label = { Text("Isolated") })
+            FilterChip(selected = futuresMarginType == "CROSSED", onClick = { futuresMarginType = "CROSSED" }, label = { Text("Cross") })
+          }
+          Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(1, 3, 5, 10, 20).forEach { lev ->
+              FilterChip(selected = futuresLeverage == lev, onClick = { futuresLeverage = lev }, label = { Text("${lev}x") })
+            }
+          }
+        }
+        OutlinedButton(
+          onClick = {
+            onSaveConfig(
+              tradingConfig.copy(
+                marketCategory = marketCategory,
+                futuresLeverage = futuresLeverage.toLong(),
+                futuresMarginType = futuresMarginType
+              )
+            )
+          },
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_futures_defaults_button")
+        ) {
+          Text("Apply Market & Leverage Defaults")
         }
       }
     }

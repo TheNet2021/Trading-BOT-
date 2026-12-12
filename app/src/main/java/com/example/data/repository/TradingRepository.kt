@@ -194,6 +194,9 @@ class TradingRepository(
         "stopLossDefaultPct" to config.stopLossDefaultPct.coerceIn(0.3, 15.0),
         "takeProfitDefaultPct" to config.takeProfitDefaultPct.coerceIn(0.5, 50.0),
         "stopSafetyPolicy" to config.stopSafetyPolicy,
+        "marketCategory" to if (config.marketCategory == "FUTURES") "FUTURES" else "SPOT",
+        "futuresLeverage" to config.futuresLeverage.coerceIn(1L, 20L),
+        "futuresMarginType" to if (config.futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED",
         "watchlistPairs" to config.watchlistPairs.ifEmpty { listOf("BTCUSDT") }.take(15),
         "updatedAt" to FieldValue.serverTimestamp()
       )
@@ -344,6 +347,10 @@ class TradingRepository(
           "userId" to uid,
           "symbol" to position.symbol.take(20),
           "mode" to position.mode,
+          "marketCategory" to position.marketCategory,
+          "positionSide" to position.positionSide,
+          "leverage" to position.leverage.coerceIn(1L, 20L),
+          "marginUsdt" to position.effectiveMarginUsdt(),
           "entryPrice" to position.entryPrice,
           "currentPrice" to position.currentPrice,
           "quantity" to position.quantity,
@@ -363,6 +370,9 @@ class TradingRepository(
           "symbol" to trade.symbol.take(20),
           "side" to trade.side,
           "mode" to trade.mode,
+          "marketCategory" to trade.marketCategory,
+          "positionSide" to trade.positionSide,
+          "leverage" to trade.leverage.coerceIn(1L, 20L),
           "orderType" to trade.orderType,
           "quantity" to trade.quantity,
           "price" to trade.price,
@@ -394,8 +404,16 @@ class TradingRepository(
     return try {
       val uid = requireUserId()
       check(uid == userId)
-      val fee = (position.quantity * exitPrice) * 0.001
-      val realized = (exitPrice - position.entryPrice) * position.quantity - fee
+      val isFutures = position.marketCategory == "FUTURES"
+      val isShort = position.positionSide.equals("SHORT", ignoreCase = true)
+      val feeRate = if (isFutures) 0.0004 else 0.001
+      val fee = (position.quantity * exitPrice) * feeRate
+      val grossPnl = if (isShort) {
+        (position.entryPrice - exitPrice) * position.quantity
+      } else {
+        (exitPrice - position.entryPrice) * position.quantity
+      }
+      val realized = grossPnl - fee
       val batch = requireDb().batch()
       batch.update(
         userDoc(uid).collection("positions").document(position.id),
@@ -412,8 +430,11 @@ class TradingRepository(
         mapOf(
           "userId" to uid,
           "symbol" to position.symbol,
-          "side" to "SELL",
+          "side" to if (isShort) "BUY" else "SELL",
           "mode" to position.mode,
+          "marketCategory" to position.marketCategory,
+          "positionSide" to position.positionSide,
+          "leverage" to position.leverage.coerceIn(1L, 20L),
           "orderType" to "MARKET",
           "quantity" to position.quantity,
           "price" to exitPrice,

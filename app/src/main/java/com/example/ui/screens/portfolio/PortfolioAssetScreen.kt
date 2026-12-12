@@ -56,6 +56,8 @@ import com.example.data.model.SpotPosition
 import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.remote.BinanceBalanceDto
+import com.example.data.remote.BinanceFuturesAccountResponse
+import com.example.data.remote.BinanceFuturesPositionDto
 import com.example.domain.AppStrings
 import com.example.domain.formatCryptoPrice
 import com.example.ui.components.EmptyStatePanel
@@ -104,11 +106,13 @@ fun PortfolioAssetScreen(
   currencyDisplay: String,
   isBusy: Boolean,
   strings: AppStrings,
+  futuresAccount: BinanceFuturesAccountResponse? = null,
   onSyncBalances: () -> Unit,
   onOpenBinanceSetup: () -> Unit,
   onOpenTradeTerminal: () -> Unit,
   onOpenHistory: () -> Unit,
-  onClosePosition: (SpotPosition) -> Unit
+  onClosePosition: (SpotPosition) -> Unit,
+  onCloseLiveFuturesPosition: (BinanceFuturesPositionDto) -> Unit = {}
 ) {
   var viewTab by remember { mutableStateOf("OVERVIEW") }
   val openPos = remember(positions) { positions.filter { it.status == "OPEN" } }
@@ -185,7 +189,7 @@ fun PortfolioAssetScreen(
         Column {
           Text(strings.screenPortfolio, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
           Text(
-            text = if (binanceStatus.connected) "Synced Binance Spot Equity" else "Spot Paper Portfolio & Realized Ledger",
+            text = if (binanceStatus.connected) "Synced Binance Spot & Futures Equity" else "Spot & Futures Portfolio & Realized Ledger",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
           )
@@ -372,26 +376,76 @@ fun PortfolioAssetScreen(
             }
           }
         }
+        if (binanceStatus.connected && futuresAccount != null) {
+          item {
+            TerminalCard(borderColor = ElectricPurple.copy(alpha = 0.45f)) {
+              SectionHeaderRow("Binance USD-M Futures Wallet", subtitle = futuresAccount.environment.ifBlank { binanceStatus.environment })
+              MetricKeyValueRow("Wallet Balance", "$${"%,.2f".format(futuresAccount.totalWalletBalance)} USDT", ElectricBlue)
+              MetricKeyValueRow("Available Margin", "$${"%,.2f".format(futuresAccount.availableBalance)} USDT", ProfitEmerald)
+              MetricKeyValueRow(
+                "Futures Unrealized PnL",
+                "${if (futuresAccount.totalUnrealizedProfit >= 0) "+" else ""}${"%.2f".format(futuresAccount.totalUnrealizedProfit)} USDT",
+                if (futuresAccount.totalUnrealizedProfit >= 0) ProfitEmerald else LossCrimson
+              )
+            }
+          }
+        }
       }
 
       "POSITIONS" -> {
-        if (openPos.isEmpty()) {
+        val liveFutPos = futuresAccount?.positions?.filter { kotlin.math.abs(it.positionAmt) > 0.0 } ?: emptyList()
+        if (openPos.isEmpty() && liveFutPos.isEmpty()) {
           item {
             EmptyStatePanel(
-              title = "No Open Spot Holdings",
-              subtitle = "Execute a Spot BUY order in Trade Terminal or start the Autonomous AI Agent.",
+              title = "No Open Holdings",
+              subtitle = "Execute a Spot or Futures order in Trade Terminal or start the Autonomous AI Agent.",
               actionLabel = "Open Trade Terminal",
               onAction = onOpenTradeTerminal
             )
           }
         } else {
+          items(liveFutPos, key = { "live_${it.symbol}_${it.positionSide}" }) { fp ->
+            val pnlPos = fp.unrealizedProfit >= 0
+            TerminalCard(borderColor = if (pnlPos) ProfitEmerald.copy(alpha = 0.45f) else LossCrimson.copy(alpha = 0.45f)) {
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                  Text("${fp.symbol} (FUT ${fp.positionSide} ${fp.leverage}x)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                  Text("Amt ${"%.4f".format(fp.positionAmt)} • ${fp.marginType}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                }
+                StatusPill(
+                  text = "${if (pnlPos) "+" else ""}${"%.2f".format(fp.unrealizedProfit)} USDT",
+                  color = if (pnlPos) ProfitEmerald else LossCrimson
+                )
+              }
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Entry: ${formatCryptoPrice(fp.entryPrice)}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                PriceFlashText(fp.markPrice, "Mark: ${formatCryptoPrice(fp.markPrice)}", style = MaterialTheme.typography.bodyMedium)
+              }
+              OutlinedButton(
+                onClick = { onCloseLiveFuturesPosition(fp) },
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("close_live_futures_${fp.symbol}"),
+                shape = RoundedCornerShape(12.dp)
+              ) {
+                Icon(Icons.Default.Close, contentDescription = "Close Futures Position", tint = WarningAmber)
+                Spacer(Modifier.width(6.dp))
+                Text("Close Futures @ Market", color = WarningAmber, fontWeight = FontWeight.Bold)
+              }
+            }
+          }
           items(openPos, key = { it.id }) { pos ->
             val pnlPos = pos.unrealizedPnlUsdt >= 0
             TerminalCard(borderColor = if (pnlPos) ProfitEmerald.copy(alpha = 0.45f) else LossCrimson.copy(alpha = 0.45f)) {
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
-                  Text("${pos.symbol} (${pos.mode})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                  Text("Qty ${"%.5f".format(pos.quantity)} • Value $${"%.2f".format(pos.quantity * pos.currentPrice)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                  val badge = if (pos.marketCategory == "FUTURES") "FUT ${pos.positionSide} ${pos.leverage}x" else pos.mode
+                  Text("${pos.symbol} ($badge)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                  val sub = if (pos.marketCategory == "FUTURES") {
+                    "Qty ${"%.5f".format(pos.quantity)} • Margin $${"%.2f".format(pos.effectiveMarginUsdt())}"
+                  } else {
+                    "Qty ${"%.5f".format(pos.quantity)} • Value $${"%.2f".format(pos.quantity * pos.currentPrice)}"
+                  }
+                  Text(sub, style = MaterialTheme.typography.labelSmall, color = TextMuted)
                 }
                 StatusPill(
                   text = "${if (pnlPos) "+" else ""}${"%.2f".format(pos.unrealizedPnlUsdt)} USDT",
@@ -399,7 +453,7 @@ fun PortfolioAssetScreen(
                 )
               }
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Avg Buy: ${formatCryptoPrice(pos.entryPrice)}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Text("Entry: ${formatCryptoPrice(pos.entryPrice)}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                 PriceFlashText(pos.currentPrice, "Mark: ${formatCryptoPrice(pos.currentPrice)}", style = MaterialTheme.typography.bodyMedium)
               }
               MetricKeyValueRow("Stop-Loss / Take-Profit", "${formatCryptoPrice(pos.stopLoss)} / ${formatCryptoPrice(pos.takeProfit)}", ElectricBlue)

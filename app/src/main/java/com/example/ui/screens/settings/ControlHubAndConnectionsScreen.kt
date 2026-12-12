@@ -211,6 +211,7 @@ fun BinanceConnectionScreen(
         )
         MetricKeyValueRow("API Key Mask", binanceStatus.maskedApiKey.ifBlank { "None" }, ElectricBlue)
         MetricKeyValueRow("Spot Trading Permission", if (binanceStatus.spotPermissionVerified) "VERIFIED" else "PENDING", if (binanceStatus.spotPermissionVerified) ProfitEmerald else TextMuted)
+        MetricKeyValueRow("USD-M Futures Permission", if (binanceStatus.futuresPermissionVerified) "VERIFIED" else "STANDARD", if (binanceStatus.futuresPermissionVerified) ProfitEmerald else TextMuted)
         MetricKeyValueRow("Withdrawals Blocked", if (binanceStatus.withdrawalsDisabledVerified) "VERIFIED DISABLED" else "REQUIRED", ProfitEmerald)
         Text(binanceStatus.lastSyncMessage, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
         if (diagnostics != null) {
@@ -277,13 +278,13 @@ fun BinanceConnectionScreen(
       TerminalCard {
         Text("Link API Key via Cloud Vault", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          FilterChip(selected = env == "TESTNET", onClick = { env = "TESTNET" }, label = { Text("Spot Testnet") })
-          FilterChip(selected = env == "MAINNET", onClick = { env = "MAINNET" }, label = { Text("Spot Mainnet") })
+          FilterChip(selected = env == "TESTNET", onClick = { env = "TESTNET" }, label = { Text("Binance Testnet") })
+          FilterChip(selected = env == "MAINNET", onClick = { env = "MAINNET" }, label = { Text("Binance Mainnet") })
         }
         OutlinedTextField(
           value = apiKey,
           onValueChange = { apiKey = it },
-          label = { Text("Binance Spot API Key") },
+          label = { Text("Binance Spot & Futures API Key") },
           leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("binance_api_key_input")
@@ -291,7 +292,7 @@ fun BinanceConnectionScreen(
         OutlinedTextField(
           value = apiSecret,
           onValueChange = { apiSecret = it },
-          label = { Text("Binance Spot API Secret (Server-Side Vault)") },
+          label = { Text("Binance API Secret (Server-Side Vault)") },
           leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
           visualTransformation = PasswordVisualTransformation(),
           singleLine = true,

@@ -33,10 +33,13 @@ import com.example.data.remote.AiVisionRequest
 import com.example.data.remote.AnalyzeMarketsRequest
 import com.example.data.remote.BinanceBalanceDto
 import com.example.data.remote.BinanceDiagnosticsResponse
+import com.example.data.remote.BinanceFuturesAccountResponse
+import com.example.data.remote.BinanceFuturesPositionDto
 import com.example.data.remote.BinanceSpotOrderRequest
 import com.example.data.remote.ConnectBinanceRequest
 import com.example.data.remote.NemotradeBackendApi
 import com.example.data.remote.NetworkFactory
+import com.example.data.remote.SetFuturesLeverageRequest
 import com.example.data.remote.StartEngineRequest
 import com.example.data.remote.WalkForwardRequest
 import java.io.ByteArrayOutputStream
@@ -170,6 +173,9 @@ class TradingViewModel(
   private val _binanceBalances = MutableStateFlow<List<BinanceBalanceDto>>(emptyList())
   val binanceBalances = _binanceBalances.asStateFlow()
 
+  private val _futuresAccount = MutableStateFlow<BinanceFuturesAccountResponse?>(null)
+  val futuresAccount = _futuresAccount.asStateFlow()
+
   val realBinanceFreeUsdt: StateFlow<Double> = _binanceBalances
     .map { list -> list.find { it.asset.equals("USDT", ignoreCase = true) }?.free ?: 0.0 }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0.0)
@@ -208,8 +214,15 @@ class TradingViewModel(
               if (pos.status != "OPEN") pos
               else {
                 val livePrice = priceMap[pos.symbol] ?: return@map pos
-                val fee = pos.notionalUsdt * 0.001
-                pos.copy(currentPrice = livePrice, unrealizedPnlUsdt = (livePrice - pos.entryPrice) * pos.quantity - fee)
+                val isShort = pos.positionSide.equals("SHORT", ignoreCase = true)
+                val feeRate = if (pos.marketCategory == "FUTURES") 0.0004 else 0.001
+                val fee = pos.notionalUsdt * feeRate
+                val unrealized = if (isShort) {
+                  (pos.entryPrice - livePrice) * pos.quantity - fee
+                } else {
+                  (livePrice - pos.entryPrice) * pos.quantity - fee
+                }
+                pos.copy(currentPrice = livePrice, unrealizedPnlUsdt = unrealized)
               }
             }
           )
@@ -342,6 +355,7 @@ class TradingViewModel(
           }
         } else if (!connected) {
           _binanceBalances.value = emptyList()
+          _futuresAccount.value = null
         }
       }
     }
@@ -349,11 +363,11 @@ class TradingViewModel(
 
   private fun observeAutonomousEngineLoop() {
     viewModelScope.launch {
-      combine(engineState, aiConfigState, backendUrlState) { eng, aiCfg, url ->
+      combine(engineState, aiConfigState) { eng, aiCfg ->
         val running = (eng as? UiState.Success)?.data?.status == "RUNNING"
         val intervalSec = ((aiCfg as? UiState.Success)?.data?.analysisIntervalSec ?: 60L).coerceIn(20L, 600L)
-        Triple(running && url.isBlank(), intervalSec, running)
-      }.distinctUntilChanged().collect { (shouldRun, intervalSec, _) ->
+        running to intervalSec
+      }.distinctUntilChanged().collect { (shouldRun, intervalSec) ->
         autonomousLoopJob?.cancel()
         autonomousLoopJob = null
         if (shouldRun) {
@@ -442,6 +456,7 @@ class TradingViewModel(
         environment = st.environment.ifBlank { "TESTNET" },
         maskedApiKey = st.maskedApiKey,
         spotPermissionVerified = st.spotPermissionVerified,
+        futuresPermissionVerified = st.futuresPermissionVerified,
         withdrawalsDisabledVerified = st.withdrawalsDisabledVerified,
         lastSyncMessage = st.lastSyncMessage
       )
@@ -519,6 +534,7 @@ class TradingViewModel(
           environment = st.environment.ifBlank { "TESTNET" },
           maskedApiKey = st.maskedApiKey,
           spotPermissionVerified = st.spotPermissionVerified,
+          futuresPermissionVerified = st.futuresPermissionVerified,
           withdrawalsDisabledVerified = st.withdrawalsDisabledVerified,
           lastSyncMessage = st.lastSyncMessage
         )
@@ -604,7 +620,20 @@ class TradingViewModel(
     tradingRepo.updateTradingConfig(currentUserId, cfg.copy(allocatedCapitalUsdt = 0.0)).onSuccess { _actionBanner.value = "Capital allocation cleared to $0.00 USDT." }
   }
 
-  fun placeManualSpotOrder(symbol: String, side: String, orderType: String, notionalUsdt: Double, limitPrice: Double, stopPrice: Double, stopLoss: Double, takeProfit: Double) {
+  fun placeManualSpotOrder(
+    symbol: String,
+    side: String,
+    orderType: String,
+    notionalUsdt: Double,
+    limitPrice: Double,
+    stopPrice: Double,
+    stopLoss: Double,
+    takeProfit: Double,
+    marketCategory: String = "SPOT",
+    leverage: Int = 1,
+    marginType: String = "ISOLATED",
+    reduceOnly: Boolean = false
+  ) {
     viewModelScope.launch {
       _isBusy.value = true
       try {
@@ -629,13 +658,22 @@ class TradingViewModel(
           engine = engine,
           openPositions = positions,
           hasCloudBackend = api != null,
-          executeBackendSpotOrder = if (api == null) null else { sym, s, typ, notional, lmt, stp ->
+          marketCategory = marketCategory,
+          leverage = leverage,
+          marginType = marginType,
+          reduceOnly = reduceOnly,
+          executeBackendSpotOrder = if (api == null) null else { sym, s, typ, notional, lmt, stp, mkt, lev, mgn, red ->
             runCatching {
               if (cfg.tradingMode == "LIVE" && prof?.liveModeUnlocked != true) {
                 throw IllegalStateException("Unlock Live Mode in Capital Management before placing Live orders.")
               }
               val (b, ac) = authTokens()
-              val mappedType = if (typ == "STOP_LIMIT") "STOP_LOSS_LIMIT" else typ
+              val isFut = mkt.equals("FUTURES", ignoreCase = true)
+              val mappedType = when {
+                isFut && typ == "STOP_LIMIT" -> "STOP"
+                typ == "STOP_LIMIT" -> "STOP_LOSS_LIMIT"
+                else -> typ
+              }
               val res = api.placeBinanceOrder(
                 b,
                 ac,
@@ -645,12 +683,16 @@ class TradingViewModel(
                   type = mappedType,
                   notionalUsdt = notional,
                   price = lmt.takeIf { it > 0.0 },
-                  stopPrice = stp.takeIf { it > 0.0 }
+                  stopPrice = stp.takeIf { it > 0.0 },
+                  marketCategory = mkt,
+                  leverage = if (isFut) lev else null,
+                  marginType = if (isFut) mgn else null,
+                  reduceOnly = red
                 )
               )
               fetchBalancesInternal(false)
               val ord = res.order
-              "${res.environment} ${ord.side} ${ord.symbol} ${ord.status} (ID ${ord.orderId})"
+              "${res.environment} $mkt ${ord.side} ${ord.symbol} ${ord.status} (ID ${ord.orderId})"
             }
           }
         )
@@ -667,9 +709,78 @@ class TradingViewModel(
       val exitPrice = tickersState.value.find { it.symbol == position.symbol }?.lastPrice ?: position.currentPrice
       val engine = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
       tradingRepo.closePositionAndRecordTrade(currentUserId, position, exitPrice, "CLOSED").onSuccess { pnl ->
-        tradingRepo.updateEngineState(currentUserId, engine.status, engine.activeMode, max(0.0, engine.allocatedUsedUsdt - position.notionalUsdt), engine.dailyPnlUsdt + pnl, engine.totalRealizedPnlUsdt + pnl, max(0L, engine.openPositionsCount - 1L), engine.cycleCount, "Manual exit ${position.symbol} @ ${formatCryptoPrice(exitPrice)}")
+        tradingRepo.updateEngineState(
+          currentUserId,
+          engine.status,
+          engine.activeMode,
+          max(0.0, engine.allocatedUsedUsdt - position.effectiveMarginUsdt()),
+          engine.dailyPnlUsdt + pnl,
+          engine.totalRealizedPnlUsdt + pnl,
+          max(0L, engine.openPositionsCount - 1L),
+          engine.cycleCount,
+          "Manual exit ${position.symbol} @ ${formatCryptoPrice(exitPrice)}"
+        )
         _actionBanner.value = "Closed ${position.symbol} @ ${formatCryptoPrice(exitPrice)} (${if (pnl >= 0) "+" else ""}${"%.2f".format(pnl)} USDT)"
       }
+    } finally { _isBusy.value = false }
+  }
+
+  fun closeLiveFuturesPosition(pos: BinanceFuturesPositionDto) = viewModelScope.launch {
+    _isBusy.value = true
+    try {
+      val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
+      val prof = (profileState.value as? UiState.Success)?.data
+      if (cfg.tradingMode == "LIVE" && prof?.liveModeUnlocked != true) {
+        _actionBanner.value = "Unlock Live Mode in Capital Management before closing Live Futures positions."
+        return@launch
+      }
+      val api = NetworkFactory.createBackendApi(currentBackendUrl())
+        ?: throw IllegalStateException("Cloudflare Worker URL required to close live Futures positions.")
+      val (b, ac) = authTokens()
+      val exitSide = if (pos.positionSide.equals("SHORT", ignoreCase = true) || pos.positionAmt < 0.0) "BUY" else "SELL"
+      val res = api.placeBinanceOrder(
+        b,
+        ac,
+        BinanceSpotOrderRequest(
+          symbol = pos.symbol,
+          side = exitSide,
+          type = "MARKET",
+          quantity = kotlin.math.abs(pos.positionAmt),
+          marketCategory = "FUTURES",
+          leverage = pos.leverage,
+          marginType = pos.marginType,
+          reduceOnly = true
+        )
+      )
+      fetchBalancesInternal(false)
+      _actionBanner.value = "Closed Binance Futures ${pos.symbol} ${pos.positionSide} (${res.order.status})"
+    } catch (e: Exception) {
+      _actionBanner.value = formatNetworkThrowable(e)
+    } finally { _isBusy.value = false }
+  }
+
+  fun setFuturesLeverage(symbol: String, leverage: Int, marginType: String) = viewModelScope.launch {
+    _isBusy.value = true
+    try {
+      val cleanLev = leverage.coerceIn(1, 20)
+      val cleanMargin = if (marginType.equals("CROSSED", ignoreCase = true)) "CROSSED" else "ISOLATED"
+      val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
+      tradingRepo.updateTradingConfig(
+        currentUserId,
+        cfg.copy(futuresLeverage = cleanLev.toLong(), futuresMarginType = cleanMargin)
+      )
+      val api = NetworkFactory.createBackendApi(currentBackendUrl())
+      val connected = (binanceStatusState.value as? UiState.Success)?.data?.connected == true
+      if (api != null && connected && cfg.tradingMode != "PAPER") {
+        val (b, ac) = authTokens()
+        api.setBinanceFuturesLeverage(b, ac, SetFuturesLeverageRequest(symbol = symbol, leverage = cleanLev, marginType = cleanMargin))
+        fetchBalancesInternal(false)
+        _actionBanner.value = "Binance Futures $symbol set to ${cleanLev}x ($cleanMargin)."
+      } else {
+        _actionBanner.value = "Default Futures leverage updated to ${cleanLev}x ($cleanMargin)."
+      }
+    } catch (e: Exception) {
+      _actionBanner.value = formatNetworkThrowable(e)
     } finally { _isBusy.value = false }
   }
 
@@ -708,7 +819,7 @@ class TradingViewModel(
         val tradingCfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
         val engine = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
         val snap = indicatorSnapshot.value
-        val ctx = "Mode=${tradingCfg.tradingMode}, Engine=${engine.status}, Capital=${tradingCfg.allocatedCapitalUsdt}, Used=${engine.allocatedUsedUsdt}, Focus=${snap?.symbol ?: selectedSymbol.value} RSI=${snap?.rsi14?.let { "%.1f".format(it) } ?: "--"} Bias=${snap?.trendBias ?: "--"}"
+        val ctx = "Mode=${tradingCfg.tradingMode}, Market=${tradingCfg.marketCategory}(${tradingCfg.futuresLeverage}x), Engine=${engine.status}, Capital=${tradingCfg.allocatedCapitalUsdt}, Used=${engine.allocatedUsedUsdt}, Focus=${snap?.symbol ?: selectedSymbol.value} RSI=${snap?.rsi14?.let { "%.1f".format(it) } ?: "--"} Bias=${snap?.trendBias ?: "--"}"
         if (AutonomousAiAgent.isFirebaseAiAvailable()) {
           var lastModel = AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId); var lastText = ""
           aiAgent.streamAnalystQuery(cleanQ, ctx, prev, cfg.modelId).collect { (m, txt) ->
@@ -756,6 +867,7 @@ class TradingViewModel(
         environment = res.environment.ifBlank { env },
         maskedApiKey = res.maskedApiKey,
         spotPermissionVerified = res.restrictions?.spotEnabled ?: true,
+        futuresPermissionVerified = res.restrictions?.futuresEnabled ?: false,
         withdrawalsDisabledVerified = res.restrictions?.withdrawalsDisabled ?: true,
         lastSyncMessage = "Binance ${res.environment} verified (${res.maskedApiKey})."
       )
@@ -763,6 +875,7 @@ class TradingViewModel(
       if (LocalPinSession.isLocalUser(currentUserId)) {
         LocalPinTradingStore.updateBinanceStatus(st)
       }
+      fetchBalancesInternal(false)
       _actionBanner.value = "Binance ${res.environment} verified (${res.maskedApiKey})."
     } catch (e: Exception) { _actionBanner.value = formatNetworkThrowable(e) } finally { _isBusy.value = false }
   }
@@ -771,7 +884,8 @@ class TradingViewModel(
     try {
       val api = NetworkFactory.createBackendApi(currentBackendUrl()) ?: run { if (showBanner) _actionBanner.value = "Set Cloud Backend URL in Settings."; return }
       val (b, ac) = authTokens(); val res = api.getBinanceBalances(b, ac); _binanceBalances.value = res.balances
-      if (showBanner) _actionBanner.value = "Synced ${res.balances.size} Spot balances."
+      runCatching { api.getBinanceFuturesAccount(b, ac) }.onSuccess { _futuresAccount.value = it }
+      if (showBanner) _actionBanner.value = "Synced ${res.balances.size} Spot & USD-M Futures balances."
     } catch (e: Exception) { if (showBanner) _actionBanner.value = formatNetworkThrowable(e) }
   }
   fun disconnectBinance() = viewModelScope.launch {
@@ -780,12 +894,14 @@ class TradingViewModel(
       val api = NetworkFactory.createBackendApi(currentBackendUrl()) ?: throw IllegalStateException("Backend URL not configured.")
       val (b, ac) = authTokens(); api.disconnectBinance(b, ac)
       _binanceBalances.value = emptyList()
+      _futuresAccount.value = null
       val st = BinanceStatus(
         userId = currentUserId,
         connected = false,
         environment = "TESTNET",
         maskedApiKey = "",
         spotPermissionVerified = false,
+        futuresPermissionVerified = false,
         withdrawalsDisabledVerified = true,
         lastSyncMessage = "Binance keys wiped from vault."
       )
@@ -802,8 +918,38 @@ class TradingViewModel(
     try {
       val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
       val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
+      val prof = (profileState.value as? UiState.Success)?.data
+      if (cfg.tradingMode == "LIVE" && prof?.liveModeUnlocked != true) {
+        _actionBanner.value = "Unlock Live Mode in Capital Management first."
+        return@launch
+      }
+      val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
-      if (api != null) { val (b, ac) = authTokens(); _actionBanner.value = api.startEngine(b, ac, StartEngineRequest(cfg.tradingMode)).message; fetchBalancesInternal(false); return@launch }
+      if (api != null) {
+        val (b, ac) = authTokens()
+        val startRes = api.startEngine(b, ac, StartEngineRequest(cfg.tradingMode))
+        if (!startRes.started) {
+          val msg = startRes.message.ifBlank { "Unable to start Cloudflare Worker engine." }
+          _actionBanner.value = msg
+          return@launch
+        }
+        val activeMsg = startRes.message.ifBlank { "Cloudflare Worker engine active in ${cfg.tradingMode} mode." }
+        tradingRepo.updateEngineState(
+          currentUserId,
+          "RUNNING",
+          cfg.tradingMode,
+          eng.allocatedUsedUsdt,
+          eng.dailyPnlUsdt,
+          eng.totalRealizedPnlUsdt,
+          eng.openPositionsCount,
+          eng.cycleCount,
+          activeMsg
+        )
+        _actionBanner.value = activeMsg
+        fetchBalancesInternal(false)
+        runAnalysisCycleInternal(showBanner = true, overrideStatus = "RUNNING")
+        return@launch
+      }
       if (cfg.tradingMode != "PAPER") { _actionBanner.value = "${cfg.tradingMode} requires Cloudflare Worker URL in Settings."; return@launch }
       if (!AutonomousAiAgent.isFirebaseAiAvailable()) {
         throw IllegalStateException("Bundle google-services.json OR configure Cloudflare Worker URL + Worker Access Token + GEMINI_API_KEY in Settings.")
@@ -811,38 +957,46 @@ class TradingViewModel(
       marketRepo.refreshTickers(cfg.watchlistPairs, false).getOrThrow()
       val aiHealth = aiAgent.verifyConnectivity(aiCfg.modelId)
       tradingRepo.updateAiConfig(currentUserId, aiCfg.copy(modelId = AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId), connectionStatus = if (aiHealth.ok) "CONNECTED" else "ERROR", lastLatencyMs = aiHealth.latencyMs))
-      val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
       tradingRepo.updateEngineState(currentUserId, "RUNNING", "PAPER", eng.allocatedUsedUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount, eng.cycleCount, "AI Engine active (${aiHealth.modelUsed}).")
       _actionBanner.value = "START AI active (${aiHealth.modelUsed})."
-      runAnalysisCycleInternal(false)
+      runAnalysisCycleInternal(showBanner = false, overrideStatus = "RUNNING")
     } catch (e: CancellationException) { throw e } catch (e: Exception) { _actionBanner.value = formatNetworkThrowable(e) } finally { _isBusy.value = false }
   }
 
   fun stopAiEngine(emergency: Boolean = false) = viewModelScope.launch {
     _isBusy.value = true
     try {
-      val api = NetworkFactory.createBackendApi(currentBackendUrl())
-      if (api != null) { val (b, ac) = authTokens(); _actionBanner.value = (if (emergency) api.emergencyStop(b, ac) else api.stopEngine(b, ac)).message; return@launch }
       val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
       val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
       val openPos = ((positionsState.value as? UiState.Success)?.data ?: emptyList()).filter { it.status == "OPEN" }
+      val api = NetworkFactory.createBackendApi(currentBackendUrl())
+      val workerMsg = if (api != null) {
+        val (b, ac) = authTokens()
+        (if (emergency) api.emergencyStop(b, ac) else api.stopEngine(b, ac)).message
+      } else null
+
       var realized = 0.0; var remOpen = openPos.size.toLong(); var remUsed = eng.allocatedUsedUsdt
       if (emergency || cfg.stopSafetyPolicy == "CLOSE_ALL_MARKET") {
         val map = tickersState.value.associateBy { it.symbol }
-        for (p in openPos) {
+        for (p in openPos.filter { it.mode == "PAPER" }) {
           tradingRepo.closePositionAndRecordTrade(currentUserId, p, map[p.symbol]?.lastPrice ?: p.currentPrice, if (emergency) "EMERGENCY_CLOSED" else "CLOSED")
-            .onSuccess { pnl -> realized += pnl; remUsed = max(0.0, remUsed - p.notionalUsdt); remOpen = max(0L, remOpen - 1L) }
+            .onSuccess { pnl -> realized += pnl; remUsed = max(0.0, remUsed - p.effectiveMarginUsdt()); remOpen = max(0L, remOpen - 1L) }
         }
       }
-      tradingRepo.updateEngineState(currentUserId, if (emergency) "EMERGENCY_HALT" else "STOPPED", cfg.tradingMode, remUsed, eng.dailyPnlUsdt + realized, eng.totalRealizedPnlUsdt + realized, remOpen, eng.cycleCount, if (emergency) "EMERGENCY STOP triggered." else "STOP AI (${cfg.stopSafetyPolicy}).")
-      _actionBanner.value = if (emergency) "EMERGENCY STOP activated." else "Engine stopped."
+      val status = if (emergency) "EMERGENCY_HALT" else "STOPPED"
+      val summary = workerMsg?.ifBlank { null } ?: if (emergency) "EMERGENCY STOP triggered." else "STOP AI (${cfg.stopSafetyPolicy})."
+      tradingRepo.updateEngineState(currentUserId, status, cfg.tradingMode, remUsed, eng.dailyPnlUsdt + realized, eng.totalRealizedPnlUsdt + realized, remOpen, eng.cycleCount, summary)
+      _actionBanner.value = workerMsg?.ifBlank { null } ?: if (emergency) "EMERGENCY STOP activated." else "Engine stopped."
     } catch (e: Exception) { _actionBanner.value = formatNetworkThrowable(e) } finally { _isBusy.value = false }
   }
 
   fun analyzeMarketsNow() = viewModelScope.launch { _isBusy.value = true; try { runAnalysisCycleInternal(true) } finally { _isBusy.value = false } }
-  private suspend fun runAnalysisCycleInternal(showBanner: Boolean) {
+  private suspend fun runAnalysisCycleInternal(showBanner: Boolean, overrideStatus: String? = null) {
     try {
       val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
+      val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
+      val effectiveStatus = overrideStatus ?: eng.status
+      val prof = (profileState.value as? UiState.Success)?.data ?: UserProfile(userId = currentUserId)
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
       if (api != null) {
         val (b, ac) = authTokens()
@@ -859,7 +1013,12 @@ class TradingViewModel(
             maxOpenPositions = cfg.maxOpenPositions,
             maxExposurePct = cfg.maxExposurePct,
             minRiskRewardRatio = cfg.minRiskRewardRatio,
-            allowNoTrade = aiCfgReq.allowNoTrade
+            allowNoTrade = aiCfgReq.allowNoTrade,
+            tradingMode = cfg.tradingMode,
+            engineRunning = effectiveStatus == "RUNNING",
+            liveModeUnlocked = prof.liveModeUnlocked,
+            marketCategory = cfg.marketCategory,
+            futuresLeverage = cfg.futuresLeverage.toInt()
           )
         )
         val d = res.decision
@@ -867,13 +1026,13 @@ class TradingViewModel(
         val rr = if (entry > 0.0 && d.stopLoss > 0.0 && d.takeProfit > 0.0) {
           DeterministicRiskValidator.validateDirectionalGeometry(d.action, entry, d.stopLoss, d.takeProfit, cfg.minRiskRewardRatio).riskRewardRatio
         } else 0.0
-        tradingRepo.recordDecision(
+        val decId = tradingRepo.recordDecision(
           currentUserId,
           AiDecisionLog(
             userId = currentUserId,
             symbol = d.symbol,
             action = d.action,
-            mode = cfg.tradingMode,
+            mode = "${cfg.tradingMode}_${cfg.marketCategory}",
             confidence = d.confidence,
             entryPrice = entry,
             stopLoss = d.stopLoss,
@@ -885,6 +1044,106 @@ class TradingViewModel(
             riskApproved = res.approved,
             rejectionReason = if (res.approved) "" else res.reason
           )
+        ).getOrElse { "" }
+        var nextUsed = eng.allocatedUsedUsdt
+        var nextOpen = eng.openPositionsCount
+        val openPos = ((positionsState.value as? UiState.Success)?.data ?: emptyList()).filter { it.status == "OPEN" }
+        val isFutures = cfg.marketCategory.equals("FUTURES", ignoreCase = true)
+        val minNotional = if (isFutures) 5.0 else 10.0
+        val actionUpper = d.action.uppercase()
+        val isEntryAction = actionUpper in listOf("BUY", "LONG") || (isFutures && actionUpper in listOf("SHORT", "SELL"))
+        if (cfg.tradingMode == "PAPER" && res.approved && isEntryAction && cfg.allocatedCapitalUsdt >= minNotional) {
+          val isShort = actionUpper in listOf("SHORT", "SELL")
+          val sl = if (d.stopLoss > 0.0) d.stopLoss else if (isShort) entry * (1.0 + cfg.stopLossDefaultPct / 100.0) else entry * (1.0 - cfg.stopLossDefaultPct / 100.0)
+          val tp = if (d.takeProfit > 0.0) d.takeProfit else if (isShort) entry * (1.0 - cfg.takeProfitDefaultPct / 100.0) else entry * (1.0 + cfg.takeProfitDefaultPct / 100.0)
+          val lev = if (isFutures) cfg.futuresLeverage.toInt().coerceIn(1, 20) else 1
+          val risk = DeterministicRiskValidator.evaluate(
+            RiskEvaluationInput(
+              action = d.action,
+              symbol = d.symbol,
+              confidence = d.confidence,
+              entryPrice = entry,
+              stopLoss = sl,
+              takeProfit = tp,
+              positionFraction = d.positionFraction.takeIf { it > 0.0 } ?: 0.2,
+              allocatedCapitalUsdt = cfg.allocatedCapitalUsdt,
+              usedCapitalUsdt = eng.allocatedUsedUsdt,
+              dailyPnlUsdt = eng.dailyPnlUsdt,
+              openPositionsCount = openPos.size,
+              openSymbols = openPos.map { it.symbol },
+              maxRiskPerTradePct = cfg.maxRiskPerTradePct,
+              maxDailyLossPct = cfg.maxDailyLossPct,
+              maxOpenPositions = cfg.maxOpenPositions.toInt(),
+              maxExposurePct = cfg.maxExposurePct,
+              minRiskRewardRatio = cfg.minRiskRewardRatio,
+              engineStatus = effectiveStatus,
+              tradingMode = cfg.tradingMode,
+              liveModeUnlocked = prof.liveModeUnlocked,
+              minConfidence = aiCfgReq.minConfidence,
+              marketCategory = cfg.marketCategory,
+              futuresLeverage = lev
+            )
+          )
+          if (risk.approved && risk.notionalUsdt >= minNotional) {
+            val feeRate = if (isFutures) 0.0004 else 0.001
+            val fee = risk.notionalUsdt * feeRate
+            val posSide = if (isShort) "SHORT" else "LONG"
+            val orderSide = if (isShort) "SELL" else "BUY"
+            val marginUsed = if (isFutures) risk.notionalUsdt / lev.toDouble() else risk.notionalUsdt
+            tradingRepo.openPositionAndTrade(
+              currentUserId,
+              SpotPosition(
+                userId = currentUserId,
+                symbol = d.symbol,
+                mode = "PAPER",
+                marketCategory = cfg.marketCategory,
+                positionSide = posSide,
+                leverage = lev.toLong(),
+                marginUsdt = marginUsed,
+                entryPrice = entry,
+                currentPrice = entry,
+                quantity = risk.quantity,
+                notionalUsdt = risk.notionalUsdt,
+                stopLoss = sl,
+                takeProfit = tp,
+                unrealizedPnlUsdt = -fee,
+                status = "OPEN"
+              ),
+              TradeRecord(
+                userId = currentUserId,
+                symbol = d.symbol,
+                side = orderSide,
+                mode = "PAPER",
+                marketCategory = cfg.marketCategory,
+                positionSide = posSide,
+                leverage = lev.toLong(),
+                orderType = "MARKET",
+                quantity = risk.quantity,
+                price = entry,
+                notionalUsdt = risk.notionalUsdt,
+                feeUsdt = fee,
+                realizedPnlUsdt = 0.0,
+                binanceOrderId = "PAPER-${System.currentTimeMillis()}",
+                decisionId = decId,
+                status = "SIMULATED"
+              )
+            )
+            nextUsed += marginUsed
+            nextOpen += 1L
+            orderCoordinator.recordNotification("AI", "AI Executed Paper ${cfg.marketCategory} $posSide", "${d.symbol} @ ${formatCryptoPrice(entry)}", d.symbol)
+          }
+        }
+        val cycleSummary = "${d.action} ${d.symbol} • ${if (res.approved) "APPROVED" else res.reason}".take(280)
+        tradingRepo.updateEngineState(
+          currentUserId,
+          effectiveStatus,
+          cfg.tradingMode,
+          nextUsed,
+          eng.dailyPnlUsdt,
+          eng.totalRealizedPnlUsdt,
+          nextOpen,
+          eng.cycleCount + 1L,
+          cycleSummary
         )
         if (showBanner) _actionBanner.value = "${d.action} ${d.symbol} — ${res.reason}"
         return
@@ -894,8 +1153,6 @@ class TradingViewModel(
         throw IllegalStateException("Bundle google-services.json OR configure Cloudflare Worker URL + Worker Access Token + GEMINI_API_KEY in Settings for AI scans.")
       }
       val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
-      val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
-      val prof = (profileState.value as? UiState.Success)?.data ?: UserProfile(userId = currentUserId)
       val openPos = ((positionsState.value as? UiState.Success)?.data ?: emptyList()).filter { it.status == "OPEN" }
       val syms = (listOf(_selectedSymbol.value) + cfg.watchlistPairs).distinct().take(5)
       val tickers = marketRepo.refreshTickers(syms, false).getOrElse { emptyList() }.associateBy { it.symbol }
@@ -908,18 +1165,28 @@ class TradingViewModel(
         AiMarketCandidate(s, t?.lastPrice ?: snap.lastPrice, t?.priceChangePercent ?: 0.0, t?.quoteVolume ?: 0.0, snap, htfBias)
       }
       if (candidates.isEmpty()) throw IllegalStateException("No Binance candles available.")
-      val prop = aiAgent.analyzeMarkets(candidates, cfg.allocatedCapitalUsdt, eng.allocatedUsedUsdt, openPos.map { it.symbol }, "Daily=${eng.dailyPnlUsdt}", aiCfg.modelId, aiCfg.temperature, aiCfg.minConfidence, aiCfg.allowNoTrade, cfg.stopLossDefaultPct, cfg.takeProfitDefaultPct)
+      val isFutures = cfg.marketCategory.equals("FUTURES", ignoreCase = true)
+      val lev = if (isFutures) cfg.futuresLeverage.toInt().coerceIn(1, 20) else 1
+      val prop = aiAgent.analyzeMarkets(candidates, cfg.allocatedCapitalUsdt, eng.allocatedUsedUsdt, openPos.map { it.symbol }, "Daily=${eng.dailyPnlUsdt}", aiCfg.modelId, aiCfg.temperature, aiCfg.minConfidence, aiCfg.allowNoTrade, cfg.stopLossDefaultPct, cfg.takeProfitDefaultPct, cfg.marketCategory, lev)
       val cand = candidates.find { it.symbol == prop.symbol } ?: candidates.first()
       val entry = if (prop.entryPrice > 0.0) prop.entryPrice else cand.lastPrice
-      val sl = if (prop.stopLoss > 0.0) prop.stopLoss else entry * (1.0 - cfg.stopLossDefaultPct / 100.0)
-      val tp = if (prop.takeProfit > 0.0) prop.takeProfit else entry * (1.0 + cfg.takeProfitDefaultPct / 100.0)
-      val risk = DeterministicRiskValidator.evaluate(RiskEvaluationInput(prop.action, cand.symbol, prop.confidence, entry, sl, tp, prop.positionFraction.takeIf { it > 0.0 } ?: 0.2, cfg.allocatedCapitalUsdt, eng.allocatedUsedUsdt, eng.dailyPnlUsdt, openPos.size, openPos.map { it.symbol }, cfg.maxRiskPerTradePct, cfg.maxDailyLossPct, cfg.maxOpenPositions.toInt(), cfg.maxExposurePct, cfg.minRiskRewardRatio, eng.status, cfg.tradingMode, prof.liveModeUnlocked, aiCfg.minConfidence))
-      val decId = tradingRepo.recordDecision(currentUserId, AiDecisionLog(userId = currentUserId, symbol = cand.symbol, action = prop.action, mode = cfg.tradingMode, confidence = prop.confidence, entryPrice = entry, stopLoss = sl, takeProfit = tp, riskRewardRatio = risk.riskRewardRatio, positionFraction = if (risk.approved) prop.positionFraction else 0.0, technicalSummary = prop.technicalSummary, reasoning = "${prop.reasoning} [${prop.modelUsed}]".take(1190), riskApproved = risk.approved, rejectionReason = if (risk.approved) "" else risk.reason)).getOrElse { "" }
-      if (risk.approved && prop.action == "BUY") {
-        val fee = risk.notionalUsdt * 0.001
-        tradingRepo.openPositionAndTrade(currentUserId, SpotPosition(userId = currentUserId, symbol = cand.symbol, mode = "PAPER", entryPrice = entry, currentPrice = entry, quantity = risk.quantity, notionalUsdt = risk.notionalUsdt, stopLoss = sl, takeProfit = tp, unrealizedPnlUsdt = -fee, status = "OPEN"), TradeRecord(userId = currentUserId, symbol = cand.symbol, side = "BUY", mode = "PAPER", orderType = "MARKET", quantity = risk.quantity, price = entry, notionalUsdt = risk.notionalUsdt, feeUsdt = fee, realizedPnlUsdt = 0.0, binanceOrderId = "PAPER-${System.currentTimeMillis()}", decisionId = decId, status = "SIMULATED"))
-        tradingRepo.updateEngineState(currentUserId, eng.status, "PAPER", eng.allocatedUsedUsdt + risk.notionalUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount + 1L, eng.cycleCount + 1L, "AI Paper BUY ${cand.symbol} @ ${formatCryptoPrice(entry)}")
-        orderCoordinator.recordNotification("AI", "AI Executed Paper BUY", "${cand.symbol} @ ${formatCryptoPrice(entry)}", cand.symbol)
+      val actionUpper = prop.action.uppercase()
+      val isShort = actionUpper in listOf("SHORT", "SELL")
+      val sl = if (prop.stopLoss > 0.0) prop.stopLoss else if (isShort) entry * (1.0 + cfg.stopLossDefaultPct / 100.0) else entry * (1.0 - cfg.stopLossDefaultPct / 100.0)
+      val tp = if (prop.takeProfit > 0.0) prop.takeProfit else if (isShort) entry * (1.0 - cfg.takeProfitDefaultPct / 100.0) else entry * (1.0 + cfg.takeProfitDefaultPct / 100.0)
+      val risk = DeterministicRiskValidator.evaluate(RiskEvaluationInput(prop.action, cand.symbol, prop.confidence, entry, sl, tp, prop.positionFraction.takeIf { it > 0.0 } ?: 0.2, cfg.allocatedCapitalUsdt, eng.allocatedUsedUsdt, eng.dailyPnlUsdt, openPos.size, openPos.map { it.symbol }, cfg.maxRiskPerTradePct, cfg.maxDailyLossPct, cfg.maxOpenPositions.toInt(), cfg.maxExposurePct, cfg.minRiskRewardRatio, effectiveStatus, cfg.tradingMode, prof.liveModeUnlocked, aiCfg.minConfidence, cfg.marketCategory, lev))
+      val decId = tradingRepo.recordDecision(currentUserId, AiDecisionLog(userId = currentUserId, symbol = cand.symbol, action = prop.action, mode = "${cfg.tradingMode}_${cfg.marketCategory}", confidence = prop.confidence, entryPrice = entry, stopLoss = sl, takeProfit = tp, riskRewardRatio = risk.riskRewardRatio, positionFraction = if (risk.approved) prop.positionFraction else 0.0, technicalSummary = prop.technicalSummary, reasoning = "${prop.reasoning} [${prop.modelUsed}]".take(1190), riskApproved = risk.approved, rejectionReason = if (risk.approved) "" else risk.reason)).getOrElse { "" }
+      val isEntryAction = actionUpper in listOf("BUY", "LONG") || (isFutures && isShort)
+      if (risk.approved && isEntryAction) {
+        val fee = risk.notionalUsdt * (if (isFutures) 0.0004 else 0.001)
+        val posSide = if (isShort) "SHORT" else "LONG"
+        val orderSide = if (isShort) "SELL" else "BUY"
+        val marginUsed = if (isFutures) risk.notionalUsdt / lev.toDouble() else risk.notionalUsdt
+        tradingRepo.openPositionAndTrade(currentUserId, SpotPosition(userId = currentUserId, symbol = cand.symbol, mode = "PAPER", marketCategory = cfg.marketCategory, positionSide = posSide, leverage = lev.toLong(), marginUsdt = marginUsed, entryPrice = entry, currentPrice = entry, quantity = risk.quantity, notionalUsdt = risk.notionalUsdt, stopLoss = sl, takeProfit = tp, unrealizedPnlUsdt = -fee, status = "OPEN"), TradeRecord(userId = currentUserId, symbol = cand.symbol, side = orderSide, mode = "PAPER", marketCategory = cfg.marketCategory, positionSide = posSide, leverage = lev.toLong(), orderType = "MARKET", quantity = risk.quantity, price = entry, notionalUsdt = risk.notionalUsdt, feeUsdt = fee, realizedPnlUsdt = 0.0, binanceOrderId = "PAPER-${System.currentTimeMillis()}", decisionId = decId, status = "SIMULATED"))
+        tradingRepo.updateEngineState(currentUserId, effectiveStatus, "PAPER", eng.allocatedUsedUsdt + marginUsed, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount + 1L, eng.cycleCount + 1L, "AI Paper ${cfg.marketCategory} $posSide ${cand.symbol} @ ${formatCryptoPrice(entry)}")
+        orderCoordinator.recordNotification("AI", "AI Executed Paper ${cfg.marketCategory} $posSide", "${cand.symbol} @ ${formatCryptoPrice(entry)}", cand.symbol)
+      } else {
+        tradingRepo.updateEngineState(currentUserId, effectiveStatus, "PAPER", eng.allocatedUsedUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount, eng.cycleCount + 1L, "${prop.action} ${cand.symbol} • ${risk.reason}".take(280))
       }
       if (showBanner) _actionBanner.value = "${prop.action} ${cand.symbol} — ${risk.reason}"
     } catch (e: CancellationException) { throw e } catch (e: Exception) { if (showBanner) _actionBanner.value = formatNetworkThrowable(e) }

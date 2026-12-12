@@ -154,14 +154,14 @@ class AutonomousAiAgent {
   private val tradeProposalSchema = Schema.obj(
     properties = mapOf(
       "action" to Schema.enumeration(
-        values = listOf("BUY", "SELL", "HOLD", "NO_TRADE"),
-        description = "Spot trading action. Choose NO_TRADE whenever setup quality, multi-timeframe alignment, or R:R is unfavorable."
+        values = listOf("BUY", "SELL", "LONG", "SHORT", "HOLD", "NO_TRADE"),
+        description = "Trading action. Use BUY/SELL/NO_TRADE for SPOT, or LONG/SHORT/NO_TRADE for FUTURES. Choose NO_TRADE whenever setup quality or R:R is unfavorable."
       ),
-      "symbol" to Schema.string(description = "Selected Binance Spot symbol such as BTCUSDT"),
+      "symbol" to Schema.string(description = "Selected Binance symbol such as BTCUSDT"),
       "confidence" to Schema.double(description = "Confidence score from 0.0 to 1.0"),
-      "entryPrice" to Schema.double(description = "Exact Spot market entry price from telemetry"),
-      "stopLoss" to Schema.double(description = "Deterministic stop-loss price strictly below entry for BUY"),
-      "takeProfit" to Schema.double(description = "Deterministic take-profit target price strictly above entry for BUY"),
+      "entryPrice" to Schema.double(description = "Exact market entry price from telemetry"),
+      "stopLoss" to Schema.double(description = "Stop-loss price strictly below entry for BUY/LONG or strictly above entry for SHORT"),
+      "takeProfit" to Schema.double(description = "Take-profit target price strictly above entry for BUY/LONG or strictly below entry for SHORT"),
       "positionFraction" to Schema.double(description = "Fraction of allocated capital between 0.0 and 0.45"),
       "technicalSummary" to Schema.string(description = "Concise multi-timeframe indicator telemetry breakdown"),
       "reasoning" to Schema.string(description = "Clear explanation of opportunity comparison, liquidity, confluence, and risk"),
@@ -241,10 +241,10 @@ class AutonomousAiAgent {
     text(
       "You are the Autonomous AI Trading Agent for NEMOTRADE AI, an institutional cryptocurrency quantitative analyst with zero tolerance for errors or guesswork.\n" +
         "Strict rules:\n" +
-        "1. Automated execution in NEMOTRADE AI uses Binance Spot ONLY (BUY/SELL/NO_TRADE — never short or trade futures automatically).\n" +
-        "2. When analyzing Spot market telemetry, compare all pairs across EMA 9/21/50 trend stack, Higher-Timeframe bias, MACD histogram, RSI momentum, Bollinger Bands, ATR volatility, Quant Score, and 24h liquidity.\n" +
-        "3. Never chase overextended pumps against falling moving averages or lower-high breakdowns: capital preservation comes first — select NO_TRADE whenever setup quality or R:R < 1.8.\n" +
-        "4. Every BUY must strictly obey StopLoss < EntryPrice < TakeProfit; every SHORT/SELL setup must strictly obey TakeProfit < EntryPrice < StopLoss.\n" +
+        "1. Respect the active marketCategory: in SPOT mode propose only BUY/SELL/NO_TRADE (no shorting); in FUTURES mode (USD-M Perpetual) propose LONG, SHORT, or NO_TRADE with leverage awareness.\n" +
+        "2. Compare all pairs across EMA 9/21/50 trend stack, Higher-Timeframe bias, MACD histogram, RSI momentum, Bollinger Bands, ATR volatility, Quant Score, and 24h liquidity.\n" +
+        "3. Capital preservation comes first — select NO_TRADE whenever setup quality or R:R < 1.8.\n" +
+        "4. Every BUY/LONG must strictly obey StopLoss < EntryPrice < TakeProfit; every SHORT setup must strictly obey TakeProfit < EntryPrice < StopLoss.\n" +
         "5. Never fabricate prices or ask for/output API keys or secrets."
     )
   }
@@ -555,7 +555,9 @@ class AutonomousAiAgent {
     minConfidence: Double,
     allowNoTrade: Boolean,
     defaultSlPct: Double,
-    defaultTpPct: Double
+    defaultTpPct: Double,
+    marketCategory: String = "SPOT",
+    futuresLeverage: Int = 1
   ): AiTradeProposal {
     val primaryName = sanitizeSupportedModel(configuredModel)
     val primary = if (primaryName == DEFAULT_PRIMARY_MODEL && temperature == 0.2) {
@@ -570,6 +572,8 @@ class AutonomousAiAgent {
     }
 
     val payload = JSONObject().apply {
+      put("marketCategory", marketCategory)
+      put("futuresLeverage", futuresLeverage)
       put("allocatedCapitalUsdt", allocatedCapitalUsdt)
       put("usedCapitalUsdt", usedCapitalUsdt)
       put("availableCapitalUsdt", (allocatedCapitalUsdt - usedCapitalUsdt).coerceAtLeast(0.0))
@@ -614,7 +618,12 @@ class AutonomousAiAgent {
       )
     }
 
-    val prompt = "Analyze the multi-timeframe Binance Spot quantitative telemetry below. Compare every pair across EMA alignment, higherTimeframeBias, MACD histogram, RSI, Bollinger Bands, Quant Score (-100..+100), and volume liquidity. Only propose BUY if confluence is high and StopLoss < EntryPrice < TakeProfit; otherwise choose NO_TRADE.\n$payload"
+    val modeDirectionHint = if (marketCategory.equals("FUTURES", ignoreCase = true)) {
+      "USD-M Futures (${futuresLeverage}x): propose LONG (SL < Entry < TP), SHORT (TP < Entry < SL), or NO_TRADE."
+    } else {
+      "Spot ONLY: propose BUY (SL < Entry < TP), SELL (existing position only), or NO_TRADE."
+    }
+    val prompt = "Analyze the multi-timeframe Binance quantitative telemetry below ($modeDirectionHint). Compare every pair across EMA alignment, higherTimeframeBias, MACD histogram, RSI, Bollinger Bands, Quant Score (-100..+100), and volume liquidity.\n$payload"
 
     val start = System.currentTimeMillis()
     val (modelUsed, jsonText) = runWithFallback(primary, fallback, primaryName) { model, usedName ->
@@ -646,11 +655,11 @@ class AutonomousAiAgent {
     val takeProfit = json.optDouble("takeProfit", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
     var reasoning = json.optString("reasoning", "AI quantitative evaluation complete.")
 
-    if (action == "BUY" && entryPrice > 0.0) {
-      val geo = DeterministicRiskValidator.validateDirectionalGeometry("BUY", entryPrice, stopLoss, takeProfit, 1.2)
+    if ((action == "BUY" || action == "LONG" || action == "SHORT") && entryPrice > 0.0) {
+      val geo = DeterministicRiskValidator.validateDirectionalGeometry(action, entryPrice, stopLoss, takeProfit, 1.2)
       if (!geo.valid && allowNoTrade) {
         action = "NO_TRADE"
-        reasoning = "Self-check halted BUY (${geo.reason}). $reasoning"
+        reasoning = "Self-check halted $action (${geo.reason}). $reasoning"
       }
     }
 

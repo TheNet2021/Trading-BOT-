@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -121,6 +123,7 @@ fun HomeDashboardScreen(
   onStopAi: () -> Unit,
   onEmergencyStop: () -> Unit,
   onSelectMode: (String) -> Unit,
+  onSelectMarketCategory: (String) -> Unit = {},
   onAnalyzeNow: () -> Unit,
   onSyncRealCapital: () -> Unit,
   onResetCapital: () -> Unit,
@@ -186,7 +189,7 @@ fun HomeDashboardScreen(
             color = TextPrimary
           )
           Text(
-            text = if (binanceStatus.connected) "Binance Spot Linked (${binanceStatus.environment})"
+            text = if (binanceStatus.connected) "Binance Spot & Futures Linked (${binanceStatus.environment})"
             else "Paper Simulation • Real Binance Market Feed",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
@@ -238,6 +241,7 @@ fun HomeDashboardScreen(
             onStopAi = onStopAi,
             onEmergencyStop = onEmergencyStop,
             onSelectMode = onSelectMode,
+            onSelectMarketCategory = onSelectMarketCategory,
             onAnalyzeNow = onAnalyzeNow
           )
         }
@@ -429,6 +433,7 @@ private fun EngineControlWidget(
   onStopAi: () -> Unit,
   onEmergencyStop: () -> Unit,
   onSelectMode: (String) -> Unit,
+  onSelectMarketCategory: (String) -> Unit,
   onAnalyzeNow: () -> Unit
 ) {
   val running = engineState.status == "RUNNING"
@@ -446,7 +451,7 @@ private fun EngineControlWidget(
     ) {
       Column {
         Text("Autonomous AI Engine", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-        Text("${aiConfig.modelId} • Cycle #${engineState.cycleCount}", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
+        Text("${aiConfig.modelId} • ${tradingConfig.marketCategory} • Cycle #${engineState.cycleCount}", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
       }
       StatusPill(engineState.status, statusColor)
     }
@@ -468,6 +473,24 @@ private fun EngineControlWidget(
       }
     }
 
+    Row(
+      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      FilterChip(
+        selected = tradingConfig.marketCategory != "FUTURES",
+        onClick = { onSelectMarketCategory("SPOT") },
+        label = { Text("Spot") },
+        modifier = Modifier.testTag("market_chip_SPOT")
+      )
+      FilterChip(
+        selected = tradingConfig.marketCategory == "FUTURES",
+        onClick = { onSelectMarketCategory("FUTURES") },
+        label = { Text("Futures (${tradingConfig.futuresLeverage}x)") },
+        modifier = Modifier.testTag("market_chip_FUTURES")
+      )
+    }
+
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       Button(
         onClick = { if (running) onStopAi() else onStartAi() },
@@ -475,8 +498,20 @@ private fun EngineControlWidget(
         modifier = Modifier.weight(1f).height(48.dp).testTag("engine_toggle_button"),
         colors = ButtonDefaults.buttonColors(containerColor = if (running) WarningAmber else ProfitEmerald)
       ) {
-        Icon(if (running) Icons.Default.Stop else Icons.Default.PlayArrow, contentDescription = null)
-        Text(if (running) strings.stopAi else strings.startAi, fontWeight = FontWeight.Bold)
+        if (isBusy) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(18.dp),
+            strokeWidth = 2.dp,
+            color = TextPrimary
+          )
+        } else {
+          Icon(if (running) Icons.Default.Stop else Icons.Default.PlayArrow, contentDescription = null)
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+          text = if (isBusy) "Working..." else if (running) strings.stopAi else strings.startAi,
+          fontWeight = FontWeight.Bold
+        )
       }
       OutlinedButton(
         onClick = onAnalyzeNow,
@@ -566,7 +601,8 @@ private fun PositionsAndOrdersWidget(
           horizontalArrangement = Arrangement.SpaceBetween
         ) {
           Column {
-            Text("${pos.symbol} (${pos.mode})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            val marketBadge = if (pos.marketCategory == "FUTURES") "FUT ${pos.positionSide} ${pos.leverage}x" else pos.mode
+            Text("${pos.symbol} ($marketBadge)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             Text("Entry ${formatCryptoPrice(pos.entryPrice)} • SL ${formatCryptoPrice(pos.stopLoss)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
           }
           Text(

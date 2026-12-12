@@ -4,6 +4,8 @@ import com.example.data.local.LocalPinSession
 import com.example.data.local.LocalPinTradingStore
 import com.example.data.model.AiConfig
 import com.example.data.model.PriceAlert
+import com.example.data.model.SpotPosition
+import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.remote.NetworkFactory
 import com.example.data.repository.BinanceStreamParser
@@ -294,5 +296,100 @@ class ExampleUnitTest {
     assertEquals("BUY", vision.action)
     assertTrue(vision.geometryVerified)
     assertTrue(vision.riskRewardRatio >= 1.9)
+  }
+
+  @Test
+  fun `futures risk validator supports LONG and SHORT with leverage and blocks SHORT in SPOT`() {
+    val futShortInput = RiskEvaluationInput(
+      action = "SHORT",
+      symbol = "BTCUSDT",
+      confidence = 0.85,
+      entryPrice = 95000.0,
+      stopLoss = 97000.0,
+      takeProfit = 90000.0,
+      positionFraction = 0.25,
+      allocatedCapitalUsdt = 100.0,
+      usedCapitalUsdt = 0.0,
+      dailyPnlUsdt = 0.0,
+      openPositionsCount = 0,
+      openSymbols = emptyList(),
+      maxRiskPerTradePct = 5.0,
+      maxDailyLossPct = 10.0,
+      maxOpenPositions = 4,
+      maxExposurePct = 80.0,
+      minRiskRewardRatio = 1.8,
+      engineStatus = "RUNNING",
+      tradingMode = "PAPER",
+      liveModeUnlocked = false,
+      minConfidence = 0.7,
+      marketCategory = "FUTURES",
+      futuresLeverage = 5
+    )
+
+    val okShort = DeterministicRiskValidator.evaluate(futShortInput)
+    assertTrue(okShort.approved)
+    assertTrue(okShort.notionalUsdt >= 5.0)
+    assertEquals(2.5, okShort.riskRewardRatio, 0.01)
+
+    val okLong = DeterministicRiskValidator.evaluate(
+      futShortInput.copy(action = "LONG", stopLoss = 93000.0, takeProfit = 100000.0)
+    )
+    assertTrue(okLong.approved)
+
+    val invertedShort = DeterministicRiskValidator.evaluate(
+      futShortInput.copy(stopLoss = 93000.0, takeProfit = 100000.0)
+    )
+    assertFalse(invertedShort.approved)
+
+    val spotShortBlocked = DeterministicRiskValidator.evaluate(
+      futShortInput.copy(marketCategory = "SPOT", futuresLeverage = 1)
+    )
+    assertFalse(spotShortBlocked.approved)
+  }
+
+  @Test
+  fun `local pin store calculates Futures SHORT PnL and effective margin accurately`() {
+    LocalPinTradingStore.positions.value = emptyList()
+    LocalPinTradingStore.trades.value = emptyList()
+
+    val posProfit = SpotPosition(
+      symbol = "ETHUSDT",
+      mode = "PAPER",
+      marketCategory = "FUTURES",
+      positionSide = "SHORT",
+      leverage = 5L,
+      marginUsdt = 20.0,
+      entryPrice = 2000.0,
+      currentPrice = 2000.0,
+      quantity = 0.05,
+      notionalUsdt = 100.0,
+      stopLoss = 2100.0,
+      takeProfit = 1800.0,
+      status = "OPEN"
+    )
+    assertEquals(20.0, posProfit.effectiveMarginUsdt(), 0.0001)
+
+    LocalPinTradingStore.openPositionAndTrade(
+      posProfit,
+      TradeRecord(
+        symbol = "ETHUSDT",
+        side = "SELL",
+        mode = "PAPER",
+        marketCategory = "FUTURES",
+        positionSide = "SHORT",
+        leverage = 5L,
+        quantity = 0.05,
+        price = 2000.0,
+        notionalUsdt = 100.0
+      )
+    )
+    val storedPos = LocalPinTradingStore.positions.value.first()
+    val pnlGain = LocalPinTradingStore.closePositionAndRecordTrade(storedPos, 1800.0, "CLOSED")
+    assertTrue(pnlGain > 9.9)
+    assertEquals("BUY", LocalPinTradingStore.trades.value.first().side)
+
+    val posLoss = storedPos.copy(id = "loss_short_pos")
+    val pnlLoss = LocalPinTradingStore.closePositionAndRecordTrade(posLoss, 2100.0, "CLOSED")
+    assertTrue(pnlLoss < -5.0)
   }
 }

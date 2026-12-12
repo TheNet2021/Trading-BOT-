@@ -218,6 +218,7 @@ fun HomeDashboardScreen(
             periodRealizedPnl = periodRealizedPnl,
             currencyDisplay = currencyDisplay,
             binanceConnected = binanceStatus.connected,
+            allocatedCapitalUsdt = tradingConfig.allocatedCapitalUsdt,
             onSelectPeriod = { perfPeriod = it },
             onSyncRealCapital = onSyncRealCapital,
             onResetCapital = onResetCapital,
@@ -340,6 +341,7 @@ private fun BalanceHeroWidget(
   periodRealizedPnl: Double,
   currencyDisplay: String,
   binanceConnected: Boolean,
+  allocatedCapitalUsdt: Double,
   onSelectPeriod: (String) -> Unit,
   onSyncRealCapital: () -> Unit,
   onResetCapital: () -> Unit,
@@ -405,7 +407,8 @@ private fun BalanceHeroWidget(
         OutlinedButton(onClick = onSyncRealCapital, modifier = Modifier.weight(1f)) {
           Text("Sync Binance", maxLines = 1)
         }
-      } else if (totalBalance > 0.0) {
+      }
+      if (allocatedCapitalUsdt > 0.0 || (!binanceConnected && totalBalance > 0.0)) {
         OutlinedButton(onClick = onResetCapital, modifier = Modifier.weight(1f)) {
           Text("Reset $0", maxLines = 1)
         }

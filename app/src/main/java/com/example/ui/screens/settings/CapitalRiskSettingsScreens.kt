@@ -118,7 +118,7 @@ fun CapitalManagementScreen(
         OutlinedTextField(
           value = allocationText,
           onValueChange = { v -> allocationText = v.filter { it.isDigit() || it == '.' } },
-          label = { Text("Capital Limit (0 to clear or >= 10 USDT)") },
+          label = { Text("Capital Limit (USDT, >= 0)") },
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("capital_allocation_input")
@@ -130,8 +130,8 @@ fun CapitalManagementScreen(
         Button(
           onClick = {
             val parsed = allocationText.toDoubleOrNull()
-            if (parsed == null || (parsed > 0.0 && parsed < 10.0)) {
-              onValidationError("Enter 0 to clear capital or at least 10 USDT.")
+            if (parsed == null || parsed < 0.0) {
+              onValidationError("Enter a valid capital limit (>= 0 USDT).")
               return@Button
             }
             onSaveConfig(tradingConfig.copy(allocatedCapitalUsdt = parsed.coerceIn(0.0, 10_000_000.0), maxExposurePct = maxExposurePct.toDouble()))

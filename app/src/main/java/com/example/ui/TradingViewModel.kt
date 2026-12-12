@@ -805,7 +805,6 @@ class TradingViewModel(
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
       if (api != null) { val (b, ac) = authTokens(); _actionBanner.value = api.startEngine(b, ac, StartEngineRequest(cfg.tradingMode)).message; fetchBalancesInternal(false); return@launch }
       if (cfg.tradingMode != "PAPER") { _actionBanner.value = "${cfg.tradingMode} requires Cloudflare Worker URL in Settings."; return@launch }
-      if (cfg.allocatedCapitalUsdt < 10.0) { _actionBanner.value = "Allocated capital must be at least 10 USDT."; return@launch }
       if (!AutonomousAiAgent.isFirebaseAiAvailable()) {
         throw IllegalStateException("Bundle google-services.json OR configure Cloudflare Worker URL + Worker Access Token + GEMINI_API_KEY in Settings.")
       }

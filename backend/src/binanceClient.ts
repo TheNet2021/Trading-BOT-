@@ -88,19 +88,19 @@ export class BinanceGeoRestrictedError extends Error {
 }
 
 export const MAINNET_TRADING_HOSTS = [
-  "https://api-gcp.binance.com",
   "https://api.binance.com",
   "https://api1.binance.com",
   "https://api2.binance.com",
   "https://api3.binance.com",
   "https://api4.binance.com",
+  "https://api-gcp.binance.com",
 ];
 
 export const PUBLIC_MARKET_HOSTS = [
   "https://data-api.binance.vision",
-  "https://api-gcp.binance.com",
   "https://api.binance.com",
   "https://api1.binance.com",
+  "https://api-gcp.binance.com",
 ];
 
 export const TESTNET_HOSTS = ["https://testnet.binance.vision"];
@@ -141,7 +141,16 @@ export class BinanceSpotClient {
           saw451 = true;
           continue;
         }
-        if (msg.includes("fetch failed") || msg.includes("(503)") || msg.includes("(502)") || msg.includes("AbortError")) {
+        if (
+          msg.includes("Edge WAF HTTP 403") ||
+          msg.includes("Binance HTTP 403") ||
+          msg.includes("fetch failed") ||
+          msg.includes("(503)") ||
+          msg.includes("(502)") ||
+          msg.includes("(500)") ||
+          msg.includes("(429)") ||
+          msg.includes("AbortError")
+        ) {
           continue;
         }
         throw lastError;
@@ -194,11 +203,17 @@ export class BinanceSpotClient {
     }
 
     if (!res.ok) {
-      const errMsg =
-        typeof json === "object" && json !== null && "msg" in json
-          ? String((json as { msg: unknown }).msg)
-          : `Binance HTTP ${res.status}`;
-      throw new Error(`Binance Spot API error (${res.status}): ${errMsg}`);
+      const hasJsonMsg = typeof json === "object" && json !== null && "msg" in json;
+      const errCode =
+        typeof json === "object" && json !== null && "code" in json
+          ? `/${String((json as { code: unknown }).code)}`
+          : "";
+      const errMsg = hasJsonMsg
+        ? String((json as { msg: unknown }).msg)
+        : res.status === 403
+        ? "Edge WAF HTTP 403"
+        : `Binance HTTP ${res.status}`;
+      throw new Error(`Binance Spot API error (${res.status}${errCode}): ${errMsg}`);
     }
     return json;
   }

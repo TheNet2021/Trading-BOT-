@@ -568,6 +568,34 @@ test("Worker full Binance Spot API & engine flows with mocked fetch", async () =
     const spotDisabledJson = (await spotDisabledReject.json()) as { error: string };
     assert.match(spotDisabledJson.error, /Unrestricted IP|Spot/i);
 
+    // 5d. Fail over to next Binance host when first host returns non-JSON WAF HTTP 403
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v3/time")) return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+      if (url.startsWith("https://api.binance.com/api/v3/account")) {
+        return new Response("<html><body>403 Forbidden</body></html>", { status: 403 });
+      }
+      if (url.startsWith("https://api1.binance.com/api/v3/account")) {
+        return new Response(
+          JSON.stringify({ canTrade: true, permissions: ["SPOT"], balances: [{ asset: "USDT", free: "1.80", locked: "0" }] }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/sapi/v1/account/apiRestrictions")) {
+        return new Response(JSON.stringify({ enableWithdrawals: false, enableSpotAndMarginTrading: true }), { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const wafFailoverRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/binance/balances", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(wafFailoverRes.status, 200);
+    const wafJson = (await wafFailoverRes.json()) as { balances: Array<{ asset: string; free: number }> };
+    assert.equal(wafJson.balances[0]?.free, 1.8);
+
     // 6. Surface Binance HTTP 451 clearly
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ code: 0, msg: "Service unavailable from a restricted location." }), {

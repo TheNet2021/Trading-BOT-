@@ -1,6 +1,9 @@
 package com.example.data.remote
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -34,8 +37,10 @@ class DirectBinanceFuturesClient {
   )
 
   private val client = OkHttpClient.Builder()
-    .connectTimeout(15, TimeUnit.SECONDS)
-    .readTimeout(25, TimeUnit.SECONDS)
+    .dns(NetworkFactory.ipv4FirstDns)
+    .connectTimeout(6, TimeUnit.SECONDS)
+    .readTimeout(15, TimeUnit.SECONDS)
+    .callTimeout(20, TimeUnit.SECONDS)
     .build()
 
   private val serverOffsetMs = ConcurrentHashMap<String, Long>()
@@ -117,25 +122,51 @@ class DirectBinanceFuturesClient {
     throw lastError ?: IllegalStateException("All Binance USD-M Futures endpoints failed.")
   }
 
-  private suspend fun syncServerTime(env: String): Long {
+  private suspend fun syncServerTime(
+    env: String,
+    force: Boolean = false,
+    extraBiasMs: Long = 0L
+  ): Long {
     val normEnv = normalizeEnv(env)
     val now = System.currentTimeMillis()
     val last = lastTimeSyncMs[normEnv] ?: 0L
-    if (now - last < 60_000L) {
+    if (!force && extraBiasMs == 0L && now - last < 30_000L) {
       return serverOffsetMs[normEnv] ?: 0L
     }
+    var updated = false
     try {
-      val t0 = System.currentTimeMillis()
-      val raw = requestAcrossHosts(hostsFor(normEnv), "/fapi/v1/time")
-      val t1 = System.currentTimeMillis()
-      val serverTime = JSONObject(raw).optLong("serverTime", 0L)
-      if (serverTime > 0L) {
-        val midpoint = (t0 + t1) / 2L
-        serverOffsetMs[normEnv] = serverTime - midpoint
-        lastTimeSyncMs[normEnv] = t1
+      var bestRtt = Long.MAX_VALUE
+      var bestOffset: Long? = null
+      var bestT1 = now
+      val maxSamples = 2
+      for (sample in 0 until maxSamples) {
+        val t0 = System.currentTimeMillis()
+        val raw = requestAcrossHosts(hostsFor(normEnv), "/fapi/v1/time")
+        val t1 = System.currentTimeMillis()
+        val serverTime = JSONObject(raw).optLong("serverTime", 0L)
+        if (serverTime > 0L) {
+          val rtt = max(0L, t1 - t0)
+          val safeOffset = computeSafeServerOffsetMs(serverTime, t0, t1, SAFE_BEHIND_BUFFER_MS)
+          if (rtt <= bestRtt) {
+            bestRtt = rtt
+            bestOffset = safeOffset
+            bestT1 = t1
+          }
+          // On fast warm connections a single sample suffices; otherwise re-sample once now that TLS is warm.
+          if (rtt <= 600L) break
+        }
+      }
+      if (bestOffset != null) {
+        serverOffsetMs[normEnv] = bestOffset + extraBiasMs
+        lastTimeSyncMs[normEnv] = bestT1
+        updated = true
       }
     } catch (_: Exception) {
-      // Keep previous offset if time probe fails
+      // Fall back to existing offset + extraBiasMs below if /fapi/v1/time fails
+    }
+    if (!updated && extraBiasMs != 0L) {
+      serverOffsetMs[normEnv] = (serverOffsetMs[normEnv] ?: 0L) + extraBiasMs
+      lastTimeSyncMs[normEnv] = 0L
     }
     return serverOffsetMs[normEnv] ?: 0L
   }
@@ -147,13 +178,45 @@ class DirectBinanceFuturesClient {
   ): String {
     val offset = syncServerTime(env)
     val allParams = LinkedHashMap(params)
-    allParams["recvWindow"] = "5000"
+    allParams["recvWindow"] = DEFAULT_RECV_WINDOW_MS.toString()
     allParams["timestamp"] = (System.currentTimeMillis() + offset).toString()
     val qs = allParams.entries.joinToString("&") { (k, v) ->
       "$k=${URLEncoder.encode(v, StandardCharsets.UTF_8.name()).replace("+", "%20")}"
     }
     val sig = hmacSha256Hex(qs, apiSecret)
     return "$qs&signature=$sig"
+  }
+
+  private suspend fun signedRequestAcrossHosts(
+    hosts: List<String>,
+    path: String,
+    method: String = "GET",
+    apiKey: String,
+    apiSecret: String,
+    env: String,
+    params: LinkedHashMap<String, String> = LinkedHashMap()
+  ): String {
+    val normEnv = normalizeEnv(env)
+    for (retry in 0..1) {
+      val signedPayload = buildSignedParams(params, apiSecret, normEnv)
+      try {
+        return if (method.equals("POST", ignoreCase = true)) {
+          requestAcrossHosts(hosts, path, method = "POST", apiKey = apiKey, formBody = signedPayload)
+        } else {
+          val sep = if (path.contains("?")) "&" else "?"
+          requestAcrossHosts(hosts, "$path$sep$signedPayload", method = method, apiKey = apiKey)
+        }
+      } catch (e: Exception) {
+        if (retry == 0 && isTimestampError(e)) {
+          val msg = e.message.orEmpty()
+          val extraBiasMs = if (msg.contains("ahead", ignoreCase = true)) -800L else 0L
+          syncServerTime(normEnv, force = true, extraBiasMs = extraBiasMs)
+          continue
+        }
+        throw e
+      }
+    }
+    throw IllegalStateException("Binance signed request failed after time synchronization.")
   }
 
   suspend fun getFuturesAccount(
@@ -164,8 +227,16 @@ class DirectBinanceFuturesClient {
     val normEnv = normalizeEnv(env)
     val hosts = hostsFor(normEnv)
     val raw = try {
-      val qs = buildSignedParams(LinkedHashMap(), apiSecret, normEnv)
-      JSONObject(requestAcrossHosts(hosts, "/fapi/v2/account?$qs", apiKey = apiKey))
+      JSONObject(
+        signedRequestAcrossHosts(
+          hosts = hosts,
+          path = "/fapi/v2/account",
+          method = "GET",
+          apiKey = apiKey,
+          apiSecret = apiSecret,
+          env = normEnv
+        )
+      )
     } catch (e: Exception) {
       val msg = e.message.orEmpty()
       if (msg.contains("-2015")) {
@@ -195,8 +266,16 @@ class DirectBinanceFuturesClient {
 
     if (assets.isEmpty()) {
       runCatching {
-        val balQs = buildSignedParams(LinkedHashMap(), apiSecret, normEnv)
-        val balArr = JSONArray(requestAcrossHosts(hosts, "/fapi/v2/balance?$balQs", apiKey = apiKey))
+        val balArr = JSONArray(
+          signedRequestAcrossHosts(
+            hosts = hosts,
+            path = "/fapi/v2/balance",
+            method = "GET",
+            apiKey = apiKey,
+            apiSecret = apiSecret,
+            env = normEnv
+          )
+        )
         for (i in 0 until balArr.length()) {
           val b = balArr.optJSONObject(i) ?: continue
           val wb = b.optString("balance", "0").toDoubleOrNull() ?: 0.0
@@ -306,8 +385,14 @@ class DirectBinanceFuturesClient {
 
     if (normEnv == "MAINNET") {
       runCatching {
-        val qs = buildSignedParams(LinkedHashMap(), apiSecret, normEnv)
-        val raw = requestAcrossHosts(SAPI_HOSTS, "/sapi/v1/account/apiRestrictions?$qs", apiKey = apiKey)
+        val raw = signedRequestAcrossHosts(
+          hosts = SAPI_HOSTS,
+          path = "/sapi/v1/account/apiRestrictions",
+          method = "GET",
+          apiKey = apiKey,
+          apiSecret = apiSecret,
+          env = normEnv
+        )
         val obj = JSONObject(raw)
         if (obj.optBoolean("enableWithdrawals", false)) {
           withdrawalsDisabled = false
@@ -383,8 +468,17 @@ class DirectBinanceFuturesClient {
     val normEnv = normalizeEnv(env)
     val params = LinkedHashMap<String, String>()
     if (!symbol.isNullOrBlank()) params["symbol"] = symbol.uppercase()
-    val qs = buildSignedParams(params, apiSecret, normEnv)
-    val arr = JSONArray(requestAcrossHosts(hostsFor(normEnv), "/fapi/v1/openOrders?$qs", apiKey = apiKey))
+    val arr = JSONArray(
+      signedRequestAcrossHosts(
+        hosts = hostsFor(normEnv),
+        path = "/fapi/v1/openOrders",
+        method = "GET",
+        apiKey = apiKey,
+        apiSecret = apiSecret,
+        env = normEnv,
+        params = params
+      )
+    )
     val out = mutableListOf<BinanceOpenOrderDto>()
     for (i in 0 until arr.length()) {
       val o = arr.optJSONObject(i) ?: continue
@@ -417,8 +511,17 @@ class DirectBinanceFuturesClient {
     val params = LinkedHashMap<String, String>()
     params["symbol"] = symbol.uppercase()
     params["limit"] = limit.coerceIn(1, 100).toString()
-    val qs = buildSignedParams(params, apiSecret, normEnv)
-    val arr = JSONArray(requestAcrossHosts(hostsFor(normEnv), "/fapi/v1/userTrades?$qs", apiKey = apiKey))
+    val arr = JSONArray(
+      signedRequestAcrossHosts(
+        hosts = hostsFor(normEnv),
+        path = "/fapi/v1/userTrades",
+        method = "GET",
+        apiKey = apiKey,
+        apiSecret = apiSecret,
+        env = normEnv,
+        params = params
+      )
+    )
     val out = mutableListOf<BinanceAccountTradeDto>()
     for (i in 0 until arr.length()) {
       val t = arr.optJSONObject(i) ?: continue
@@ -459,8 +562,15 @@ class DirectBinanceFuturesClient {
         put("symbol", cleanSym)
         put("marginType", cleanMargin)
       }
-      val mBody = buildSignedParams(mParams, apiSecret, normEnv)
-      requestAcrossHosts(hosts, "/fapi/v1/marginType", method = "POST", apiKey = apiKey, formBody = mBody)
+      signedRequestAcrossHosts(
+        hosts = hosts,
+        path = "/fapi/v1/marginType",
+        method = "POST",
+        apiKey = apiKey,
+        apiSecret = apiSecret,
+        env = normEnv,
+        params = mParams
+      )
     } catch (e: Exception) {
       if (!e.message.orEmpty().contains("-4046")) {
         throw e
@@ -471,8 +581,17 @@ class DirectBinanceFuturesClient {
       put("symbol", cleanSym)
       put("leverage", cleanLev.toString())
     }
-    val lBody = buildSignedParams(lParams, apiSecret, normEnv)
-    val res = JSONObject(requestAcrossHosts(hosts, "/fapi/v1/leverage", method = "POST", apiKey = apiKey, formBody = lBody))
+    val res = JSONObject(
+      signedRequestAcrossHosts(
+        hosts = hosts,
+        path = "/fapi/v1/leverage",
+        method = "POST",
+        apiKey = apiKey,
+        apiSecret = apiSecret,
+        env = normEnv,
+        params = lParams
+      )
+    )
     return SetFuturesLeverageResponse(
       symbol = res.optString("symbol", cleanSym),
       leverage = res.optInt("leverage", cleanLev),
@@ -546,8 +665,17 @@ class DirectBinanceFuturesClient {
       put("workingType", "MARK_PRICE")
       put("priceProtect", "TRUE")
     }
-    val body = buildSignedParams(params, apiSecret, normEnv)
-    val res = JSONObject(requestAcrossHosts(hostsFor(normEnv), "/fapi/v1/order", method = "POST", apiKey = apiKey, formBody = body))
+    val res = JSONObject(
+      signedRequestAcrossHosts(
+        hosts = hostsFor(normEnv),
+        path = "/fapi/v1/order",
+        method = "POST",
+        apiKey = apiKey,
+        apiSecret = apiSecret,
+        env = normEnv,
+        params = params
+      )
+    )
     return res.opt("orderId")?.toString().orEmpty()
   }
 
@@ -611,8 +739,17 @@ class DirectBinanceFuturesClient {
       params["workingType"] = "MARK_PRICE"
     }
 
-    val body = buildSignedParams(params, apiSecret, normEnv)
-    val res = JSONObject(requestAcrossHosts(hosts, "/fapi/v1/order", method = "POST", apiKey = apiKey, formBody = body))
+    val res = JSONObject(
+      signedRequestAcrossHosts(
+        hosts = hosts,
+        path = "/fapi/v1/order",
+        method = "POST",
+        apiKey = apiKey,
+        apiSecret = apiSecret,
+        env = normEnv,
+        params = params
+      )
+    )
 
     val execQty = res.optString("executedQty", "").toDoubleOrNull()?.takeIf { it > 0.0 } ?: roundedQty
     val avgPx = res.optString("avgPrice", "").toDoubleOrNull()?.takeIf { it > 0.0 }
@@ -673,8 +810,15 @@ class DirectBinanceFuturesClient {
       put("symbol", symbol.uppercase())
       put("orderId", orderId)
     }
-    val qs = buildSignedParams(params, apiSecret, normEnv)
-    requestAcrossHosts(hostsFor(normEnv), "/fapi/v1/order?$qs", method = "DELETE", apiKey = apiKey)
+    signedRequestAcrossHosts(
+      hosts = hostsFor(normEnv),
+      path = "/fapi/v1/order",
+      method = "DELETE",
+      apiKey = apiKey,
+      apiSecret = apiSecret,
+      env = normEnv,
+      params = params
+    )
   }
 
   suspend fun updateFuturesProtection(
@@ -741,39 +885,38 @@ class DirectBinanceFuturesClient {
 
   suspend fun diagnoseConnectivity(env: String): BinanceDiagnosticsResponse {
     val normEnv = normalizeEnv(env)
-    val results = mutableListOf<BinanceDiagnosticHostDto>()
-    for (host in hostsFor(normEnv)) {
-      val start = System.currentTimeMillis()
-      try {
-        val (code, body) = executeHttp("$host/fapi/v1/time")
-        val latency = System.currentTimeMillis() - start
-        val ok = code in 200..299
-        results.add(
-          BinanceDiagnosticHostDto(
-            host = host,
-            ok = ok,
-            httpStatus = code,
-            geoRestricted451 = code == 451,
-            latencyMs = latency,
-            detail = when {
-              ok -> "Direct device -> USD-M Futures OK"
-              code == 451 -> "HTTP 451 geo-restricted on device IP"
-              else -> parseBinanceErrorMessage(code, body)
-            }
-          )
-        )
-      } catch (e: Exception) {
-        results.add(
-          BinanceDiagnosticHostDto(
-            host = host,
-            ok = false,
-            httpStatus = 0,
-            geoRestricted451 = false,
-            latencyMs = System.currentTimeMillis() - start,
-            detail = e.message ?: "Network error"
-          )
-        )
-      }
+    val results = coroutineScope {
+      hostsFor(normEnv).map { host ->
+        async {
+          val start = System.currentTimeMillis()
+          try {
+            val (code, body) = executeHttp("$host/fapi/v1/time")
+            val latency = System.currentTimeMillis() - start
+            val ok = code in 200..299
+            BinanceDiagnosticHostDto(
+              host = host,
+              ok = ok,
+              httpStatus = code,
+              geoRestricted451 = code == 451,
+              latencyMs = latency,
+              detail = when {
+                ok -> "Direct device -> USD-M Futures OK"
+                code == 451 -> "HTTP 451 geo-restricted on device IP"
+                else -> parseBinanceErrorMessage(code, body)
+              }
+            )
+          } catch (e: Exception) {
+            BinanceDiagnosticHostDto(
+              host = host,
+              ok = false,
+              httpStatus = 0,
+              geoRestricted451 = false,
+              latencyMs = System.currentTimeMillis() - start,
+              detail = e.message ?: "Network error"
+            )
+          }
+        }
+      }.awaitAll()
     }
     return BinanceDiagnosticsResponse(
       environment = normEnv,
@@ -787,6 +930,9 @@ class DirectBinanceFuturesClient {
   }
 
   companion object {
+    const val DEFAULT_RECV_WINDOW_MS = 15_000L
+    const val SAFE_BEHIND_BUFFER_MS = 400L
+
     val MAINNET_HOSTS = listOf(
       "https://fapi.binance.com",
       "https://fapi1.binance.com",
@@ -795,6 +941,27 @@ class DirectBinanceFuturesClient {
     )
     val TESTNET_HOSTS = listOf("https://testnet.binancefuture.com")
     val SAPI_HOSTS = listOf("https://api.binance.com", "https://api1.binance.com")
+
+    /**
+     * Computes a conservative local-to-Binance clock offset that guarantees signed timestamps stay
+     * slightly BEHIND Binance's serverTime (avoiding -1021 "1000ms ahead" even when cold TLS
+     * handshakes inflate t1 - t0 asymmetrically on mobile networks).
+     */
+    fun computeSafeServerOffsetMs(
+      serverTimeMs: Long,
+      @Suppress("UNUSED_PARAMETER") t0Ms: Long,
+      t1Ms: Long,
+      safetyBehindMs: Long = SAFE_BEHIND_BUFFER_MS
+    ): Long {
+      return (serverTimeMs - t1Ms) - safetyBehindMs
+    }
+
+    fun isTimestampError(t: Throwable): Boolean {
+      val msg = t.message.orEmpty()
+      return msg.contains("-1021") ||
+        msg.contains("Timestamp for this request", ignoreCase = true) ||
+        msg.contains("outside of the recvWindow", ignoreCase = true)
+    }
 
     fun hmacSha256Hex(payload: String, secret: String): String {
       val mac = Mac.getInstance("HmacSHA256")
@@ -841,31 +1008,38 @@ class DirectBinanceFuturesClient {
       }
     }
 
+    fun isBinanceCredentialRejection(t: Throwable): Boolean {
+      if (t is SecurityException) return true
+      val rawBody = if (t is retrofit2.HttpException) {
+        runCatching {
+          t.response()?.errorBody()?.source()?.let { src ->
+            src.peek().readUtf8()
+          }.orEmpty()
+        }.getOrDefault("")
+      } else ""
+      val combined = "${t.message.orEmpty()} $rawBody"
+      return combined.contains("SECURITY REJECTION", ignoreCase = true) ||
+        combined.contains("no-withdrawal", ignoreCase = true) ||
+        combined.contains("Futures trading enabled", ignoreCase = true) ||
+        combined.contains("canTrade=false", ignoreCase = true) ||
+        combined.contains("-2015") ||
+        combined.contains("-2014")
+    }
+
     fun isWorkerEdgeBlocked(t: Throwable): Boolean {
       if (t is retrofit2.HttpException) {
         val code = t.code()
         if (code == 502 || code == 503 || code == 504 || code == 451 || code == 403) {
-          val raw = runCatching {
-            t.response()?.errorBody()?.source()?.let { src ->
-              val peek = src.peek()
-              peek.readUtf8()
-            }.orEmpty()
-          }.getOrDefault("")
-          // Only treat Worker 403/502 as Edge WAF if it comes from Binance/WAF, not explicit security or permission rejection
-          if (raw.contains("SECURITY REJECTION", ignoreCase = true) ||
-            raw.contains("no-withdrawal", ignoreCase = true) ||
-            raw.contains("does not have USD-M Futures", ignoreCase = true) ||
-            raw.contains("-2015")
-          ) {
+          if (isBinanceCredentialRejection(t)) {
             return false
           }
           return true
         }
       }
-      val msg = t.message.orEmpty()
-      if (msg.contains("-2015") || msg.contains("SECURITY REJECTION", ignoreCase = true)) {
+      if (isBinanceCredentialRejection(t)) {
         return false
       }
+      val msg = t.message.orEmpty()
       return msg.contains("Edge WAF", ignoreCase = true) ||
         msg.contains("wafBlocked", ignoreCase = true) ||
         msg.contains("Binance Futures API error (403)", ignoreCase = true) ||

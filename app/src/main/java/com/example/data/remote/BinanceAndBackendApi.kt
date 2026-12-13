@@ -3,6 +3,7 @@ package com.example.data.remote
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -13,6 +14,8 @@ import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.Query
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 @JsonClass(generateAdapter = true)
@@ -786,9 +789,22 @@ object NetworkFactory {
     .addLast(KotlinJsonAdapterFactory())
     .build()
 
+  fun sortIpv4First(addresses: List<InetAddress>): List<InetAddress> {
+    if (addresses.size <= 1) return addresses
+    val (v4, other) = addresses.partition { it is Inet4Address }
+    return if (v4.isEmpty()) addresses else v4 + other
+  }
+
+  val ipv4FirstDns: Dns = object : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+      return sortIpv4First(Dns.SYSTEM.lookup(hostname))
+    }
+  }
+
   private val okHttp: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(15, TimeUnit.SECONDS)
-    .readTimeout(30, TimeUnit.SECONDS)
+    .dns(ipv4FirstDns)
+    .connectTimeout(6, TimeUnit.SECONDS)
+    .readTimeout(20, TimeUnit.SECONDS)
     .pingInterval(20, TimeUnit.SECONDS)
     .addInterceptor(
       HttpLoggingInterceptor().apply {

@@ -287,24 +287,58 @@ export class BinanceFuturesClient {
     return json;
   }
 
-  async syncFuturesServerTime(env: BinanceEnvironment): Promise<number> {
+  private isTimestampError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err);
+    return (
+      msg.includes("-1021") ||
+      msg.toLowerCase().includes("timestamp for this request") ||
+      msg.toLowerCase().includes("outside of the recvwindow")
+    );
+  }
+
+  async syncFuturesServerTime(
+    env: BinanceEnvironment,
+    force = false,
+    extraBiasMs = 0
+  ): Promise<number> {
     const now = Date.now();
-    if (now - this.lastTimeSyncMs[env] < 60_000) {
+    if (!force && extraBiasMs === 0 && now - this.lastTimeSyncMs[env] < 30_000) {
       return this.serverOffsetMs[env];
     }
+    let updated = false;
     try {
-      const t0 = Date.now();
-      const res = (await this.requestAcrossHosts(this.getFuturesHosts(env), "/fapi/v1/time")) as {
-        serverTime?: number;
-      };
-      const t1 = Date.now();
-      if (typeof res.serverTime === "number" && Number.isFinite(res.serverTime)) {
-        const midpoint = Math.round((t0 + t1) / 2);
-        this.serverOffsetMs[env] = res.serverTime - midpoint;
-        this.lastTimeSyncMs[env] = t1;
+      let bestRtt = Number.MAX_SAFE_INTEGER;
+      let bestOffset: number | null = null;
+      let bestT1 = now;
+      for (let sample = 0; sample < 2; sample++) {
+        const t0 = Date.now();
+        const res = (await this.requestAcrossHosts(this.getFuturesHosts(env), "/fapi/v1/time")) as {
+          serverTime?: number;
+        };
+        const t1 = Date.now();
+        if (typeof res.serverTime === "number" && Number.isFinite(res.serverTime)) {
+          const rtt = Math.max(0, t1 - t0);
+          // Conservative offset: anchor to t1 (arrival) minus 400ms safety buffer so timestamps stay behind serverTime.
+          const safeOffset = res.serverTime - t1 - 400;
+          if (rtt <= bestRtt) {
+            bestRtt = rtt;
+            bestOffset = safeOffset;
+            bestT1 = t1;
+          }
+          if (rtt <= 600) break;
+        }
+      }
+      if (bestOffset !== null) {
+        this.serverOffsetMs[env] = bestOffset + extraBiasMs;
+        this.lastTimeSyncMs[env] = bestT1;
+        updated = true;
       }
     } catch {
       // Keep previous offset if /fapi/v1/time fails
+    }
+    if (!updated && extraBiasMs !== 0) {
+      this.serverOffsetMs[env] += extraBiasMs;
+      this.lastTimeSyncMs[env] = 0;
     }
     return this.serverOffsetMs[env];
   }
@@ -317,12 +351,52 @@ export class BinanceFuturesClient {
     const offset = await this.syncFuturesServerTime(env);
     const entries = Object.entries({
       ...params,
-      recvWindow: 5000,
+      recvWindow: 15000,
       timestamp: Date.now() + offset,
     });
     const qs = entries.map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
     const sig = await signBinanceQuery(qs, apiSecret);
     return `${qs}&signature=${sig}`;
+  }
+
+  private async signedRequestAcrossHosts(
+    hosts: string[],
+    path: string,
+    method: "GET" | "POST" | "DELETE",
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment,
+    params: Record<string, string | number> = {}
+  ): Promise<unknown> {
+    for (let retry = 0; retry < 2; retry++) {
+      const signedPayload = await this.buildSignedParams(params, apiSecret, env);
+      try {
+        if (method === "POST") {
+          return await this.requestAcrossHosts(hosts, path, {
+            method: "POST",
+            headers: {
+              "X-MBX-APIKEY": apiKey,
+              "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body: signedPayload,
+          });
+        }
+        const sep = path.includes("?") ? "&" : "?";
+        return await this.requestAcrossHosts(hosts, `${path}${sep}${signedPayload}`, {
+          method,
+          headers: { "X-MBX-APIKEY": apiKey },
+        });
+      } catch (err) {
+        if (retry === 0 && this.isTimestampError(err)) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const extraBiasMs = msg.toLowerCase().includes("ahead") ? -800 : 0;
+          await this.syncFuturesServerTime(env, true, extraBiasMs);
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error("Binance signed request failed after time synchronization.");
   }
 
   async diagnoseConnectivity(env: BinanceEnvironment): Promise<BinanceDiagnosticHostResult[]> {
@@ -590,10 +664,14 @@ export class BinanceFuturesClient {
       }>;
     };
     try {
-      const qs = await this.buildSignedParams({}, apiSecret, env);
-      raw = (await this.requestAcrossHosts(hosts, `/fapi/v2/account?${qs}`, {
-        headers: { "X-MBX-APIKEY": apiKey },
-      })) as typeof raw;
+      raw = (await this.signedRequestAcrossHosts(
+        hosts,
+        "/fapi/v2/account",
+        "GET",
+        apiKey,
+        apiSecret,
+        env
+      )) as typeof raw;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes("-2015")) {
@@ -615,10 +693,14 @@ export class BinanceFuturesClient {
     // Fallback/supplement via /fapi/v2/balance if assets array was omitted
     if (assetList.length === 0) {
       try {
-        const balQs = await this.buildSignedParams({}, apiSecret, env);
-        const balRaw = (await this.requestAcrossHosts(hosts, `/fapi/v2/balance?${balQs}`, {
-          headers: { "X-MBX-APIKEY": apiKey },
-        })) as Array<{
+        const balRaw = (await this.signedRequestAcrossHosts(
+          hosts,
+          "/fapi/v2/balance",
+          "GET",
+          apiKey,
+          apiSecret,
+          env
+        )) as Array<{
           asset: string;
           balance?: string;
           availableBalance?: string;
@@ -735,11 +817,13 @@ export class BinanceFuturesClient {
 
     if (env === "MAINNET") {
       try {
-        const signedSapi = await this.buildSignedParams({}, apiSecret, env);
-        const restrictions = (await this.requestAcrossHosts(
+        const restrictions = (await this.signedRequestAcrossHosts(
           this.getSapiHosts(env),
-          `/sapi/v1/account/apiRestrictions?${signedSapi}`,
-          { headers: { "X-MBX-APIKEY": apiKey } }
+          "/sapi/v1/account/apiRestrictions",
+          "GET",
+          apiKey,
+          apiSecret,
+          env
         )) as {
           enableWithdrawals?: boolean;
           enableFutures?: boolean;
@@ -799,15 +883,15 @@ export class BinanceFuturesClient {
     const hosts = this.getFuturesHosts(env);
     const cleanLev = Math.min(20, Math.max(1, Math.round(leverage)));
     try {
-      const marginBody = await this.buildSignedParams({ symbol, marginType }, apiSecret, env);
-      await this.requestAcrossHosts(hosts, `/fapi/v1/marginType`, {
-        method: "POST",
-        headers: {
-          "X-MBX-APIKEY": apiKey,
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-        body: marginBody,
-      });
+      await this.signedRequestAcrossHosts(
+        hosts,
+        "/fapi/v1/marginType",
+        "POST",
+        apiKey,
+        apiSecret,
+        env,
+        { symbol, marginType }
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : "";
       if (!msg.includes("-4046")) {
@@ -815,15 +899,15 @@ export class BinanceFuturesClient {
       }
     }
 
-    const levBody = await this.buildSignedParams({ symbol, leverage: cleanLev }, apiSecret, env);
-    const res = (await this.requestAcrossHosts(hosts, `/fapi/v1/leverage`, {
-      method: "POST",
-      headers: {
-        "X-MBX-APIKEY": apiKey,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: levBody,
-    })) as { symbol?: string; leverage?: number };
+    const res = (await this.signedRequestAcrossHosts(
+      hosts,
+      "/fapi/v1/leverage",
+      "POST",
+      apiKey,
+      apiSecret,
+      env,
+      { symbol, leverage: cleanLev }
+    )) as { symbol?: string; leverage?: number };
 
     return {
       symbol: res.symbol || symbol,
@@ -840,10 +924,15 @@ export class BinanceFuturesClient {
   ): Promise<BinanceOpenOrderDto[]> {
     const hosts = this.getFuturesHosts(env);
     const params: Record<string, string | number> = symbol ? { symbol } : {};
-    const qs = await this.buildSignedParams(params, apiSecret, env);
-    const raw = (await this.requestAcrossHosts(hosts, `/fapi/v1/openOrders?${qs}`, {
-      headers: { "X-MBX-APIKEY": apiKey },
-    })) as Array<Record<string, string | number>>;
+    const raw = (await this.signedRequestAcrossHosts(
+      hosts,
+      "/fapi/v1/openOrders",
+      "GET",
+      apiKey,
+      apiSecret,
+      env,
+      params
+    )) as Array<Record<string, string | number>>;
     return raw.map((o) => ({
       symbol: String(o.symbol),
       orderId: String(o.orderId),
@@ -866,10 +955,15 @@ export class BinanceFuturesClient {
     limit = 40
   ): Promise<BinanceAccountTradeDto[]> {
     const hosts = this.getFuturesHosts(env);
-    const qs = await this.buildSignedParams({ symbol, limit }, apiSecret, env);
-    const raw = (await this.requestAcrossHosts(hosts, `/fapi/v1/userTrades?${qs}`, {
-      headers: { "X-MBX-APIKEY": apiKey },
-    })) as Array<Record<string, string | number | boolean>>;
+    const raw = (await this.signedRequestAcrossHosts(
+      hosts,
+      "/fapi/v1/userTrades",
+      "GET",
+      apiKey,
+      apiSecret,
+      env,
+      { symbol, limit }
+    )) as Array<Record<string, string | number | boolean>>;
     return raw.map((t) => ({
       id: String(t.id),
       orderId: String(t.orderId),
@@ -895,7 +989,13 @@ export class BinanceFuturesClient {
     tickSize: number
   ): Promise<string> {
     const hosts = this.getFuturesHosts(env);
-    const body = await this.buildSignedParams(
+    const res = (await this.signedRequestAcrossHosts(
+      hosts,
+      "/fapi/v1/order",
+      "POST",
+      apiKey,
+      apiSecret,
+      env,
       {
         symbol,
         side,
@@ -904,18 +1004,8 @@ export class BinanceFuturesClient {
         closePosition: "true",
         workingType: "MARK_PRICE",
         priceProtect: "TRUE",
-      },
-      apiSecret,
-      env
-    );
-    const res = (await this.requestAcrossHosts(hosts, `/fapi/v1/order`, {
-      method: "POST",
-      headers: {
-        "X-MBX-APIKEY": apiKey,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body,
-    })) as { orderId?: number | string };
+      }
+    )) as { orderId?: number | string };
     return String(res.orderId || "");
   }
 
@@ -986,15 +1076,15 @@ export class BinanceFuturesClient {
       params.workingType = "MARK_PRICE";
     }
 
-    const body = await this.buildSignedParams(params, apiSecret, env);
-    const res = (await this.requestAcrossHosts(hosts, `/fapi/v1/order`, {
-      method: "POST",
-      headers: {
-        "X-MBX-APIKEY": apiKey,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body,
-    })) as {
+    const res = (await this.signedRequestAcrossHosts(
+      hosts,
+      "/fapi/v1/order",
+      "POST",
+      apiKey,
+      apiSecret,
+      env,
+      params
+    )) as {
       symbol: string;
       orderId: number;
       status: string;
@@ -1077,11 +1167,15 @@ export class BinanceFuturesClient {
     orderId: string
   ): Promise<{ symbol: string; orderId: string; status: string }> {
     const hosts = this.getFuturesHosts(env);
-    const qs = await this.buildSignedParams({ symbol, orderId }, apiSecret, env);
-    const res = (await this.requestAcrossHosts(hosts, `/fapi/v1/order?${qs}`, {
-      method: "DELETE",
-      headers: { "X-MBX-APIKEY": apiKey },
-    })) as { symbol?: string; orderId?: number; status?: string };
+    const res = (await this.signedRequestAcrossHosts(
+      hosts,
+      "/fapi/v1/order",
+      "DELETE",
+      apiKey,
+      apiSecret,
+      env,
+      { symbol, orderId }
+    )) as { symbol?: string; orderId?: number; status?: string };
     return {
       symbol: res.symbol || symbol,
       orderId: String(res.orderId || orderId),

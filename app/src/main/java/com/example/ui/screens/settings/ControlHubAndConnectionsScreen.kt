@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -146,12 +147,16 @@ fun BinanceConnectionScreen(
   onConnectBinance: (apiKey: String, apiSecret: String, env: String) -> Unit,
   onDisconnectBinance: () -> Unit,
   onSyncBalances: () -> Unit,
-  onRunDiagnostics: () -> Unit = {},
+  onRunDiagnostics: (env: String) -> Unit = {},
   onOpenSettings: () -> Unit
 ) {
   var apiKey by remember { mutableStateOf("") }
   var apiSecret by remember { mutableStateOf("") }
-  var env by remember { mutableStateOf(if (binanceStatus.environment == "MAINNET") "MAINNET" else "TESTNET") }
+  var env by remember {
+    mutableStateOf(
+      if (binanceStatus.connected && binanceStatus.environment == "TESTNET" && hasLocalFallback) "TESTNET" else "MAINNET"
+    )
+  }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -167,7 +172,7 @@ fun BinanceConnectionScreen(
         TerminalCard(borderColor = ElectricBlue.copy(alpha = 0.55f)) {
           Text("Direct Keystore Mode Active (Cloudflare Worker Optional)", style = MaterialTheme.typography.titleMedium, color = ElectricBlue)
           Text(
-            "You can connect Binance USD-M Futures keys directly from your phone using hardware-backed Android Keystore (AES-256-GCM), which also bypasses Cloudflare Edge WAF HTTP 403 blocks. Optionally configure your Cloudflare Worker URL in Settings for server-side key storage.",
+            "You can connect Binance USD-M Futures keys directly from your phone using hardware-backed Android Keystore (AES-256-GCM), which bypasses Cloudflare Edge WAF HTTP 403 blocks.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
           )
@@ -181,10 +186,10 @@ fun BinanceConnectionScreen(
       }
     } else if (!hasWorkerAuth) {
       item {
-        TerminalCard(borderColor = LossCrimson.copy(alpha = 0.7f)) {
-          Text("Worker Access Token Required (Prevents 401)", style = MaterialTheme.typography.titleMedium, color = LossCrimson)
+        TerminalCard(borderColor = WarningAmber.copy(alpha = 0.7f)) {
+          Text("Direct Keystore Active (Worker Token Not Set)", style = MaterialTheme.typography.titleMedium, color = WarningAmber)
           Text(
-            "You unlocked the app with PIN 1995. Add WORKER_ACCESS_TOKEN in Cloudflare Worker Secrets and enter the same token in Settings -> Worker Access Token before connecting Binance.",
+            "Connecting Binance below will verify directly from your phone and store your keys encrypted in Android Keystore. Optionally set Worker Access Token in Settings to also enable Cloudflare Worker sync.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
           )
@@ -222,10 +227,23 @@ fun BinanceConnectionScreen(
           if (hasLocalFallback) "KEYSTORE READY (Device Direct)" else "NOT SAVED ON DEVICE",
           if (hasLocalFallback) ProfitEmerald else WarningAmber
         )
-        Text(binanceStatus.lastSyncMessage, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        val syncHasError = binanceStatus.lastSyncMessage.contains("failed", ignoreCase = true) ||
+          binanceStatus.lastSyncMessage.contains("blocked", ignoreCase = true) ||
+          binanceStatus.lastSyncMessage.contains("403", ignoreCase = true) ||
+          binanceStatus.lastSyncMessage.contains("451", ignoreCase = true) ||
+          binanceStatus.lastSyncMessage.contains("-2015", ignoreCase = true)
+        Text(
+          binanceStatus.lastSyncMessage,
+          style = MaterialTheme.typography.bodyMedium,
+          color = if (syncHasError) LossCrimson else TextSecondary
+        )
         if (!hasLocalFallback && binanceStatus.connected) {
           Text(
-            "Tip: If Cloudflare hits Binance Edge WAF (HTTP 403), re-enter your API Key & Secret below once to store an encrypted Android Keystore copy for direct device sync.",
+            if (binanceStatus.environment == "TESTNET") {
+              "Your Worker is linked to TESTNET ($0.0000) and Cloudflare is hitting Binance HTTP 403. For your real Binance Futures wallet ($1.80 etc.), choose Futures Mainnet below and enter your Mainnet API Key & Secret once to enable direct device sync."
+            } else {
+              "Tip: Cloudflare is hitting Binance Edge WAF (HTTP 403). Re-enter your API Key & Secret below once to store an encrypted Android Keystore copy for direct device sync."
+            },
             style = MaterialTheme.typography.labelMedium,
             color = WarningAmber
           )
@@ -243,7 +261,7 @@ fun BinanceConnectionScreen(
           )
           if (diagnostics.geoRestrictedDetected) {
             Text(
-              "HTTP 451 geo-restriction detected from this Cloudflare PoP. Public market data & Futures Testnet remain available.",
+              "HTTP 451 geo-restriction detected from this Cloudflare PoP. Public market data & direct device bypass remain available.",
               style = MaterialTheme.typography.labelMedium,
               color = WarningAmber
             )
@@ -257,11 +275,17 @@ fun BinanceConnectionScreen(
           }
         }
         OutlinedButton(
-          onClick = onRunDiagnostics,
+          onClick = { onRunDiagnostics(env) },
           enabled = !isBusy,
           modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_diagnostics_button")
         ) {
-          Text("Run Cloudflare + Device Diagnostics")
+          if (isBusy) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = ElectricBlue)
+            Spacer(Modifier.width(8.dp))
+            Text("Testing $env...")
+          } else {
+            Text("Run Cloudflare + Device Diagnostics ($env)")
+          }
         }
       }
     }
@@ -271,7 +295,12 @@ fun BinanceConnectionScreen(
         TerminalCard(borderColor = ProfitEmerald.copy(alpha = 0.45f)) {
           Text("Live Synced USD-M Futures Balances", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
           if (binanceBalances.isEmpty()) {
-            Text("Tap Sync to fetch current USD-M Futures wallet & margin balances.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            Text(
+              if (!hasLocalFallback) "Cloudflare Worker cannot sync due to Edge WAF 403. Save your API Key & Secret below to sync directly from your device."
+              else "Tap Sync to fetch current USD-M Futures wallet & margin balances.",
+              style = MaterialTheme.typography.bodyMedium,
+              color = if (!hasLocalFallback) WarningAmber else TextSecondary
+            )
           } else {
             binanceBalances.forEach { bal ->
               MetricKeyValueRow(bal.asset, "Avail ${"%.6f".format(bal.free)} | Margin/Locked ${"%.6f".format(bal.locked)}", ElectricBlue)
@@ -282,9 +311,15 @@ fun BinanceConnectionScreen(
             enabled = !isBusy,
             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_sync_balances_button")
           ) {
-            Icon(Icons.Default.Sync, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("Sync Futures Balances")
+            if (isBusy) {
+              CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = ElectricBlue)
+              Spacer(Modifier.width(8.dp))
+              Text("Syncing...")
+            } else {
+              Icon(Icons.Default.Sync, contentDescription = null)
+              Spacer(Modifier.width(8.dp))
+              Text("Sync Futures Balances")
+            }
           }
         }
       }
@@ -292,15 +327,24 @@ fun BinanceConnectionScreen(
 
     item {
       TerminalCard {
-        Text("Link API Key via Cloud Vault", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Text("Link API Key (Device Keystore + Cloud Vault)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          FilterChip(selected = env == "TESTNET", onClick = { env = "TESTNET" }, label = { Text("Futures Testnet") })
           FilterChip(selected = env == "MAINNET", onClick = { env = "MAINNET" }, label = { Text("Futures Mainnet") })
+          FilterChip(selected = env == "TESTNET", onClick = { env = "TESTNET" }, label = { Text("Futures Testnet") })
         }
+        Text(
+          if (env == "MAINNET") {
+            "Use Futures Mainnet for your real Binance USD-M Futures wallet (e.g. $1.80 USDT). Saved encrypted on your phone to bypass Cloudflare 403."
+          } else {
+            "Use Futures Testnet only with demo keys generated at testnet.binancefuture.com (Mainnet keys will fail with -2015 on Testnet)."
+          },
+          style = MaterialTheme.typography.labelMedium,
+          color = TextSecondary
+        )
         OutlinedTextField(
           value = apiKey,
           onValueChange = { apiKey = it },
-          label = { Text("Binance USD-M Futures API Key") },
+          label = { Text("Binance USD-M Futures API Key ($env)") },
           leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("binance_api_key_input")
@@ -308,7 +352,7 @@ fun BinanceConnectionScreen(
         OutlinedTextField(
           value = apiSecret,
           onValueChange = { apiSecret = it },
-          label = { Text("Binance API Secret (Server-Side Vault)") },
+          label = { Text("Binance API Secret (Encrypted Keystore)") },
           leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
           visualTransformation = PasswordVisualTransformation(),
           singleLine = true,
@@ -324,9 +368,15 @@ fun BinanceConnectionScreen(
           colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = DeepBlack),
           shape = RoundedCornerShape(14.dp)
         ) {
-          Icon(Icons.Default.VerifiedUser, contentDescription = strings.connectBinance)
-          Spacer(Modifier.width(8.dp))
-          Text(strings.connectBinance, fontWeight = FontWeight.Bold)
+          if (isBusy) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = DeepBlack)
+            Spacer(Modifier.width(8.dp))
+            Text("Connecting $env...", fontWeight = FontWeight.Bold)
+          } else {
+            Icon(Icons.Default.VerifiedUser, contentDescription = strings.connectBinance)
+            Spacer(Modifier.width(8.dp))
+            Text("${strings.connectBinance} ($env)", fontWeight = FontWeight.Bold)
+          }
         }
         if (binanceStatus.connected) {
           OutlinedButton(

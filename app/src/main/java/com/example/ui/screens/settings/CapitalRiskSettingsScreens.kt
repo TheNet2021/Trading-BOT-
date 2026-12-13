@@ -226,6 +226,10 @@ fun RiskManagementScreen(
 
   val riskDollar = tradingConfig.allocatedCapitalUsdt * (maxRiskPerTrade / 100.0)
   val dailyBreakerDollar = tradingConfig.allocatedCapitalUsdt * (maxDailyLoss / 100.0)
+  val estNotionalAtDefaultSl = if (tradingConfig.allocatedCapitalUsdt > 0.0) {
+    (riskDollar / (slPct / 100.0).coerceAtLeast(0.005))
+      .coerceAtMost(tradingConfig.allocatedCapitalUsdt * tradingConfig.futuresLeverage * (tradingConfig.maxExposurePct / 100.0))
+  } else 0.0
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -239,6 +243,13 @@ fun RiskManagementScreen(
       TerminalCard {
         MetricKeyValueRow("Max Risk / Trade", "$${"%.2f".format(riskDollar)} USDT (${"%.1f".format(maxRiskPerTrade)}%)", WarningAmber)
         MetricKeyValueRow("Daily Circuit Breaker", "-$${"%.2f".format(dailyBreakerDollar)} USDT (${"%.1f".format(maxDailyLoss)}%)", LossCrimson)
+        if (tradingConfig.allocatedCapitalUsdt in 0.5..10.0 && estNotionalAtDefaultSl < 5.0) {
+          Text(
+            "Binance USD-M Futures requires >= $5.00 order notional. At $${"%.2f".format(tradingConfig.allocatedCapitalUsdt)} capital, raise Risk Per Trade (e.g. 4.5%–5.0%) & Leverage (>= 5x) so orders meet $5.00.",
+            style = MaterialTheme.typography.labelSmall,
+            color = WarningAmber
+          )
+        }
       }
     }
     item {

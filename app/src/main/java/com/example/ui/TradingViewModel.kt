@@ -867,11 +867,20 @@ class TradingViewModel(
       _actionBanner.value = msg
     } finally { _isBusy.value = false }
   }
-  fun runBinanceDiagnostics() = viewModelScope.launch {
+  fun runBinanceDiagnostics(requestedEnv: String? = null) = viewModelScope.launch {
     _isBusy.value = true
     try {
       val cfg = (tradingConfigState.value as? UiState.Success)?.data
-      val binEnv = if (cfg?.tradingMode == "LIVE") "MAINNET" else "TESTNET"
+      val statusEnv = (binanceStatusState.value as? UiState.Success)?.data?.takeIf { it.connected }?.environment
+      val localEnv = localCredsOrNull()?.environment
+      val binEnv = when {
+        requestedEnv.equals("MAINNET", ignoreCase = true) -> "MAINNET"
+        requestedEnv.equals("TESTNET", ignoreCase = true) -> "TESTNET"
+        !localEnv.isNullOrBlank() -> localEnv
+        !statusEnv.isNullOrBlank() -> statusEnv
+        cfg?.tradingMode == "LIVE" -> "MAINNET"
+        else -> "TESTNET"
+      }
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
       val workerDiag = if (api != null) {
         runCatching {
@@ -893,7 +902,7 @@ class TradingViewModel(
         workerDiag.tradingReachable ->
           "Worker (${workerDiag.cloudflareColo}/${workerDiag.cloudflareCountry}) & Device reachable=${merged.tradingReachable}"
         deviceDiag.tradingReachable ->
-          "Worker (${workerDiag.cloudflareColo}) blocked, but Direct Device -> Binance ${binEnv} is REACHABLE."
+          "Worker (${workerDiag.cloudflareColo}) blocked, but Direct Device -> Binance $binEnv is REACHABLE."
         else ->
           "Diagnostics (${workerDiag.cloudflareColo}/${workerDiag.cloudflareCountry}): reachable=${merged.tradingReachable}"
       }
@@ -1146,7 +1155,7 @@ class TradingViewModel(
             throw IllegalStateException("No Worker")
           }
         } catch (err: Exception) {
-          if (localCreds != null && (api == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
+          if (localCreds != null && (api == null || !DirectBinanceFuturesClient.isBinanceCredentialRejection(err))) {
             directBinanceClient.setLeverageAndMargin(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, symbol, cleanLev, cleanMargin)
           } else {
             throw err
@@ -1245,7 +1254,7 @@ class TradingViewModel(
         val (b, ac) = authTokens()
         return api.placeBinanceOrder(b, ac, req)
       } catch (err: Exception) {
-        if (localCreds != null && DirectBinanceFuturesClient.isWorkerEdgeBlocked(err)) {
+        if (localCreds != null && !DirectBinanceFuturesClient.isBinanceCredentialRejection(err)) {
           return directBinanceClient.placeFuturesOrder(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, req)
         }
         throw err
@@ -1262,26 +1271,27 @@ class TradingViewModel(
     try {
       val cleanKey = apiKey.trim()
       val cleanSecret = apiSecret.trim()
+      val normEnv = if (env.equals("MAINNET", ignoreCase = true)) "MAINNET" else "TESTNET"
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
       var usedDirectFallback = false
       val res = if (api != null) {
         try {
           val (b, ac) = authTokens()
-          api.connectBinance(b, ac, ConnectBinanceRequest(cleanKey, cleanSecret, env))
+          api.connectBinance(b, ac, ConnectBinanceRequest(cleanKey, cleanSecret, normEnv))
         } catch (workerErr: Exception) {
-          if (DirectBinanceFuturesClient.isWorkerEdgeBlocked(workerErr) || workerErr is java.io.IOException) {
+          if (!DirectBinanceFuturesClient.isBinanceCredentialRejection(workerErr)) {
             usedDirectFallback = true
-            directBinanceClient.verifyAndGetAccount(cleanKey, cleanSecret, env)
+            directBinanceClient.verifyAndGetAccount(cleanKey, cleanSecret, normEnv)
           } else {
             throw workerErr
           }
         }
       } else {
         usedDirectFallback = true
-        directBinanceClient.verifyAndGetAccount(cleanKey, cleanSecret, env)
+        directBinanceClient.verifyAndGetAccount(cleanKey, cleanSecret, normEnv)
       }
 
-      val resolvedEnv = res.environment.ifBlank { env }
+      val resolvedEnv = res.environment.ifBlank { normEnv }
       if (secureBinanceVault?.saveCredentials(currentUserId, cleanKey, cleanSecret, resolvedEnv) == true) {
         _hasLocalBinanceCreds.value = true
       }
@@ -1290,6 +1300,10 @@ class TradingViewModel(
       if (res.futuresAccount != null) _futuresAccount.value = res.futuresAccount
       val walletBal = res.futuresAccount?.totalWalletBalance ?: res.balances.sumOf { it.walletBalance }
       val availMargin = res.futuresAccount?.availableBalance ?: (res.balances.find { it.asset.equals("USDT", ignoreCase = true) }?.free ?: 0.0)
+      val curCfg = (tradingConfigState.value as? UiState.Success)?.data
+      if (curCfg != null && availMargin > 0.0 && curCfg.allocatedCapitalUsdt <= 0.0) {
+        tradingRepo.updateTradingConfig(currentUserId, curCfg.copy(allocatedCapitalUsdt = availMargin, marketCategory = "FUTURES"))
+      }
       val routeTag = if (usedDirectFallback) "direct device (Edge WAF bypassed)" else "Worker + Keystore"
       val st = BinanceStatus(
         userId = currentUserId,
@@ -1310,15 +1324,33 @@ class TradingViewModel(
       if (!usedDirectFallback) {
         fetchBalancesInternal(false)
       }
-      _actionBanner.value = if (usedDirectFallback) {
-        "USD-M Futures $resolvedEnv connected directly on device (${"%.2f".format(availMargin)} USDT)."
-      } else {
-        "USD-M Futures $resolvedEnv verified (${res.maskedApiKey})."
+      val modeHint = when {
+        resolvedEnv == "MAINNET" && curCfg?.tradingMode == "TESTNET" -> " Unlock & select LIVE on Home to trade real funds."
+        resolvedEnv == "TESTNET" && curCfg?.tradingMode == "LIVE" -> " Select TESTNET on Home for Testnet orders."
+        else -> ""
       }
-    } catch (e: Exception) { _actionBanner.value = formatNetworkThrowable(e) } finally { _isBusy.value = false }
+      _actionBanner.value = if (usedDirectFallback) {
+        "USD-M Futures $resolvedEnv connected directly on device (${"%.2f".format(availMargin)} USDT).$modeHint"
+      } else {
+        "USD-M Futures $resolvedEnv verified (${res.maskedApiKey}).$modeHint"
+      }
+    } catch (e: Exception) {
+      val msg = formatNetworkThrowable(e)
+      val cur = _workerBinanceStatus.value ?: (binanceStatusState.value as? UiState.Success)?.data ?: BinanceStatus(userId = currentUserId)
+      _workerBinanceStatus.value = cur.copy(lastSyncMessage = "Connection failed: $msg")
+      _actionBanner.value = msg
+    } finally { _isBusy.value = false }
   }
 
-  fun syncBinanceBalances() = viewModelScope.launch { _isBusy.value = true; fetchBalancesInternal(true); _isBusy.value = false }
+  fun syncBinanceBalances() = viewModelScope.launch {
+    _isBusy.value = true
+    try {
+      fetchBalancesInternal(true)
+    } finally {
+      _isBusy.value = false
+    }
+  }
+
   private suspend fun fetchBalancesInternal(showBanner: Boolean) {
     val api = NetworkFactory.createBackendApi(currentBackendUrl())
     val localCreds = localCredsOrNull()
@@ -1331,17 +1363,20 @@ class TradingViewModel(
           authPair = b to ac
           api.getBinanceBalances(b, ac)
         } catch (workerErr: Exception) {
-          val canFallback = localCreds != null && (
-            DirectBinanceFuturesClient.isWorkerEdgeBlocked(workerErr) ||
-              workerErr is java.io.IOException ||
-              workerErr.message.orEmpty().contains("No Binance", ignoreCase = true)
-          )
+          val canFallback = localCreds != null && !DirectBinanceFuturesClient.isBinanceCredentialRejection(workerErr)
           if (canFallback && localCreds != null) {
             usedDirectFallback = true
             directBinanceClient.getBalancesResponse(localCreds.apiKey, localCreds.apiSecret, localCreds.environment)
-          } else if (DirectBinanceFuturesClient.isWorkerEdgeBlocked(workerErr) && localCreds == null) {
+          } else if (localCreds == null && DirectBinanceFuturesClient.isWorkerEdgeBlocked(workerErr)) {
+            val wafMsg = "Sync blocked by Cloudflare Edge WAF (HTTP 403). Select Futures Mainnet or Testnet below and save your API Key & Secret on device once to bypass Cloudflare."
+            val cur = _workerBinanceStatus.value ?: (binanceStatusState.value as? UiState.Success)?.data ?: BinanceStatus(userId = currentUserId)
+            val errStatus = cur.copy(lastSyncMessage = wafMsg)
+            _workerBinanceStatus.value = errStatus
+            if (LocalPinSession.isLocalUser(currentUserId)) {
+              LocalPinTradingStore.updateBinanceStatus(errStatus)
+            }
             if (showBanner) {
-              _actionBanner.value = "Cloudflare Edge WAF (403) blocked Binance. Reconnect your API Key & Secret in Binance Connection once to enable direct device sync."
+              _actionBanner.value = wafMsg
             }
             return
           } else {
@@ -1352,7 +1387,8 @@ class TradingViewModel(
         usedDirectFallback = true
         directBinanceClient.getBalancesResponse(localCreds.apiKey, localCreds.apiSecret, localCreds.environment)
       } else {
-        if (showBanner) _actionBanner.value = "Connect Binance Futures keys or set Cloud Backend URL in Settings."
+        val noKeyMsg = "Connect Binance USD-M Futures API keys on device or configure Cloud Backend URL in Settings."
+        if (showBanner) _actionBanner.value = noKeyMsg
         return
       }
 
@@ -1375,6 +1411,10 @@ class TradingViewModel(
       }
       val avail = futAcc?.availableBalance ?: (res.balances.find { it.asset.equals("USDT", ignoreCase = true) }?.free ?: 0.0)
       val wallet = futAcc?.totalWalletBalance ?: res.balances.sumOf { it.walletBalance }
+      val curCfg = (tradingConfigState.value as? UiState.Success)?.data
+      if (curCfg != null && avail > 0.0 && curCfg.allocatedCapitalUsdt <= 0.0) {
+        tradingRepo.updateTradingConfig(currentUserId, curCfg.copy(allocatedCapitalUsdt = avail, marketCategory = "FUTURES"))
+      }
       val cur = _workerBinanceStatus.value ?: (binanceStatusState.value as? UiState.Success)?.data ?: BinanceStatus(userId = currentUserId)
       val resolvedEnv = res.environment.ifBlank { cur.environment.ifBlank { localCreds?.environment ?: "TESTNET" } }
       val viaNote = if (usedDirectFallback) "direct device (Edge WAF bypassed)" else "Worker"
@@ -1397,7 +1437,16 @@ class TradingViewModel(
         val modePrefix = if (usedDirectFallback) "Synced directly on device" else "Synced USD-M Futures"
         _actionBanner.value = "$modePrefix ($count assets, ${"%.2f".format(avail)} USDT available)."
       }
-    } catch (e: Exception) { if (showBanner) _actionBanner.value = formatNetworkThrowable(e) }
+    } catch (e: Exception) {
+      val msg = formatNetworkThrowable(e)
+      val cur = _workerBinanceStatus.value ?: (binanceStatusState.value as? UiState.Success)?.data ?: BinanceStatus(userId = currentUserId)
+      val errStatus = cur.copy(lastSyncMessage = "Sync failed: $msg")
+      _workerBinanceStatus.value = errStatus
+      if (LocalPinSession.isLocalUser(currentUserId)) {
+        LocalPinTradingStore.updateBinanceStatus(errStatus)
+      }
+      if (showBanner) _actionBanner.value = msg
+    }
   }
 
   private suspend fun reconcileLivePositionsForNotifications(
@@ -1527,15 +1576,14 @@ class TradingViewModel(
 
   fun startAiEngine() = viewModelScope.launch {
     _isBusy.value = true
+    val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
+    val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
     try {
-      val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
       val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
       val prof = (profileState.value as? UiState.Success)?.data
       if (cfg.tradingMode == "LIVE" && prof?.liveModeUnlocked != true) {
-        _actionBanner.value = "Unlock Live Mode in Capital Management first."
-        return@launch
+        throw IllegalStateException("Unlock Live Mode in Capital Management first.")
       }
-      val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
       val localCreds = localCredsOrNull()
       if (api != null) {
@@ -1543,9 +1591,7 @@ class TradingViewModel(
           val (b, ac) = authTokens()
           val startRes = api.startEngine(b, ac, StartEngineRequest(cfg.tradingMode))
           if (!startRes.started) {
-            val msg = startRes.message.ifBlank { "Unable to start Cloudflare Worker engine." }
-            _actionBanner.value = msg
-            return@launch
+            throw IllegalStateException(startRes.message.ifBlank { "Unable to start Cloudflare Worker engine." })
           }
           val activeMsg = startRes.message.ifBlank { "Cloudflare Worker engine active in ${cfg.tradingMode} mode." }
           tradingRepo.updateEngineState(
@@ -1565,7 +1611,7 @@ class TradingViewModel(
           return@launch
         } catch (workerErr: Exception) {
           val canFallbackDirect = (cfg.tradingMode == "PAPER" || localCreds != null) &&
-            (DirectBinanceFuturesClient.isWorkerEdgeBlocked(workerErr) || workerErr is java.io.IOException)
+            !DirectBinanceFuturesClient.isBinanceCredentialRejection(workerErr)
           if (!canFallbackDirect) {
             throw workerErr
           }
@@ -1574,24 +1620,59 @@ class TradingViewModel(
       }
 
       if (cfg.tradingMode != "PAPER") {
-        val creds = localCreds ?: run {
-          _actionBanner.value = "${cfg.tradingMode} requires Binance API keys connected on device or an unblocked Cloudflare Worker."
-          return@launch
+        val creds = localCreds
+          ?: throw IllegalStateException("${cfg.tradingMode} requires Binance API keys saved on device (Binance Connection) because Worker cannot reach Binance.")
+        if (cfg.tradingMode == "LIVE" && !creds.environment.equals("MAINNET", ignoreCase = true)) {
+          throw IllegalStateException("Device Binance key is TESTNET. Switch mode to TESTNET, or link a MAINNET Futures key.")
+        }
+        if (cfg.tradingMode == "TESTNET" && !creds.environment.equals("TESTNET", ignoreCase = true)) {
+          throw IllegalStateException("Device Binance key is MAINNET. Unlock & switch to LIVE mode (or PAPER) to trade.")
         }
         directBinanceClient.verifyAndGetAccount(creds.apiKey, creds.apiSecret, creds.environment)
         fetchBalancesInternal(false)
       }
+      val refreshedCfg = (tradingConfigState.value as? UiState.Success)?.data ?: cfg
+      if (refreshedCfg.allocatedCapitalUsdt <= 0.0) {
+        val hint = if (refreshedCfg.tradingMode == "PAPER") {
+          "Set Paper Futures capital in Capital Management before starting."
+        } else {
+          "Synced USD-M Futures margin is $0.00 USDT. Fund your ${refreshedCfg.tradingMode} Futures wallet or switch to PAPER mode."
+        }
+        throw IllegalStateException(hint)
+      }
       if (!AutonomousAiAgent.isFirebaseAiAvailable()) {
         throw IllegalStateException("Bundle google-services.json OR configure Cloudflare Worker URL + Worker Access Token + GEMINI_API_KEY in Settings.")
       }
-      marketRepo.refreshTickers(cfg.watchlistPairs, false).getOrThrow()
+      val refreshRes = marketRepo.refreshTickers(refreshedCfg.watchlistPairs, false) {
+        backendFallbackPair() ?: throw IllegalStateException("No proxy")
+      }
+      if (refreshRes.isFailure && tickersState.value.isEmpty()) {
+        throw refreshRes.exceptionOrNull() ?: IllegalStateException("Unable to reach Binance market feed.")
+      }
       val aiHealth = aiAgent.verifyConnectivity(aiCfg.modelId)
       tradingRepo.updateAiConfig(currentUserId, aiCfg.copy(modelId = AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId), connectionStatus = if (aiHealth.ok) "CONNECTED" else "ERROR", lastLatencyMs = aiHealth.latencyMs))
-      val activeMsg = "Direct Device AI Engine active in ${cfg.tradingMode} (${aiHealth.modelUsed})."
-      tradingRepo.updateEngineState(currentUserId, "RUNNING", cfg.tradingMode, eng.allocatedUsedUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount, eng.cycleCount, activeMsg)
+      val activeMsg = "Direct Device AI Engine active in ${refreshedCfg.tradingMode} (${aiHealth.modelUsed})."
+      tradingRepo.updateEngineState(currentUserId, "RUNNING", refreshedCfg.tradingMode, eng.allocatedUsedUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount, eng.cycleCount, activeMsg)
       _actionBanner.value = activeMsg
       runAnalysisCycleInternal(showBanner = true, overrideStatus = "RUNNING")
-    } catch (e: CancellationException) { throw e } catch (e: Exception) { _actionBanner.value = formatNetworkThrowable(e) } finally { _isBusy.value = false }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      val msg = formatNetworkThrowable(e)
+      emitLiveEvent("BLOCKED", "START AI Blocked", msg, "", false)
+      tradingRepo.updateEngineState(
+        currentUserId,
+        "STOPPED",
+        cfg.tradingMode,
+        eng.allocatedUsedUsdt,
+        eng.dailyPnlUsdt,
+        eng.totalRealizedPnlUsdt,
+        eng.openPositionsCount,
+        eng.cycleCount,
+        "START AI blocked: $msg".take(280)
+      )
+      _actionBanner.value = msg
+    } finally { _isBusy.value = false }
   }
 
   fun stopAiEngine(emergency: Boolean = false) = viewModelScope.launch {
@@ -1602,8 +1683,10 @@ class TradingViewModel(
       val openPos = ((positionsState.value as? UiState.Success)?.data ?: emptyList()).filter { it.status == "OPEN" }
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
       val workerMsg = if (api != null) {
-        val (b, ac) = authTokens()
-        (if (emergency) api.emergencyStop(b, ac) else api.stopEngine(b, ac)).message
+        runCatching {
+          val (b, ac) = authTokens()
+          (if (emergency) api.emergencyStop(b, ac) else api.stopEngine(b, ac)).message
+        }.getOrNull()
       } else null
 
       var realized = 0.0; var remOpen = openPos.size.toLong(); var remUsed = eng.allocatedUsedUsdt
@@ -1702,7 +1785,7 @@ class TradingViewModel(
           )
           Triple(b to ac, aiCfgReq, liveOpenSyms to res)
         }.onFailure { err ->
-          if (!(AutonomousAiAgent.isFirebaseAiAvailable() && (DirectBinanceFuturesClient.isWorkerEdgeBlocked(err) || err is java.io.IOException))) {
+          if (!(AutonomousAiAgent.isFirebaseAiAvailable() && !DirectBinanceFuturesClient.isBinanceCredentialRejection(err))) {
             throw err
           }
         }.getOrNull()
@@ -1802,7 +1885,9 @@ class TradingViewModel(
         var executedNow = false
         var executionReason = finalReason
 
-        if (finalApproved && isEntryAction && cfg.allocatedCapitalUsdt >= 1.0) {
+        if (finalApproved && isEntryAction && cfg.allocatedCapitalUsdt < 1.0) {
+          executionReason = "Allocated capital is $${"%.2f".format(cfg.allocatedCapitalUsdt)} USDT — tap Sync Binance or set Capital Limit."
+        } else if (finalApproved && isEntryAction && cfg.allocatedCapitalUsdt >= 1.0) {
           val risk = DeterministicRiskValidator.evaluate(
             RiskEvaluationInput(
               action = d.action,
@@ -1947,7 +2032,10 @@ class TradingViewModel(
       }
 
       if (cfg.tradingMode != "PAPER" && localCredsOrNull() == null) {
-        if (showBanner) _actionBanner.value = "${cfg.tradingMode} requires Binance API keys connected on device or an unblocked Cloudflare Worker."
+        val msg = "${cfg.tradingMode} requires Binance API keys saved on device (Binance Connection) because Worker cannot reach Binance."
+        emitLiveEvent("BLOCKED", "${cfg.tradingMode} Key Required", msg, "", false)
+        tradingRepo.updateEngineState(currentUserId, effectiveStatus, cfg.tradingMode, eng.allocatedUsedUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount, eng.cycleCount, msg.take(280))
+        if (showBanner) _actionBanner.value = msg
         return
       }
       if (!AutonomousAiAgent.isFirebaseAiAvailable()) {

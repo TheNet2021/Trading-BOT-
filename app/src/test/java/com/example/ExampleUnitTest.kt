@@ -30,6 +30,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
 import kotlin.math.sin
 
 class ExampleUnitTest {
@@ -628,5 +629,65 @@ class ExampleUnitTest {
       )
     )
     assertFalse(DirectBinanceFuturesClient.isWorkerEdgeBlocked(permRejectEx))
+  }
+
+  @Test
+  fun `safe server time offset prevents -1021 ahead errors under asymmetric 4G TLS handshake latency`() {
+    // Device clock equals Binance clock (0ms true skew), but cold 4G+ TLS handshake takes 2200ms
+    // before Binance records serverTime and 100ms for response return: t0=10000, serverTime=12200, t1=12300.
+    val t0 = 10_000L
+    val serverTime = 12_200L
+    val t1 = 12_300L
+
+    val offset = DirectBinanceFuturesClient.computeSafeServerOffsetMs(
+      serverTimeMs = serverTime,
+      t0Ms = t0,
+      t1Ms = t1,
+      safetyBehindMs = 400L
+    )
+    // Next warm request fires immediately at t1 (true Binance server time = 12300) and arrives in 50ms (12350).
+    val signedTimestamp = t1 + offset
+    val binanceReceiveServerTime = t1 + 50L
+    val diffAhead = signedTimestamp - binanceReceiveServerTime
+
+    // Must be strictly <= 0 (never ahead of Binance serverTime) and well inside 15000ms recvWindow.
+    assertTrue("Expected signedTimestamp <= serverTime, diff=$diffAhead", diffAhead <= 0L)
+    assertTrue("Expected signedTimestamp within recvWindow, diff=$diffAhead", -diffAhead < DirectBinanceFuturesClient.DEFAULT_RECV_WINDOW_MS)
+
+    assertTrue(
+      DirectBinanceFuturesClient.isTimestampError(
+        IllegalStateException("Binance Futures API error (400/-1021): Timestamp for this request was 1000ms ahead of the server's time")
+      )
+    )
+    assertFalse(
+      DirectBinanceFuturesClient.isTimestampError(
+        IllegalStateException("Binance Futures API error (401/-2015): Invalid API-key, IP, or permissions for action.")
+      )
+    )
+  }
+
+  @Test
+  fun `ipv4 first dns places IPv4 before IPv6 and credential rejection helper separates auth from worker WAF`() {
+    val v6a = InetAddress.getByAddress("fapi.binance.com", ByteArray(16) { if (it == 0) 0x26 else 1 })
+    val v4a = InetAddress.getByAddress("fapi.binance.com", byteArrayOf(52, 84, 1, 2))
+    val v6b = InetAddress.getByAddress("fapi.binance.com", ByteArray(16) { if (it == 0) 0x2a else 2 })
+    val v4b = InetAddress.getByAddress("fapi.binance.com", byteArrayOf(54, 192.toByte(), 3, 4))
+
+    val sorted = NetworkFactory.sortIpv4First(listOf(v6a, v4a, v6b, v4b))
+    assertEquals(listOf(v4a, v4b, v6a, v6b), sorted)
+
+    // IPv6-only list remains intact as fallback
+    assertEquals(listOf(v6a, v6b), NetworkFactory.sortIpv4First(listOf(v6a, v6b)))
+
+    assertTrue(
+      DirectBinanceFuturesClient.isBinanceCredentialRejection(
+        IllegalStateException("Binance USD-M Futures rejected API key (-2015).")
+      )
+    )
+    assertFalse(
+      DirectBinanceFuturesClient.isBinanceCredentialRejection(
+        IllegalStateException("Worker Access Token required in Settings")
+      )
+    )
   }
 }

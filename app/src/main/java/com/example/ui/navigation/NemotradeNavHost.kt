@@ -698,7 +698,7 @@ private fun AuthenticatedAppShell(
                         onConnectBinance = { key, sec, env -> vm.connectBinanceFutures(key, sec, env) },
                         onDisconnectBinance = { vm.disconnectBinance() },
                         onSyncBalances = { vm.syncBinanceBalances() },
-                        onRunDiagnostics = { vm.runBinanceDiagnostics() },
+                        onRunDiagnostics = { diagEnv -> vm.runBinanceDiagnostics(diagEnv) },
                         onOpenSettings = { navController.navigate("settings") }
                       )
                     }

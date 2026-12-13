@@ -848,3 +848,623 @@ test("Worker /api/binance/futures/update-protection replaces SL/TP and analyze-n
     globalThis.fetch = originalFetch;
   }
 });
+
+test("Worker Hedge Mode, -4168 Multi-Assets CROSSED fallback, SL/TP verification & INSUFFICIENT BALANCE guard", async () => {
+  const env = makeEnv();
+  const originalFetch = globalThis.fetch;
+  const orderBodies: string[] = [];
+  let marginModeSent: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/fapi/v1/time")) {
+      return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+    }
+    if (url.includes("/sapi/v1/account/apiRestrictions")) {
+      return new Response(JSON.stringify({ enableWithdrawals: false, enableFutures: true }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/positionSide/dual")) {
+      return new Response(JSON.stringify({ dualSidePosition: true }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/leverageBracket")) {
+      return new Response(
+        JSON.stringify([{ symbol: "BTCUSDT", brackets: [{ bracket: 1, initialLeverage: 50 }] }]),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/premiumIndex")) {
+      return new Response(
+        JSON.stringify([{ symbol: "BTCUSDT", markPrice: "90000.0", lastFundingRate: "0.0001", nextFundingTime: Date.now() + 3600000 }]),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/marginType")) {
+      const bodyStr = String(init?.body || "");
+      marginModeSent.push(bodyStr);
+      // Multi-Assets Mode rejects ISOLATED with -4168
+      return new Response(
+        JSON.stringify({ code: -4168, msg: "This action is disabled in Multi-Assets mode." }),
+        { status: 400 }
+      );
+    }
+    if (url.includes("/fapi/v1/leverage")) {
+      return new Response(JSON.stringify({ symbol: "BTCUSDT", leverage: 5 }), { status: 200 });
+    }
+    if (url.includes("/fapi/v2/account")) {
+      return new Response(
+        JSON.stringify({
+          canTrade: true,
+          multiAssetsMargin: true,
+          totalWalletBalance: "50.0",
+          totalMarginBalance: "50.0",
+          availableBalance: "50.0",
+          assets: [{ asset: "USDT", walletBalance: "50.0", marginBalance: "50.0", availableBalance: "50.0" }],
+          positions: [],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/exchangeInfo")) {
+      return new Response(
+        JSON.stringify({
+          symbols: [
+            {
+              symbol: "BTCUSDT",
+              status: "TRADING",
+              baseAsset: "BTC",
+              quoteAsset: "USDT",
+              filters: [
+                { filterType: "LOT_SIZE", stepSize: "0.001", minQty: "0.001", maxQty: "1000" },
+                { filterType: "PRICE_FILTER", tickSize: "0.1", minPrice: "0.1" },
+                { filterType: "MIN_NOTIONAL", notional: "5" },
+              ],
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/ticker/24hr")) {
+      return new Response(
+        JSON.stringify([
+          { symbol: "BTCUSDT", lastPrice: "90000.0", priceChangePercent: "1.2", quoteVolume: "5000000000", highPrice: "91000", lowPrice: "89000" },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/order") && init?.method === "POST") {
+      const bodyStr = String(init.body || "");
+      orderBodies.push(bodyStr);
+      if (bodyStr.includes("STOP_MARKET")) {
+        return new Response(JSON.stringify({ symbol: "BTCUSDT", orderId: 77002, status: "NEW" }), { status: 200 });
+      }
+      if (bodyStr.includes("TAKE_PROFIT_MARKET")) {
+        return new Response(JSON.stringify({ symbol: "BTCUSDT", orderId: 77003, status: "NEW" }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          symbol: "BTCUSDT",
+          orderId: 77001,
+          status: "NEW",
+          type: "MARKET",
+          side: "BUY",
+          origQty: "0.001",
+          executedQty: "0",
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/order") && (!init?.method || init.method === "GET")) {
+      return new Response(
+        JSON.stringify({
+          symbol: "BTCUSDT",
+          orderId: 77001,
+          status: "FILLED",
+          type: "MARKET",
+          side: "BUY",
+          avgPrice: "90000.0",
+          origQty: "0.001",
+          executedQty: "0.001",
+          cumQuote: "90.0",
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v2/positionRisk")) {
+      return new Response(
+        JSON.stringify([
+          {
+            symbol: "BTCUSDT",
+            positionSide: "LONG",
+            positionAmt: "0.001",
+            entryPrice: "90000.0",
+            markPrice: "90010.0",
+            unRealizedProfit: "0.01",
+            leverage: "5",
+            notional: "90.01",
+          },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/openOrders")) {
+      return new Response(
+        JSON.stringify([
+          { symbol: "BTCUSDT", orderId: 77002, side: "SELL", positionSide: "LONG", type: "STOP_MARKET", status: "NEW", stopPrice: "88500.0" },
+          { symbol: "BTCUSDT", orderId: 77003, side: "SELL", positionSide: "LONG", type: "TAKE_PROFIT_MARKET", status: "NEW", stopPrice: "93500.0" },
+        ]),
+        { status: 200 }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const headers = {
+      Authorization: "Bearer test-worker-secret-token",
+      "Content-Type": "application/json",
+    };
+
+    await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/binance/connect", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          apiKey: "hedge_mode_test_key_1234567890",
+          apiSecret: "hedge_mode_test_secret_1234567890",
+          environment: "TESTNET",
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+
+    const ordRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/order", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          symbol: "BTCUSDT",
+          side: "BUY",
+          type: "MARKET",
+          quantity: 0.001,
+          leverage: 5,
+          marginType: "ISOLATED",
+          stopLoss: 88500,
+          takeProfit: 93500,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(ordRes.status, 200);
+    const ordJson = (await ordRes.json()) as {
+      order: {
+        executedQty: number;
+        effectiveMarginType: string;
+        dualSidePosition: boolean;
+        positionConfirmed: boolean;
+        stopLossVerified: boolean;
+        takeProfitVerified: boolean;
+      };
+    };
+    assert.equal(ordJson.order.executedQty, 0.001);
+    assert.equal(ordJson.order.effectiveMarginType, "CROSSED");
+    assert.equal(ordJson.order.dualSidePosition, true);
+    assert.equal(ordJson.order.positionConfirmed, true);
+    assert.equal(ordJson.order.stopLossVerified, true);
+    assert.equal(ordJson.order.takeProfitVerified, true);
+    assert.ok(orderBodies.some((b) => b.includes("positionSide=LONG")));
+    // Hedge mode MUST NOT send reduceOnly on brackets
+    assert.ok(orderBodies.every((b) => !b.includes("reduceOnly=true")));
+    assert.ok(marginModeSent.length >= 1);
+
+    // Strictly reject < MIN_NOTIONAL with exact INSUFFICIENT BALANCE — TRADE SKIPPED message
+    const tooSmallOrderRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/order", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          symbol: "BTCUSDT",
+          side: "BUY",
+          type: "MARKET",
+          notionalUsdt: 1.5,
+          leverage: 5,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(tooSmallOrderRes.status, 400);
+    const smallJson = (await tooSmallOrderRes.json()) as { error: string };
+    assert.match(smallJson.error, /INSUFFICIENT BALANCE — TRADE SKIPPED/);
+
+    // DeterministicRiskEngine preserves leverage & rejects tiny capital
+    const riskEngine = new DeterministicRiskEngine();
+    const skipped = riskEngine.validateProposal(
+      {
+        action: "LONG",
+        symbol: "BTCUSDT",
+        confidence: 0.9,
+        entryPrice: 90000,
+        stopLoss: 88500,
+        takeProfit: 93500,
+        positionFraction: 0.5,
+        recommendedLeverage: 5,
+        technicalSummary: "Strong",
+        reasoning: "Valid setup",
+        rejectedPairs: [],
+      },
+      {
+        allocatedCapitalUsdt: 0.5,
+        tradingMode: "TESTNET",
+        liveModeUnlocked: false,
+        marketCategory: "FUTURES",
+        futuresLeverage: 5,
+        maxRiskPerTradePct: 2.0,
+        maxDailyLossPct: 10.0,
+        maxOpenPositions: 3,
+        maxExposurePct: 80.0,
+        minRiskRewardRatio: 1.5,
+        minNotionalUsdt: 5.0,
+        minQty: 0.001,
+      },
+      {
+        status: "RUNNING",
+        allocatedUsedUsdt: 0,
+        dailyPnlUsdt: 0,
+        openPositionsCount: 0,
+        openSymbols: [],
+        recentOrderTimestampsMs: {},
+      }
+    );
+    assert.equal(skipped.approved, false);
+    assert.equal(skipped.computedOrderNotionalUsdt, 0);
+    assert.equal(skipped.computedQuantity, 0);
+    assert.match(skipped.reason, /5x/);
+    assert.match(skipped.reason, /INSUFFICIENT BALANCE — TRADE SKIPPED/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Worker /api/v1/ai/analyze-now supports device marketSnapshots fallback when Worker hits 403/451, and GET /api/binance/diagnostics returns 10 checks", async () => {
+  const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key-1234" });
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes(":generateContent")) {
+      const aiPayload = JSON.stringify({
+        action: "LONG",
+        symbol: "ETHUSDT",
+        confidence: 0.86,
+        entryPrice: 3100,
+        stopLoss: 3040,
+        takeProfit: 3250,
+        positionFraction: 0.5,
+        setupType: "BREAKOUT",
+        recommendedLeverage: 5,
+        technicalSummary: "Device snapshot breakout",
+        reasoning: "Clean structure from device telemetry",
+        rejectedPairs: [],
+      });
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: aiPayload }] } }] }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("generativelanguage.googleapis.com")) {
+      return new Response(JSON.stringify({ name: "models/gemini-4-hydrogen" }), { status: 200 });
+    }
+    // Simulate Edge WAF 403 on all Binance requests from Cloudflare PoP
+    if (url.includes("binance")) {
+      return new Response("Cloudflare WAF 403", { status: 403 });
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const headers = {
+      Authorization: "Bearer test-worker-secret-token",
+      "Content-Type": "application/json",
+    };
+
+    const analyzeRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          symbols: ["ETHUSDT"],
+          allocatedCapitalUsdt: 100,
+          maxRiskPerTradePct: 2.0,
+          tradingMode: "PAPER",
+          futuresLeverage: 5,
+          engineRunning: true,
+          scannedMarketsCount: 15,
+          marketSnapshots: [
+            {
+              symbol: "ETHUSDT",
+              lastPrice: 3100,
+              change24hPct: 3.1,
+              quoteVolume24h: 1_500_000_000,
+              rsi14: 58,
+              adx14: 29,
+              ema9: 3092,
+              ema21: 3070,
+              ema50: 3020,
+              vwap: 3085,
+              atr14: 35,
+              atrPct: 1.13,
+              macdHistogram: 4.2,
+              fundingRatePct: 0.01,
+              trendBias: "BULLISH",
+              higherTimeframeBias: "BULLISH",
+              quantScore: 78,
+            },
+          ],
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(analyzeRes.status, 200);
+    const analyzeJson = (await analyzeRes.json()) as {
+      approved: boolean;
+      scannedMarketsCount: number;
+      decision: { symbol: string; action: string };
+    };
+    assert.equal(analyzeJson.decision.symbol, "ETHUSDT");
+    assert.equal(analyzeJson.decision.action, "LONG");
+    assert.equal(analyzeJson.scannedMarketsCount, 15);
+    assert.equal(analyzeJson.approved, true);
+
+    const diagRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/diagnostics?env=TESTNET", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(diagRes.status, 200);
+    const diagJson = (await diagRes.json()) as {
+      checks: Array<{ key: string; status: string; component: string }>;
+      overallReady: boolean;
+    };
+    assert.equal(diagJson.checks.length, 10);
+    const keys = new Set(diagJson.checks.map((c) => c.key));
+    for (const expectedKey of [
+      "GEMINI_CONNECTED",
+      "CLOUDFLARE_CONNECTED",
+      "BINANCE_AUTHENTICATED",
+      "FUTURES_PERMISSION_ENABLED",
+      "ACCOUNT_BALANCE_SYNCED",
+      "MARKET_DATA_CONNECTED",
+      "ORDER_EXECUTION_READY",
+      "STOP_LOSS_VERIFIED",
+      "TAKE_PROFIT_VERIFIED",
+      "KEEP_TRACKING_ACTIVE",
+    ]) {
+      assert.ok(keys.has(expectedKey), `Missing diagnostic key ${expectedKey}`);
+    }
+    const geminiItem = diagJson.checks.find((c) => c.key === "GEMINI_CONNECTED");
+    assert.equal(geminiItem?.status, "PASS");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Worker Keep Tracking cron repairs SL/TP, detects closed positions, and delivers/ACKs close notifications", async () => {
+  const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key-1234" });
+  const originalFetch = globalThis.fetch;
+  let simulateClosed = false;
+  let repairedSl = false;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/fapi/v1/time")) {
+      return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+    }
+    if (url.includes("/sapi/v1/account/apiRestrictions")) {
+      return new Response(JSON.stringify({ enableWithdrawals: false, enableFutures: true }), { status: 200 });
+    }
+    if (url.includes("/fapi/v2/account")) {
+      return new Response(
+        JSON.stringify({
+          canTrade: true,
+          totalWalletBalance: "50.0",
+          totalMarginBalance: "50.0",
+          availableBalance: "45.0",
+          assets: [{ asset: "USDT", walletBalance: "50.0", marginBalance: "50.0", availableBalance: "45.0" }],
+          positions: simulateClosed
+            ? []
+            : [
+                {
+                  symbol: "ETHUSDT",
+                  positionSide: "LONG",
+                  positionAmt: "0.020",
+                  entryPrice: "3000.0",
+                  markPrice: "3050.0",
+                  liquidationPrice: "2500.0",
+                  unrealizedProfit: "1.0",
+                  leverage: "5",
+                  isolated: true,
+                  isolatedMargin: "12.0",
+                  notional: "61.0",
+                },
+              ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/exchangeInfo")) {
+      return new Response(
+        JSON.stringify({
+          symbols: [
+            {
+              symbol: "ETHUSDT",
+              status: "TRADING",
+              baseAsset: "ETH",
+              quoteAsset: "USDT",
+              filters: [
+                { filterType: "LOT_SIZE", stepSize: "0.001", minQty: "0.001", maxQty: "10000" },
+                { filterType: "PRICE_FILTER", tickSize: "0.01", minPrice: "0.01" },
+                { filterType: "MIN_NOTIONAL", notional: "5" },
+              ],
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/premiumIndex")) {
+      return new Response(
+        JSON.stringify([{ symbol: "ETHUSDT", markPrice: "3050.0", lastFundingRate: "0.0001", nextFundingTime: Date.now() + 3600000 }]),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/openOrders")) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/order") && init?.method === "POST") {
+      if (String(init.body || "").includes("STOP_MARKET")) repairedSl = true;
+      return new Response(JSON.stringify({ symbol: "ETHUSDT", orderId: 91002, status: "NEW" }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/klines")) {
+      const bars = makeCandles(80, 3000).map((c) => [
+        c.openTime,
+        String(c.open),
+        String(c.high),
+        String(c.low),
+        String(c.close),
+        String(c.volume),
+        c.closeTime,
+      ]);
+      return new Response(JSON.stringify(bars), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/userTrades")) {
+      return new Response(
+        JSON.stringify([
+          {
+            symbol: "ETHUSDT",
+            id: 551,
+            orderId: 91003,
+            side: "SELL",
+            price: "3120.0",
+            qty: "0.020",
+            realizedPnl: "2.40",
+            commission: "0.05",
+            time: Date.now(),
+          },
+        ]),
+        { status: 200 }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const headers = {
+      Authorization: "Bearer test-worker-secret-token",
+      "Content-Type": "application/json",
+    };
+
+    await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/binance/connect", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          apiKey: "cron_keep_tracking_key_123456",
+          apiSecret: "cron_keep_tracking_secret_1234",
+          environment: "TESTNET",
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+
+    const cfgRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/engine/config", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          tradingMode: "TESTNET",
+          allocatedCapitalUsdt: 50,
+          futuresLeverage: 5,
+          keepTrackingEnabled: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(cfgRes.status, 200);
+
+    // Seed an open tracked position with SL/TP targets; simulate missing exchange SL first
+    const { FreePlanStorageVault } = await import("../storageVault");
+    const vault = new FreePlanStorageVault(env);
+    const authUsers = await vault.listRegisteredUsers();
+    assert.ok(authUsers.length >= 1);
+    const uid = authUsers[0];
+    await vault.saveTrackedPositions(uid, [
+      {
+        key: "ETHUSDT_LONG",
+        symbol: "ETHUSDT",
+        positionSide: "LONG",
+        leverage: 5,
+        mode: "TESTNET",
+        openedAtMs: Date.now() - 600_000,
+        entryPrice: 3000,
+        lastMarkPrice: 3050,
+        quantity: 0.02,
+        notionalUsdt: 60,
+        initialMarginUsdt: 12,
+        lastUnrealizedPnlUsdt: 1.0,
+        liquidationPrice: 2500,
+        stopLoss: 2920,
+        takeProfit: 3150,
+        stopLossVerified: false,
+        takeProfitVerified: false,
+        lastAdjustmentAtMs: Date.now(),
+      },
+    ]);
+
+    const { runScheduledUserCycle } = await import("../worker");
+    // Pass 1: repairs missing SL/TP on live open position
+    await runScheduledUserCycle(uid, env, vault);
+    assert.equal(repairedSl, true);
+
+    // Pass 2: position closes on exchange -> emits TRADE_CLOSE notification
+    simulateClosed = true;
+    await runScheduledUserCycle(uid, env, vault);
+
+    const statusRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/engine/status", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(statusRes.status, 200);
+    const statusJson = (await statusRes.json()) as {
+      trackedPositions: unknown[];
+      pendingNotifications: Array<{ id: string; category: string; tradeClose?: { symbol: string; exitPrice: number; totalFeesUsdt: number } }>;
+    };
+    assert.equal(statusJson.trackedPositions.length, 0);
+    assert.equal(statusJson.pendingNotifications.length, 1);
+    assert.equal(statusJson.pendingNotifications[0].category, "TRADE_CLOSE");
+    assert.equal(statusJson.pendingNotifications[0].tradeClose?.symbol, "ETHUSDT");
+    assert.equal(statusJson.pendingNotifications[0].tradeClose?.exitPrice, 3120);
+
+    const ackRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/notifications/ack", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ids: [statusJson.pendingNotifications[0].id] }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(ackRes.status, 200);
+    const ackJson = (await ackRes.json()) as { remainingCount: number };
+    assert.equal(ackJson.remainingCount, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+

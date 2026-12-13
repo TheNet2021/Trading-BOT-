@@ -18,6 +18,6 @@ ALLOWED_ORIGINS = "https://ais-dev-6m24ilysqlymwx2lwzrjcf-762567734507.europe-we
 # binding = "NEMOTRADE_KV"
 # id = "YOUR_KV_NAMESPACE_ID"
 
-# Optional FREE Cron Trigger (up to 5 free per Cloudflare account)
-# [triggers]
-# crons = ["*/5 * * * *"]
+# FREE Cron Trigger (up to 5 free per Cloudflare account)
+[triggers]
+crons = ["*/5 * * * *"]

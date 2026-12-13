@@ -121,6 +121,19 @@ data class BinanceDiagnosticHostDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class DiagnosticCheckDto(
+  val key: String = "",
+  val label: String = "",
+  val ok: Boolean = false,
+  val status: String = "FAIL",
+  val component: String = "",
+  val httpStatus: Int = 0,
+  val binanceCode: Int? = null,
+  val message: String = "",
+  val recommendedAction: String = ""
+)
+
+@JsonClass(generateAdapter = true)
 data class BinanceDiagnosticsResponse(
   val environment: String = "",
   val market: String = "FUTURES",
@@ -128,6 +141,9 @@ data class BinanceDiagnosticsResponse(
   val cloudflareCountry: String = "",
   val tradingReachable: Boolean = false,
   val geoRestrictedDetected: Boolean = false,
+  val overallReady: Boolean = false,
+  val summary: String = "",
+  val checks: List<DiagnosticCheckDto> = emptyList(),
   val hosts: List<BinanceDiagnosticHostDto> = emptyList()
 )
 
@@ -220,6 +236,12 @@ data class PlacedBinanceOrderDto(
   val status: String = "",
   val type: String = "",
   val side: String = "",
+  val positionSide: String = "BOTH",
+  val effectiveMarginType: String = "ISOLATED",
+  val dualSidePosition: Boolean = false,
+  val positionConfirmed: Boolean = false,
+  val stopLossVerified: Boolean = false,
+  val takeProfitVerified: Boolean = false,
   val price: Double = 0.0,
   val origQty: Double = 0.0,
   val executedQty: Double = 0.0,
@@ -289,8 +311,29 @@ data class BinanceTradesResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class EngineConfigSyncDto(
+  val tradingMode: String = "PAPER",
+  val liveModeUnlocked: Boolean = false,
+  val allocatedCapitalUsdt: Double = 0.0,
+  val futuresLeverage: Int = 5,
+  val futuresMarginType: String = "ISOLATED",
+  val maxRiskPerTradePct: Double = 1.5,
+  val maxDailyLossPct: Double = 5.0,
+  val maxOpenPositions: Int = 4,
+  val maxExposurePct: Double = 80.0,
+  val minRiskRewardRatio: Double = 1.5,
+  val minConfidence: Double = 0.7,
+  val allowNoTrade: Boolean = true,
+  val keepTrackingEnabled: Boolean = true,
+  val scanAllMarkets: Boolean = true,
+  val watchlistPairs: List<String> = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT"),
+  val strategyRules: List<StrategyRulePromptDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
 data class StartEngineRequest(
-  val mode: String = "PAPER"
+  val mode: String = "PAPER",
+  val config: EngineConfigSyncDto? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -321,6 +364,8 @@ data class UpdatedProtectionDto(
   val takeProfitOrderId: String? = null,
   val stopLoss: Double? = null,
   val takeProfit: Double? = null,
+  val stopLossVerified: Boolean = false,
+  val takeProfitVerified: Boolean = false,
   val warnings: List<String> = emptyList()
 )
 
@@ -329,6 +374,34 @@ data class UpdateFuturesProtectionResponse(
   val environment: String = "",
   val marketCategory: String = "FUTURES",
   val protection: UpdatedProtectionDto = UpdatedProtectionDto()
+)
+
+@JsonClass(generateAdapter = true)
+data class BackendTechnicalSnapshotDto(
+  val symbol: String,
+  val lastPrice: Double,
+  val change24hPct: Double = 0.0,
+  val quoteVolume24h: Double = 0.0,
+  val rsi14: Double = 50.0,
+  val ema9: Double = 0.0,
+  val ema21: Double = 0.0,
+  val ema50: Double = 0.0,
+  val macdLine: Double = 0.0,
+  val macdSignal: Double = 0.0,
+  val atr14: Double = 0.0,
+  val atrPct: Double = 1.0,
+  val adx14: Double = 20.0,
+  val vwap: Double = 0.0,
+  val vwapDistancePct: Double = 0.0,
+  val bbPercentB: Double = 0.5,
+  val emaAlignment: String = "MIXED",
+  val recentSupport: Double = 0.0,
+  val recentResistance: Double = 0.0,
+  val volumeSurgeRatio: Double = 1.0,
+  val trendBias: String = "NEUTRAL",
+  val htfTrendBias: String = "NEUTRAL",
+  val fundingRatePct: Double = 0.0,
+  val quantScore: Int = 0
 )
 
 @JsonClass(generateAdapter = true)
@@ -349,7 +422,9 @@ data class AnalyzeMarketsRequest(
   val engineRunning: Boolean = false,
   val liveModeUnlocked: Boolean = false,
   val marketCategory: String = "FUTURES",
-  val futuresLeverage: Int = 5
+  val futuresLeverage: Int = 5,
+  val marketSnapshots: List<BackendTechnicalSnapshotDto>? = null,
+  val scannedMarketsCount: Int? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -468,6 +543,69 @@ data class StartEngineResponse(
 data class StopEngineResponse(
   val status: String = "",
   val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class WorkerRuntimeDto(
+  val status: String = "STOPPED",
+  val activeMode: String = "PAPER",
+  val allocatedCapitalUsdt: Double = 0.0,
+  val allocatedUsedUsdt: Double = 0.0,
+  val dailyPnlUsdt: Double = 0.0,
+  val openPositionsCount: Int = 0,
+  val openSymbols: List<String> = emptyList(),
+  val cycleCount: Long = 0L,
+  val lastCycleTimestampMs: Long = 0L,
+  val lastActionSummary: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class WorkerTradeCloseEventDto(
+  val symbol: String = "",
+  val positionSide: String = "LONG",
+  val leverage: Int = 5,
+  val mode: String = "TESTNET",
+  val entryPrice: Double = 0.0,
+  val exitPrice: Double = 0.0,
+  val quantity: Double = 0.0,
+  val netPnlUsdt: Double = 0.0,
+  val roePct: Double = 0.0,
+  val totalFeesUsdt: Double = 0.0,
+  val durationMs: Long = 0L,
+  val closingReason: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class WorkerNotificationDto(
+  val id: String = "",
+  val category: String = "SYSTEM",
+  val title: String = "",
+  val body: String = "",
+  val symbol: String = "",
+  val createdAtMs: Long = 0L,
+  val tradeClose: WorkerTradeCloseEventDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EngineConfigSyncResponse(
+  val ok: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class EngineStatusResponse(
+  val runtime: WorkerRuntimeDto = WorkerRuntimeDto(),
+  val pendingNotifications: List<WorkerNotificationDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class AckNotificationsRequest(
+  val ids: List<String>
+)
+
+@JsonClass(generateAdapter = true)
+data class AckNotificationsResponse(
+  val acknowledged: Int = 0,
+  val remainingCount: Int = 0
 )
 
 @JsonClass(generateAdapter = true)
@@ -751,6 +889,26 @@ interface NemotradeBackendApi {
     @Header("X-Firebase-AppCheck") appCheck: String?,
     @Body body: StartEngineRequest = StartEngineRequest()
   ): StartEngineResponse
+
+  @POST("api/v1/engine/config")
+  suspend fun syncEngineConfig(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: EngineConfigSyncDto
+  ): EngineConfigSyncResponse
+
+  @GET("api/v1/engine/status")
+  suspend fun getEngineStatus(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?
+  ): EngineStatusResponse
+
+  @POST("api/v1/notifications/ack")
+  suspend fun ackNotifications(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: AckNotificationsRequest
+  ): AckNotificationsResponse
 
   @POST("api/v1/engine/stop")
   suspend fun stopEngine(

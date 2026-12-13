@@ -48,6 +48,8 @@ export interface StoredBinanceStatus {
   withdrawalsDisabledVerified: boolean;
   walletBalanceUsdt?: number;
   availableMarginUsdt?: number;
+  dualSidePosition?: boolean;
+  multiAssetsMargin?: boolean;
   storageBackend: "KV_ENCRYPTED" | "WORKER_SECRETS" | "MEMORY_EPHEMERAL" | "NONE";
   lastSyncMessage: string;
   updatedAtIso: string;
@@ -65,4 +67,121 @@ export interface StoredEngineRuntime {
   cycleCount: number;
   lastActionSummary: string;
   lastCycleTimestampMs: number;
+  recentOrderTimestampsMs?: Record<string, number>;
+}
+
+export interface StoredStrategyRule {
+  name: string;
+  symbol: string;
+  timeframe: string;
+  fastEma: number;
+  slowEma: number;
+  rsiBuyMax: number;
+  requireMacd: boolean;
+  requireVwap: boolean;
+}
+
+export interface StoredEngineConfig {
+  userId: string;
+  tradingMode: "PAPER" | "TESTNET" | "LIVE";
+  liveModeUnlocked: boolean;
+  allocatedCapitalUsdt: number;
+  futuresLeverage: number;
+  futuresMarginType: "ISOLATED" | "CROSSED";
+  maxRiskPerTradePct: number;
+  maxDailyLossPct: number;
+  maxOpenPositions: number;
+  maxExposurePct: number;
+  minRiskRewardRatio: number;
+  minConfidence: number;
+  allowNoTrade: boolean;
+  keepTrackingEnabled: boolean;
+  scanAllMarkets: boolean;
+  watchlistPairs: string[];
+  strategyRules: StoredStrategyRule[];
+  updatedAtIso: string;
+}
+
+export interface StoredTrackedPosition {
+  key: string;
+  symbol: string;
+  positionSide: "LONG" | "SHORT";
+  leverage: number;
+  mode: "PAPER" | "TESTNET" | "LIVE";
+  openedAtMs: number;
+  entryPrice: number;
+  lastMarkPrice: number;
+  quantity: number;
+  notionalUsdt: number;
+  initialMarginUsdt: number;
+  lastUnrealizedPnlUsdt: number;
+  liquidationPrice: number;
+  stopLoss: number;
+  takeProfit: number;
+  stopLossOrderId?: string;
+  takeProfitOrderId?: string;
+  stopLossVerified: boolean;
+  takeProfitVerified: boolean;
+  lastAdjustmentAtMs: number;
+}
+
+export interface StoredNotificationEvent {
+  id: string;
+  category: "AI" | "ORDER" | "KEEP_TRACKING" | "TRADE_CLOSE" | "SYSTEM";
+  title: string;
+  body: string;
+  symbol: string;
+  createdAtMs: number;
+  tradeClose?: {
+    symbol: string;
+    positionSide: string;
+    leverage: number;
+    mode: string;
+    entryPrice: number;
+    exitPrice: number;
+    quantity: number;
+    netPnlUsdt: number;
+    roePct: number;
+    totalFeesUsdt: number;
+    durationMs: number;
+    closingReason: string;
+  };
+}
+
+export interface StoredDiagnosticExecutionState {
+  userId: string;
+  orderExecutionReady: boolean;
+  stopLossVerified: boolean;
+  takeProfitVerified: boolean;
+  lastOrderId?: string;
+  lastOrderSymbol?: string;
+  lastOrderCheckAtMs: number;
+  lastFailureComponent?: string;
+  lastHttpStatus?: number;
+  lastBinanceCode?: number | null;
+  lastErrorMessage?: string;
+}
+
+export type DiagnosticCheckKey =
+  | "GEMINI_CONNECTED"
+  | "CLOUDFLARE_CONNECTED"
+  | "BINANCE_AUTHENTICATED"
+  | "FUTURES_PERMISSION_ENABLED"
+  | "ACCOUNT_BALANCE_SYNCED"
+  | "MARKET_DATA_CONNECTED"
+  | "ORDER_EXECUTION_READY"
+  | "STOP_LOSS_VERIFIED"
+  | "TAKE_PROFIT_VERIFIED"
+  | "KEEP_TRACKING_ACTIVE";
+
+export interface DiagnosticCheckItem {
+  key: DiagnosticCheckKey;
+  label: string;
+  ok: boolean;
+  status: "PASS" | "WARN" | "FAIL";
+  component: string;
+  httpStatus: number;
+  binanceCode: number | null;
+  message: string;
+  recommendedAction: string;
 }

@@ -14,6 +14,9 @@ export interface RiskConfig {
   maxOpenPositions: number;
   maxExposurePct: number;
   minRiskRewardRatio: number;
+  minNotionalUsdt?: number;
+  minQty?: number;
+  liveAvailableBalanceUsdt?: number;
 }
 
 export interface EngineRuntimeSnapshot {
@@ -62,10 +65,23 @@ export class DeterministicRiskEngine {
     }
 
     const leverage = Math.min(20, Math.max(1, Math.round(decision.recommendedLeverage || config.futuresLeverage || 5)));
-    const minNotionalUsdt = 5.0; // Binance USD-M Futures standard MIN_NOTIONAL
+    const minNotionalUsdt = Math.max(1.0, config.minNotionalUsdt ?? 5.0);
+    const minQty = Math.max(0.0, config.minQty ?? 0.0);
 
-    const maxDailyLossUsdt = config.allocatedCapitalUsdt * (config.maxDailyLossPct / 100);
-    if (config.allocatedCapitalUsdt > 0 && runtime.dailyPnlUsdt <= -maxDailyLossUsdt) {
+    // Strictly respect configured capital and never inflate capital/risk to bypass exchange minimums.
+    const effectiveCapital =
+      config.liveAvailableBalanceUsdt !== undefined && config.liveAvailableBalanceUsdt >= 0
+        ? config.allocatedCapitalUsdt > 0
+          ? Math.min(config.allocatedCapitalUsdt, config.liveAvailableBalanceUsdt)
+          : config.liveAvailableBalanceUsdt
+        : config.allocatedCapitalUsdt;
+
+    if (effectiveCapital <= 0) {
+      return this.reject("INSUFFICIENT BALANCE — TRADE SKIPPED");
+    }
+
+    const maxDailyLossUsdt = effectiveCapital * (config.maxDailyLossPct / 100);
+    if (runtime.dailyPnlUsdt <= -maxDailyLossUsdt) {
       return this.reject(
         `Daily loss limit reached (${runtime.dailyPnlUsdt.toFixed(2)} USDT <= -${maxDailyLossUsdt.toFixed(2)} USDT).`
       );
@@ -133,16 +149,16 @@ export class DeterministicRiskEngine {
       );
     }
 
-    const maxRiskUsdt = config.allocatedCapitalUsdt * (config.maxRiskPerTradePct / 100);
+    const maxRiskUsdt = effectiveCapital * (config.maxRiskPerTradePct / 100);
     const riskSizedNotional = maxRiskUsdt / Math.max(stopDistancePct, 0.002);
 
-    const remainingMargin = Math.max(0, config.allocatedCapitalUsdt - runtime.allocatedUsedUsdt);
+    const remainingMargin = Math.max(0, effectiveCapital - runtime.allocatedUsedUsdt);
     const remainingMarginNotional = remainingMargin * leverage;
-    const maxExposureMargin = config.allocatedCapitalUsdt * (config.maxExposurePct / 100);
+    const maxExposureMargin = effectiveCapital * (config.maxExposurePct / 100);
     const remainingExposureNotional = Math.max(0, maxExposureMargin - runtime.allocatedUsedUsdt) * leverage;
 
     const aiRequestedNotional =
-      config.allocatedCapitalUsdt * leverage * Math.min(Math.max(decision.positionFraction, 0.05), 0.75);
+      effectiveCapital * leverage * Math.min(Math.max(decision.positionFraction, 0.05), 0.75);
 
     const cappedNotional = Math.min(
       riskSizedNotional,
@@ -151,13 +167,14 @@ export class DeterministicRiskEngine {
       remainingExposureNotional
     );
 
-    if (cappedNotional < minNotionalUsdt) {
+    const quantity = Number((cappedNotional / decision.entryPrice).toFixed(6));
+
+    if (cappedNotional < minNotionalUsdt || (minQty > 0 && quantity < minQty)) {
       return this.reject(
-        `Available capped Futures notional (${cappedNotional.toFixed(2)} USDT @ ${leverage}x) below ${minNotionalUsdt} USDT minimum.`
+        `INSUFFICIENT BALANCE — TRADE SKIPPED (capped notional ${cappedNotional.toFixed(2)} USDT @ ${leverage}x below Binance minimum ${minNotionalUsdt} USDT without altering risk)`
       );
     }
 
-    const quantity = Number((cappedNotional / decision.entryPrice).toFixed(6));
     return {
       approved: true,
       reason: `USD-M Futures ${isLongEntry ? "LONG" : "SHORT"} ${leverage}x risk, liquidation buffer, and R:R (${rr.toFixed(2)}) approved.`,

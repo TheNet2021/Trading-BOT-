@@ -274,3 +274,95 @@ export function buildTechnicalSnapshot(
     quantScore,
   };
 }
+
+export interface KeepTrackingAdjustment {
+  action: "HOLD" | "TIGHTEN_SL" | "ADJUST_SL_AND_TP";
+  newStopLoss?: number;
+  newTakeProfit?: number;
+  reason: string;
+  ruleTag: string;
+}
+
+export function evaluateKeepTrackingAdjustment(opts: {
+  positionSide: "LONG" | "SHORT";
+  entryPrice: number;
+  currentPrice: number;
+  currentStopLoss: number;
+  currentTakeProfit: number;
+  snap: TechnicalSnapshot;
+}): KeepTrackingAdjustment {
+  const { positionSide, entryPrice, currentPrice, currentStopLoss, currentTakeProfit, snap } = opts;
+  if (entryPrice <= 0 || currentPrice <= 0) {
+    return { action: "HOLD", reason: "Awaiting valid live entry/mark price.", ruleTag: "KEEP_TRACKING_HOLD" };
+  }
+  const isShort = positionSide === "SHORT";
+  const atr = snap.atr14 > 0 ? snap.atr14 : currentPrice * 0.012;
+  const favorableMove = isShort ? entryPrice - currentPrice : currentPrice - entryPrice;
+  const tpDist = currentTakeProfit > 0 ? Math.abs(currentTakeProfit - entryPrice) : atr * 2.5;
+  const progressRatio = tpDist > 0 ? favorableMove / tpDist : 0;
+
+  // 1. Trend reversal momentum tighten when in modest profit
+  const momentumReversed = isShort
+    ? snap.trendBias === "BULLISH" && snap.macdLine > snap.macdSignal && snap.rsi14 > 58
+    : snap.trendBias === "BEARISH" && snap.macdLine < snap.macdSignal && snap.rsi14 < 42;
+
+  if (momentumReversed && favorableMove > atr * 0.25) {
+    const tightenSl = isShort
+      ? Math.min(entryPrice * 0.999, currentPrice + atr * 0.75)
+      : Math.max(entryPrice * 1.001, currentPrice - atr * 0.75);
+    const improves = isShort
+      ? currentStopLoss <= 0 || tightenSl < currentStopLoss * 0.999
+      : tightenSl > currentStopLoss * 1.001;
+    const safeSide = isShort ? tightenSl > currentPrice : tightenSl < currentPrice;
+    if (improves && safeSide) {
+      return {
+        action: "TIGHTEN_SL",
+        newStopLoss: tightenSl,
+        reason: `Momentum shift (${snap.trendBias}, RSI=${snap.rsi14.toFixed(1)}) — locking profit SL to ${tightenSl.toFixed(4)}.`,
+        ruleTag: "MOMENTUM_LOCK",
+      };
+    }
+  }
+
+  // 2. Trailing lock at >= 70% of Take-Profit target
+  if (progressRatio >= 0.7) {
+    const lockPrice = isShort
+      ? Math.min(entryPrice - favorableMove * 0.5, currentPrice + atr * 0.8)
+      : Math.max(entryPrice + favorableMove * 0.5, currentPrice - atr * 0.8);
+    const improves = isShort
+      ? currentStopLoss <= 0 || lockPrice < currentStopLoss * 0.9985
+      : lockPrice > currentStopLoss * 1.0015;
+    const safeSide = isShort ? lockPrice > currentPrice : lockPrice < currentPrice;
+    if (improves && safeSide) {
+      return {
+        action: "TIGHTEN_SL",
+        newStopLoss: lockPrice,
+        reason: `Captured ${(progressRatio * 100).toFixed(0)}% of target — ATR trailing SL locked at ${lockPrice.toFixed(4)}.`,
+        ruleTag: "ATR_TRAILING_SL",
+      };
+    }
+  }
+
+  // 3. Breakeven lock at >= 45% of Take-Profit target
+  if (progressRatio >= 0.45) {
+    const beSl = isShort ? entryPrice * 0.9994 : entryPrice * 1.0006;
+    const needsBe = isShort
+      ? currentStopLoss <= 0 || currentStopLoss > beSl
+      : currentStopLoss < beSl;
+    const safeSide = isShort ? beSl > currentPrice : beSl < currentPrice;
+    if (needsBe && safeSide) {
+      return {
+        action: "TIGHTEN_SL",
+        newStopLoss: beSl,
+        reason: "Reached >=45% of target — Stop-Loss moved to breakeven buffer.",
+        ruleTag: "BREAKEVEN_LOCK",
+      };
+    }
+  }
+
+  return {
+    action: "HOLD",
+    reason: `Position healthy (${positionSide}, ADX=${snap.adx14.toFixed(1)}, RSI=${snap.rsi14.toFixed(1)}).`,
+    ruleTag: "KEEP_TRACKING_HOLD",
+  };
+}

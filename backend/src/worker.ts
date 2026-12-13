@@ -1,12 +1,29 @@
 import { runWalkForwardBacktest } from "./analyticsEngine";
-import { BinanceFuturesClient, BinanceGeoRestrictedError } from "./binanceClient";
+import { BinanceApiError, BinanceFuturesClient, BinanceGeoRestrictedError } from "./binanceClient";
 import { timingSafeEqual, verifyFirebaseAppCheckToken, verifyFirebaseIdToken } from "./cryptoWeb";
-import { GeminiAgentClient, StrategyRulePromptDto } from "./geminiAgent";
+import { AiDecision, GeminiAgentClient, StrategyRulePromptDto } from "./geminiAgent";
 import { IsolateRateLimiter } from "./rateLimit";
 import { DeterministicRiskEngine } from "./riskEngine";
 import { FreePlanStorageVault } from "./storageVault";
-import { buildTechnicalSnapshot, computeEmaSeries, OHLCVCandle } from "./technicalAnalysis";
-import { BinanceEnvironment, ExecutionContextLike, ScheduledEventLike, WorkerEnv } from "./types";
+import {
+  buildTechnicalSnapshot,
+  computeEmaSeries,
+  evaluateKeepTrackingAdjustment,
+  OHLCVCandle,
+  TechnicalSnapshot,
+} from "./technicalAnalysis";
+import {
+  BinanceEnvironment,
+  DiagnosticCheckItem,
+  ExecutionContextLike,
+  ScheduledEventLike,
+  StoredDiagnosticExecutionState,
+  StoredEngineConfig,
+  StoredNotificationEvent,
+  StoredStrategyRule,
+  StoredTrackedPosition,
+  WorkerEnv,
+} from "./types";
 
 const rateLimiter = new IsolateRateLimiter();
 const binanceClient = new BinanceFuturesClient();
@@ -60,7 +77,7 @@ function isOriginAllowed(request: Request, env: WorkerEnv): boolean {
   return allowed.includes(origin);
 }
 
-async function readJsonBody(request: Request, maxBytes = 64 * 1024): Promise<Record<string, unknown>> {
+async function readJsonBody(request: Request, maxBytes = 128 * 1024): Promise<Record<string, unknown>> {
   const raw = await request.text();
   if (raw.length > maxBytes) throw new Error("Request payload too large.");
   if (!raw.trim()) return {};
@@ -116,11 +133,741 @@ function validateSymbol(raw: unknown): string {
   return s;
 }
 
-function mapBinanceErrorStatus(err: unknown): number {
-  if (err instanceof BinanceGeoRestrictedError) return 451;
-  const msg = err instanceof Error ? err.message : "";
-  if (msg.includes("(451)")) return 451;
-  return 502;
+interface StructuredErrorInfo {
+  responseStatus: number;
+  message: string;
+  component: string;
+  httpStatus: number;
+  binanceCode: number | null;
+  wafBlocked: boolean;
+  geoRestricted: boolean;
+  recommendedAction: string;
+}
+
+function extractBinanceErrorDetails(err: unknown): StructuredErrorInfo {
+  const message = err instanceof Error ? err.message : "Worker request failed";
+  if (err instanceof BinanceGeoRestrictedError) {
+    return {
+      responseStatus: 451,
+      message,
+      component: err.component,
+      httpStatus: 451,
+      binanceCode: err.binanceCode,
+      wafBlocked: false,
+      geoRestricted: true,
+      recommendedAction: err.recommendedAction,
+    };
+  }
+  if (err instanceof BinanceApiError) {
+    const responseStatus =
+      err.geoRestricted451
+        ? 451
+        : err.wafBlocked || err.httpStatus >= 500
+        ? 502
+        : err.httpStatus === 403 && err.binanceCode === -2015
+        ? 403
+        : err.httpStatus === 400
+        ? 400
+        : 502;
+    return {
+      responseStatus,
+      message,
+      component: err.component,
+      httpStatus: err.httpStatus,
+      binanceCode: err.binanceCode,
+      wafBlocked: err.wafBlocked,
+      geoRestricted: err.geoRestricted451,
+      recommendedAction: err.recommendedAction,
+    };
+  }
+  const wafBlocked =
+    message.includes("Edge WAF") ||
+    message.includes("Binance Futures API error (403)") ||
+    message.includes("Binance HTTP 403");
+  const geoRestricted = message.includes("(451)") || message.includes("restricted location");
+  const isValidation =
+    message.includes("INSUFFICIENT BALANCE") ||
+    message.includes("Invalid USD-M") ||
+    message.includes("side must be") ||
+    message.includes("Expected JSON") ||
+    message.includes("Question is required");
+  return {
+    responseStatus: geoRestricted ? 451 : isValidation ? 400 : 502,
+    message,
+    component: wafBlocked ? "CLOUDFLARE_EDGE_WAF" : "WORKER_RUNTIME",
+    httpStatus: geoRestricted ? 451 : wafBlocked ? 403 : isValidation ? 400 : 502,
+    binanceCode: null,
+    wafBlocked,
+    geoRestricted,
+    recommendedAction: wafBlocked
+      ? "Cloudflare PoP blocked by Binance Edge WAF (HTTP 403). Save API Key & Secret in Android Binance Connection for direct device fallback."
+      : "",
+  };
+}
+
+function parseClientSnapshots(raw: unknown): TechnicalSnapshot[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TechnicalSnapshot[] = [];
+  for (const item of raw.slice(0, 16)) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const symbol = String(r.symbol || "").trim().toUpperCase();
+    const lastPrice = Number(r.lastPrice || 0);
+    if (!/^[A-Z0-9]{4,16}$/.test(symbol) || !Number.isFinite(lastPrice) || lastPrice <= 0) continue;
+    const bias = String(r.trendBias || "NEUTRAL").toUpperCase();
+    const htf = String(r.htfTrendBias || "NEUTRAL").toUpperCase();
+    const align = String(r.emaAlignment || "MIXED").toUpperCase();
+    out.push({
+      symbol,
+      lastPrice,
+      change24hPct: Number(r.change24hPct || 0),
+      quoteVolume24h: Number(r.quoteVolume24h || 0),
+      rsi14: Number(r.rsi14 ?? 50),
+      ema9: Number(r.ema9 ?? lastPrice),
+      ema21: Number(r.ema21 ?? lastPrice),
+      ema50: Number(r.ema50 ?? lastPrice),
+      macdLine: Number(r.macdLine || 0),
+      macdSignal: Number(r.macdSignal || 0),
+      atr14: Number(r.atr14 || lastPrice * 0.01),
+      atrPct: Number(r.atrPct || 1),
+      adx14: Number(r.adx14 ?? 20),
+      vwap: Number(r.vwap ?? lastPrice),
+      vwapDistancePct: Number(r.vwapDistancePct || 0),
+      bbPercentB: Number(r.bbPercentB ?? 0.5),
+      emaAlignment:
+        align === "BULL_STACK" || align === "BEAR_STACK" ? align : "MIXED",
+      recentSupport: Number(r.recentSupport || lastPrice * 0.98),
+      recentResistance: Number(r.recentResistance || lastPrice * 1.02),
+      volumeSurgeRatio: Number(r.volumeSurgeRatio ?? 1),
+      trendBias: bias === "BULLISH" || bias === "BEARISH" ? bias : "NEUTRAL",
+      htfTrendBias: htf === "BULLISH" || htf === "BEARISH" ? htf : "NEUTRAL",
+      fundingRatePct: Number(r.fundingRatePct || 0),
+      quantScore: Number(r.quantScore || 0),
+    });
+  }
+  return out;
+}
+
+function parseStrategyRules(raw: unknown): StoredStrategyRule[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null)
+    .map((r) => ({
+      name: String(r.name || "Custom Strategy").slice(0, 60),
+      symbol: String(r.symbol || "ALL").toUpperCase(),
+      timeframe: String(r.timeframe || "1h"),
+      fastEma: Math.min(50, Math.max(2, Math.round(Number(r.fastEma || 9)))),
+      slowEma: Math.min(200, Math.max(5, Math.round(Number(r.slowEma || 21)))),
+      rsiBuyMax: Math.min(90, Math.max(20, Number(r.rsiBuyMax || 68))),
+      requireMacd: r.requireMacd !== false,
+      requireVwap: r.requireVwap === true,
+    }));
+}
+
+function sanitizeEngineConfig(
+  uid: string,
+  raw: Record<string, unknown>,
+  fallback: StoredEngineConfig
+): StoredEngineConfig {
+  const mode =
+    raw.tradingMode === "TESTNET" || raw.tradingMode === "LIVE" || raw.tradingMode === "PAPER"
+      ? raw.tradingMode
+      : fallback.tradingMode;
+  const watchlist = Array.isArray(raw.watchlistPairs)
+    ? raw.watchlistPairs
+        .map((s) => String(s).trim().toUpperCase())
+        .filter((s) => /^[A-Z0-9]{4,16}$/.test(s))
+        .slice(0, 15)
+    : fallback.watchlistPairs;
+  return {
+    userId: uid,
+    tradingMode: mode,
+    liveModeUnlocked: raw.liveModeUnlocked !== undefined ? raw.liveModeUnlocked === true : fallback.liveModeUnlocked,
+    allocatedCapitalUsdt:
+      raw.allocatedCapitalUsdt !== undefined
+        ? Math.max(0, Number(raw.allocatedCapitalUsdt || 0))
+        : fallback.allocatedCapitalUsdt,
+    futuresLeverage:
+      raw.futuresLeverage !== undefined
+        ? Math.min(20, Math.max(1, Math.round(Number(raw.futuresLeverage || 5))))
+        : fallback.futuresLeverage,
+    futuresMarginType:
+      raw.futuresMarginType === "CROSSED"
+        ? "CROSSED"
+        : raw.futuresMarginType === "ISOLATED"
+        ? "ISOLATED"
+        : fallback.futuresMarginType,
+    maxRiskPerTradePct:
+      raw.maxRiskPerTradePct !== undefined
+        ? Math.min(25, Math.max(0.25, Number(raw.maxRiskPerTradePct || 1.5)))
+        : fallback.maxRiskPerTradePct,
+    maxDailyLossPct:
+      raw.maxDailyLossPct !== undefined
+        ? Math.min(50, Math.max(1, Number(raw.maxDailyLossPct || 5.0)))
+        : fallback.maxDailyLossPct,
+    maxOpenPositions:
+      raw.maxOpenPositions !== undefined
+        ? Math.min(10, Math.max(1, Math.round(Number(raw.maxOpenPositions || 4))))
+        : fallback.maxOpenPositions,
+    maxExposurePct:
+      raw.maxExposurePct !== undefined
+        ? Math.min(100, Math.max(5, Number(raw.maxExposurePct || 80.0)))
+        : fallback.maxExposurePct,
+    minRiskRewardRatio:
+      raw.minRiskRewardRatio !== undefined
+        ? Math.max(1.0, Number(raw.minRiskRewardRatio || 1.5))
+        : fallback.minRiskRewardRatio,
+    minConfidence:
+      raw.minConfidence !== undefined
+        ? Math.min(0.99, Math.max(0.5, Number(raw.minConfidence || 0.7)))
+        : fallback.minConfidence,
+    allowNoTrade: raw.allowNoTrade !== undefined ? raw.allowNoTrade !== false : fallback.allowNoTrade,
+    keepTrackingEnabled:
+      raw.keepTrackingEnabled !== undefined ? raw.keepTrackingEnabled !== false : fallback.keepTrackingEnabled,
+    scanAllMarkets: raw.scanAllMarkets !== undefined ? raw.scanAllMarkets !== false : fallback.scanAllMarkets,
+    watchlistPairs: watchlist.length > 0 ? watchlist : ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"],
+    strategyRules: raw.strategyRules !== undefined ? parseStrategyRules(raw.strategyRules) : fallback.strategyRules,
+    updatedAtIso: new Date().toISOString(),
+  };
+}
+
+function evaluateStrategyRulesDeterministic(
+  decision: AiDecision,
+  strategyRules: StrategyRulePromptDto[],
+  candlesForSymbol: OHLCVCandle[],
+  snapForSymbol: TechnicalSnapshot | undefined
+): string | null {
+  const isDirectional = decision.action === "LONG" || decision.action === "SHORT";
+  if (!isDirectional || strategyRules.length === 0) return null;
+  const applicable = strategyRules.filter((r) => r.symbol === decision.symbol || r.symbol === "ALL");
+  const rulesToCheck = applicable.length > 0 ? applicable : strategyRules;
+  if (!snapForSymbol) return null;
+
+  const closes = candlesForSymbol.map((c) => c.close);
+  const anySatisfied = rulesToCheck.some((r) => {
+    let fastNow = snapForSymbol.ema9;
+    let slowNow = snapForSymbol.ema21;
+    if (closes.length >= 20) {
+      const fast = computeEmaSeries(closes, r.fastEma);
+      const slow = computeEmaSeries(closes, r.slowEma);
+      fastNow = fast[fast.length - 1] ?? snapForSymbol.lastPrice;
+      slowNow = slow[slow.length - 1] ?? snapForSymbol.lastPrice;
+    }
+    if (decision.action === "LONG") {
+      const emaOk = fastNow > slowNow;
+      const rsiOk = snapForSymbol.rsi14 <= r.rsiBuyMax;
+      const macdOk = !r.requireMacd || snapForSymbol.macdLine >= snapForSymbol.macdSignal;
+      const vwapOk = !r.requireVwap || snapForSymbol.lastPrice >= snapForSymbol.vwap;
+      return emaOk && rsiOk && macdOk && vwapOk;
+    } else {
+      const emaOk = fastNow < slowNow;
+      const rsiShortFloor = Math.min(52, 100 - r.rsiBuyMax);
+      const rsiOk = snapForSymbol.rsi14 >= rsiShortFloor;
+      const macdOk = !r.requireMacd || snapForSymbol.macdLine <= snapForSymbol.macdSignal;
+      const vwapOk = !r.requireVwap || snapForSymbol.lastPrice <= snapForSymbol.vwap;
+      return emaOk && rsiOk && macdOk && vwapOk;
+    }
+  });
+  return anySatisfied
+    ? null
+    : `Active strategy rules (${rulesToCheck.map((r) => r.name).join(", ")}) not satisfied for ${decision.action} ${decision.symbol}.`;
+}
+
+export async function runScheduledUserCycle(
+  uid: string,
+  env: WorkerEnv,
+  vault: FreePlanStorageVault
+): Promise<void> {
+  const runtime = await vault.getEngineRuntime(uid);
+  const config = await vault.getEngineConfig(uid);
+  const creds = await vault.getCredentials(uid);
+  const now = Date.now();
+  const mode = config.tradingMode || runtime.activeMode || "PAPER";
+
+  // --- PASS 1: KEEP TRACKING (Real TESTNET/LIVE positions + closure detection + SL/TP guard) ---
+  if (config.keepTrackingEnabled && creds && mode !== "PAPER" && creds.environment === (mode === "LIVE" ? "MAINNET" : "TESTNET")) {
+    try {
+      const acct = await binanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, creds.environment);
+      await vault.updateStatusSnapshot(uid, {
+        connected: true,
+        environment: creds.environment,
+        futuresPermissionVerified: acct.canTrade,
+        walletBalanceUsdt: Number(acct.totalWalletBalance.toFixed(4)),
+        availableMarginUsdt: Number(acct.availableBalance.toFixed(4)),
+      });
+
+      const prevTracked = await vault.getTrackedPositions(uid);
+      const prevByKey = new Map(prevTracked.map((p) => [p.key, p]));
+      const nextTracked: StoredTrackedPosition[] = [];
+      const activeKeys = new Set<string>();
+
+      for (const pos of acct.positions) {
+        const key = `${pos.symbol}_${pos.positionSide}`;
+        activeKeys.add(key);
+        const existing = prevByKey.get(key);
+        let sl = existing?.stopLoss || 0;
+        let tp = existing?.takeProfit || 0;
+        let slId = existing?.stopLossOrderId;
+        let tpId = existing?.takeProfitOrderId;
+        let slVerified = false;
+        let tpVerified = false;
+        let lastAdjAt = existing?.lastAdjustmentAtMs || 0;
+
+        try {
+          const openOrders = await binanceClient.getFuturesOpenOrders(
+            creds.apiKey,
+            creds.apiSecret,
+            creds.environment,
+            pos.symbol
+          );
+          const slOrder = openOrders.find((o) => {
+            const t = o.type.toUpperCase();
+            return (t.includes("STOP") && !t.includes("TAKE_PROFIT")) &&
+              (!o.positionSide || o.positionSide === "BOTH" || o.positionSide.toUpperCase() === pos.positionSide.toUpperCase());
+          });
+          const tpOrder = openOrders.find((o) => {
+            const t = o.type.toUpperCase();
+            return t.includes("TAKE_PROFIT") &&
+              (!o.positionSide || o.positionSide === "BOTH" || o.positionSide.toUpperCase() === pos.positionSide.toUpperCase());
+          });
+          if (slOrder) {
+            slVerified = true;
+            slId = slOrder.orderId;
+            if (slOrder.stopPrice > 0) sl = slOrder.stopPrice;
+          }
+          if (tpOrder) {
+            tpVerified = true;
+            tpId = tpOrder.orderId;
+            if (tpOrder.stopPrice > 0) tp = tpOrder.stopPrice;
+          }
+
+          // Repair missing SL/TP protection if tracked target exists and exchange lacks it
+          const repairSl = !slVerified && sl > 0 ? sl : undefined;
+          const repairTp = !tpVerified && tp > 0 ? tp : undefined;
+          if (repairSl || repairTp) {
+            const repaired = await binanceClient.updateFuturesProtection(creds.apiKey, creds.apiSecret, creds.environment, {
+              symbol: pos.symbol,
+              positionSide: pos.positionSide === "SHORT" ? "SHORT" : "LONG",
+              stopLoss: repairSl,
+              takeProfit: repairTp,
+            });
+            slVerified = slVerified || repaired.stopLossVerified;
+            tpVerified = tpVerified || repaired.takeProfitVerified;
+            if (repaired.stopLossOrderId) slId = repaired.stopLossOrderId;
+            if (repaired.takeProfitOrderId) tpId = repaired.takeProfitOrderId;
+          }
+
+          // Dynamic KEEP TRACKING indicator reassessment
+          if (now - lastAdjAt >= 90_000) {
+            const bars = await binanceClient.getFuturesKlines(pos.symbol, "1h", 75, creds.environment).catch(() => []);
+            if (bars.length >= 25) {
+              const snap = buildTechnicalSnapshot(pos.symbol, bars, 0, pos.notional);
+              const adj = evaluateKeepTrackingAdjustment({
+                positionSide: pos.positionSide === "SHORT" ? "SHORT" : "LONG",
+                entryPrice: pos.entryPrice,
+                currentPrice: pos.markPrice || snap.lastPrice,
+                currentStopLoss: sl,
+                currentTakeProfit: tp,
+                snap,
+              });
+              if (adj.action !== "HOLD" && adj.newStopLoss) {
+                const updated = await binanceClient.updateFuturesProtection(creds.apiKey, creds.apiSecret, creds.environment, {
+                  symbol: pos.symbol,
+                  positionSide: pos.positionSide === "SHORT" ? "SHORT" : "LONG",
+                  stopLoss: adj.newStopLoss,
+                  takeProfit: adj.action === "ADJUST_SL_AND_TP" ? adj.newTakeProfit : undefined,
+                });
+                lastAdjAt = now;
+                if (updated.stopLoss) sl = updated.stopLoss;
+                if (updated.stopLossOrderId) slId = updated.stopLossOrderId;
+                slVerified = updated.stopLossVerified || slVerified;
+                await vault.pushNotification(uid, {
+                  id: `kt-${pos.symbol}-${now}`,
+                  category: "KEEP_TRACKING",
+                  title: `KEEP TRACKING ${pos.symbol} (${pos.positionSide})`,
+                  body: `${adj.ruleTag}: ${adj.reason}`,
+                  symbol: pos.symbol,
+                  createdAtMs: now,
+                });
+              }
+            }
+          }
+        } catch {
+          // Continue monitoring remaining positions on transient error
+        }
+
+        const absQty = Math.abs(pos.positionAmt);
+        const margin = pos.isolatedMargin > 0 ? pos.isolatedMargin : pos.notional / Math.max(1, pos.leverage);
+        nextTracked.push({
+          key,
+          symbol: pos.symbol,
+          positionSide: pos.positionSide === "SHORT" ? "SHORT" : "LONG",
+          leverage: pos.leverage,
+          mode,
+          openedAtMs: existing?.openedAtMs || now,
+          entryPrice: pos.entryPrice || existing?.entryPrice || 0,
+          lastMarkPrice: pos.markPrice || pos.entryPrice,
+          quantity: absQty,
+          notionalUsdt: pos.notional,
+          initialMarginUsdt: margin,
+          lastUnrealizedPnlUsdt: pos.unrealizedProfit,
+          liquidationPrice: pos.liquidationPrice,
+          stopLoss: sl,
+          takeProfit: tp,
+          stopLossOrderId: slId,
+          takeProfitOrderId: tpId,
+          stopLossVerified: slVerified,
+          takeProfitVerified: tpVerified,
+          lastAdjustmentAtMs: lastAdjAt,
+        });
+      }
+
+      // Detect closed positions since last cycle and enqueue detailed notification
+      for (const prev of prevTracked) {
+        if (activeKeys.has(prev.key)) continue;
+        const trades = await binanceClient
+          .getFuturesTrades(creds.apiKey, creds.apiSecret, creds.environment, prev.symbol, 15)
+          .catch(() => []);
+        const recent = trades.filter((t) => t.time >= prev.openedAtMs - 10_000);
+        const latest = recent[recent.length - 1];
+        const exitPx = latest?.price || prev.lastMarkPrice || prev.entryPrice;
+        const isShort = prev.positionSide === "SHORT";
+        const gross =
+          prev.entryPrice > 0 && exitPx > 0
+            ? isShort
+              ? (prev.entryPrice - exitPx) * prev.quantity
+              : (exitPx - prev.entryPrice) * prev.quantity
+            : prev.lastUnrealizedPnlUsdt;
+        const fees =
+          recent.reduce((sum, t) => sum + (t.commission || 0), 0) ||
+          (prev.entryPrice + exitPx) * prev.quantity * 0.0004;
+        const netPnl = gross - fees;
+        const roePct = (netPnl / Math.max(0.01, prev.initialMarginUsdt)) * 100;
+        const closingReason =
+          prev.liquidationPrice > 0 &&
+          ((isShort && exitPx >= prev.liquidationPrice) || (!isShort && exitPx <= prev.liquidationPrice))
+            ? "Exchange Liquidation Triggered"
+            : prev.stopLoss > 0 &&
+              ((isShort && exitPx >= prev.stopLoss * 0.999) || (!isShort && exitPx <= prev.stopLoss * 1.001))
+            ? "Exchange Stop-Loss Triggered"
+            : prev.takeProfit > 0 &&
+              ((isShort && exitPx <= prev.takeProfit * 1.001) || (!isShort && exitPx >= prev.takeProfit * 0.999))
+            ? "Exchange Take-Profit Reached"
+            : "Exchange Position Closed";
+
+        const sign = netPnl >= 0 ? "+" : "";
+        const notif: StoredNotificationEvent = {
+          id: `close-${prev.key}-${now}`,
+          category: "TRADE_CLOSE",
+          title: `Closed ${prev.symbol} ${prev.positionSide} (${sign}${netPnl.toFixed(2)} USDT)`,
+          body: `${closingReason} | Entry ${prev.entryPrice.toFixed(4)} -> Exit ${exitPx.toFixed(4)} | Fees ${fees.toFixed(4)} USDT | ROE ${sign}${roePct.toFixed(2)}%`,
+          symbol: prev.symbol,
+          createdAtMs: now,
+          tradeClose: {
+            symbol: prev.symbol,
+            positionSide: prev.positionSide,
+            leverage: prev.leverage,
+            mode: prev.mode,
+            entryPrice: prev.entryPrice,
+            exitPrice: exitPx,
+            quantity: prev.quantity,
+            netPnlUsdt: Number(netPnl.toFixed(4)),
+            roePct: Number(roePct.toFixed(2)),
+            totalFeesUsdt: Number(fees.toFixed(4)),
+            durationMs: Math.max(1000, now - prev.openedAtMs),
+            closingReason,
+          },
+        };
+        await vault.pushNotification(uid, notif);
+      }
+
+      await vault.saveTrackedPositions(uid, nextTracked);
+      runtime.openPositionsCount = nextTracked.length;
+    } catch {
+      // Non-fatal in cron Keep Tracking
+    }
+  }
+
+  // --- PASS 2: AUTONOMOUS AI MARKET SCAN & ORDER EXECUTION (only when engine RUNNING) ---
+  if (runtime.status !== "RUNNING") {
+    return;
+  }
+  if (!env.GEMINI_API_KEY) {
+    return;
+  }
+
+  const envMode: BinanceEnvironment = mode === "TESTNET" ? "TESTNET" : "MAINNET";
+  if (mode !== "PAPER" && (!creds || creds.environment !== envMode)) {
+    return;
+  }
+
+  try {
+    const requestedSymbols = config.watchlistPairs.slice(0, 10);
+    const [allTickers, fundingList] = await Promise.all([
+      binanceClient.getFutures24hTickers(config.scanAllMarkets ? [] : requestedSymbols, envMode),
+      binanceClient.getFuturesFundingRates([], envMode).catch(() => []),
+    ]);
+    const fundingMap = new Map(fundingList.map((f) => [f.symbol, f.fundingRatePct]));
+    const tickerBySym = new Map(allTickers.map((t) => [t.symbol, t]));
+    const reqSet = new Set(requestedSymbols);
+    const rankedLiquid = [...allTickers]
+      .filter((t) => t.lastPrice > 0 && (reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET"))
+      .sort((a, b) => {
+        const aPin = reqSet.has(a.symbol) ? 1 : 0;
+        const bPin = reqSet.has(b.symbol) ? 1 : 0;
+        if (aPin !== bPin) return bPin - aPin;
+        return (
+          Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10) -
+          Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10)
+        );
+      });
+
+    const pool = (rankedLiquid.length > 0 ? rankedLiquid : allTickers).slice(0, 10);
+    const klines1hMap = new Map<string, OHLCVCandle[]>();
+    const prelimSnapshots = (
+      await Promise.all(
+        pool.map(async (t) => {
+          try {
+            const bars = await binanceClient.getFuturesKlines(t.symbol, "1h", 80, envMode);
+            if (bars.length < 20) return null;
+            klines1hMap.set(t.symbol, bars);
+            return buildTechnicalSnapshot(
+              t.symbol,
+              bars,
+              t.priceChangePercent,
+              t.quoteVolume,
+              "NEUTRAL",
+              fundingMap.get(t.symbol) ?? 0
+            );
+          } catch {
+            return null;
+          }
+        })
+      )
+    ).filter((s): s is TechnicalSnapshot => s !== null);
+
+    if (prelimSnapshots.length === 0) return;
+
+    const topFinalists = [...prelimSnapshots]
+      .sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore))
+      .slice(0, 6);
+    const snapshots = await Promise.all(
+      topFinalists.map(async (s) => {
+        const t = tickerBySym.get(s.symbol);
+        const k1 = klines1hMap.get(s.symbol) || [];
+        const k4 = await binanceClient.getFuturesKlines(s.symbol, "4h", 60, envMode).catch(() => []);
+        const htfBias = k4.length >= 25 ? buildTechnicalSnapshot(s.symbol, k4, s.change24hPct, s.quoteVolume24h).trendBias : "NEUTRAL";
+        return buildTechnicalSnapshot(
+          s.symbol,
+          k1,
+          t?.priceChangePercent ?? s.change24hPct,
+          t?.quoteVolume ?? s.quoteVolume24h,
+          htfBias,
+          fundingMap.get(s.symbol) ?? 0
+        );
+      })
+    );
+
+    const tracked = await vault.getTrackedPositions(uid);
+    const openSymbols = tracked.map((p) => p.symbol);
+
+    let liveAvailBalance: number | undefined;
+    let symbolMinNotional = 5.0;
+    let symbolMinQty = 0.0;
+
+    if (creds && mode !== "PAPER") {
+      const acct = await binanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, creds.environment).catch(() => null);
+      if (acct) {
+        liveAvailBalance = acct.availableBalance;
+        for (const p of acct.positions) {
+          if (!openSymbols.includes(p.symbol)) openSymbols.push(p.symbol);
+        }
+      }
+    }
+
+    const model = GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen");
+    const agent = new GeminiAgentClient(
+      env.GEMINI_API_KEY,
+      (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
+      model
+    );
+    const { decision, modelUsed } = await agent.analyzeMarkets({
+      snapshots: snapshots.length > 0 ? snapshots : prelimSnapshots,
+      allocatedCapitalUsdt: config.allocatedCapitalUsdt,
+      usedCapitalUsdt: runtime.allocatedUsedUsdt,
+      openPositionSymbols: openSymbols,
+      recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
+      minConfidence: config.minConfidence,
+      minRiskRewardRatio: config.minRiskRewardRatio,
+      allowNoTrade: config.allowNoTrade,
+      futuresLeverage: config.futuresLeverage,
+      scannedMarketsCount: allTickers.length,
+      strategyRules: config.strategyRules,
+    });
+
+    if (decision.action === "LONG" || decision.action === "SHORT") {
+      const filters = await binanceClient.getFuturesSymbolFilters(decision.symbol, envMode).catch(() => null);
+      if (filters) {
+        symbolMinNotional = filters.minNotional;
+        symbolMinQty = filters.minQty;
+      }
+    }
+
+    const snapForSymbol =
+      snapshots.find((s) => s.symbol === decision.symbol) ||
+      prelimSnapshots.find((s) => s.symbol === decision.symbol);
+    const strategyFailure = evaluateStrategyRulesDeterministic(
+      decision,
+      config.strategyRules,
+      klines1hMap.get(decision.symbol) || [],
+      snapForSymbol
+    );
+
+    const validation = strategyFailure
+      ? {
+          approved: false,
+          reason: strategyFailure,
+          computedOrderNotionalUsdt: 0,
+          computedQuantity: 0,
+          riskRewardRatio: 0,
+          effectiveLeverage: config.futuresLeverage,
+        }
+      : riskEngine.validateProposal(
+          decision,
+          {
+            allocatedCapitalUsdt: config.allocatedCapitalUsdt,
+            tradingMode: mode,
+            liveModeUnlocked: config.liveModeUnlocked,
+            marketCategory: "FUTURES",
+            futuresLeverage: config.futuresLeverage,
+            maxRiskPerTradePct: config.maxRiskPerTradePct,
+            maxDailyLossPct: config.maxDailyLossPct,
+            maxOpenPositions: config.maxOpenPositions,
+            maxExposurePct: config.maxExposurePct,
+            minRiskRewardRatio: config.minRiskRewardRatio,
+            minNotionalUsdt: symbolMinNotional,
+            minQty: symbolMinQty,
+            liveAvailableBalanceUsdt: liveAvailBalance,
+          },
+          {
+            status: runtime.status,
+            allocatedUsedUsdt: runtime.allocatedUsedUsdt,
+            dailyPnlUsdt: runtime.dailyPnlUsdt,
+            openPositionsCount: openSymbols.length,
+            openSymbols,
+            recentOrderTimestampsMs: runtime.recentOrderTimestampsMs || {},
+          },
+          now
+        );
+
+    runtime.cycleCount += 1;
+    runtime.lastCycleTimestampMs = now;
+
+    if (!validation.approved) {
+      runtime.lastActionSummary = `${decision.action} ${decision.symbol} -> ${validation.reason}`.slice(0, 260);
+      if (validation.reason.includes("INSUFFICIENT BALANCE")) {
+        await vault.pushNotification(uid, {
+          id: `skip-${decision.symbol}-${now}`,
+          category: "ORDER",
+          title: `INSUFFICIENT BALANCE — TRADE SKIPPED (${decision.symbol})`,
+          body: validation.reason,
+          symbol: decision.symbol,
+          createdAtMs: now,
+        });
+      }
+      await vault.saveEngineRuntime(runtime);
+      return;
+    }
+
+    const posSide: "LONG" | "SHORT" = decision.action === "SHORT" || decision.action === "SELL" ? "SHORT" : "LONG";
+    const orderSide: "BUY" | "SELL" = posSide === "SHORT" ? "SELL" : "BUY";
+
+    if (mode !== "PAPER" && creds) {
+      const placed = await binanceClient.placeFuturesOrder(creds.apiKey, creds.apiSecret, creds.environment, {
+        symbol: decision.symbol,
+        side: orderSide,
+        type: "MARKET",
+        quantity: validation.computedQuantity,
+        stopLoss: decision.stopLoss,
+        takeProfit: decision.takeProfit,
+        leverage: validation.effectiveLeverage,
+        marginType: config.futuresMarginType,
+        positionSide: posSide,
+      });
+      await vault.saveDiagnosticExecutionState({
+        userId: uid,
+        orderExecutionReady: placed.executedQty > 0,
+        stopLossVerified: Boolean(placed.stopLossVerified || placed.stopLossOrderId),
+        takeProfitVerified: Boolean(placed.takeProfitVerified || placed.takeProfitOrderId),
+        lastOrderId: placed.orderId,
+        lastOrderSymbol: decision.symbol,
+        lastOrderCheckAtMs: now,
+        lastFailureComponent: placed.bracketWarning ? "BINANCE_BRACKET_SL_TP" : undefined,
+        lastErrorMessage: placed.bracketWarning,
+      });
+
+      const trackedPos: StoredTrackedPosition = {
+        key: `${decision.symbol}_${posSide}`,
+        symbol: decision.symbol,
+        positionSide: posSide,
+        leverage: validation.effectiveLeverage,
+        mode,
+        openedAtMs: now,
+        entryPrice: placed.avgFillPrice || decision.entryPrice,
+        lastMarkPrice: placed.avgFillPrice || decision.entryPrice,
+        quantity: placed.executedQty,
+        notionalUsdt: placed.cummulativeQuoteQty || validation.computedOrderNotionalUsdt,
+        initialMarginUsdt: (placed.cummulativeQuoteQty || validation.computedOrderNotionalUsdt) / validation.effectiveLeverage,
+        lastUnrealizedPnlUsdt: 0,
+        liquidationPrice: 0,
+        stopLoss: decision.stopLoss,
+        takeProfit: decision.takeProfit,
+        stopLossOrderId: placed.stopLossOrderId,
+        takeProfitOrderId: placed.takeProfitOrderId,
+        stopLossVerified: Boolean(placed.stopLossVerified),
+        takeProfitVerified: Boolean(placed.takeProfitVerified),
+        lastAdjustmentAtMs: now,
+      };
+      await vault.saveTrackedPositions(uid, [trackedPos, ...tracked.filter((t) => t.key !== trackedPos.key)]);
+      runtime.recentOrderTimestampsMs = {
+        ...(runtime.recentOrderTimestampsMs || {}),
+        [decision.symbol]: now,
+      };
+      runtime.openPositionsCount = openSymbols.length + 1;
+      runtime.lastActionSummary = `Cron ${mode} ${posSide} ${validation.effectiveLeverage}x ${decision.symbol} (ID ${placed.orderId}) via ${modelUsed}`;
+      await vault.pushNotification(uid, {
+        id: `cron-ord-${placed.orderId}-${now}`,
+        category: "ORDER",
+        title: `Autonomous ${mode} ${posSide} ${validation.effectiveLeverage}x: ${decision.symbol}`,
+        body: `Fill ${(placed.avgFillPrice || decision.entryPrice).toFixed(4)} | Qty ${placed.executedQty} | SL Verified=${placed.stopLossVerified ? "YES" : "NO"} | TP Verified=${placed.takeProfitVerified ? "YES" : "NO"}`,
+        symbol: decision.symbol,
+        createdAtMs: now,
+      });
+    } else {
+      runtime.recentOrderTimestampsMs = {
+        ...(runtime.recentOrderTimestampsMs || {}),
+        [decision.symbol]: now,
+      };
+      runtime.lastActionSummary = `Cron PAPER ${posSide} ${validation.effectiveLeverage}x ${decision.symbol} @ ${decision.entryPrice} via ${modelUsed}`;
+    }
+
+    await vault.saveEngineRuntime(runtime);
+  } catch (err) {
+    const info = extractBinanceErrorDetails(err);
+    await vault.saveDiagnosticExecutionState({
+      userId: uid,
+      orderExecutionReady: false,
+      stopLossVerified: false,
+      takeProfitVerified: false,
+      lastOrderCheckAtMs: Date.now(),
+      lastFailureComponent: info.component,
+      lastHttpStatus: info.httpStatus,
+      lastBinanceCode: info.binanceCode,
+      lastErrorMessage: info.message,
+    });
+    runtime.lastActionSummary = `Cron warning (${info.component}): ${info.message}`.slice(0, 260);
+    await vault.saveEngineRuntime(runtime);
+  }
 }
 
 export default {
@@ -147,6 +894,7 @@ export default {
         model: GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen"),
         kvBound: Boolean(env.NEMOTRADE_KV),
         binanceSecretsConfigured: Boolean(env.BINANCE_API_KEY && env.BINANCE_API_SECRET),
+        geminiConfigured: Boolean(env.GEMINI_API_KEY),
         timestamp: new Date().toISOString(),
       });
     }
@@ -156,7 +904,7 @@ export default {
     const isSensitiveMutation = method === "POST" || method === "DELETE";
     const limitResult = rateLimiter.check(
       `${clientIp}:${isSensitiveMutation ? "write" : "read"}`,
-      isSensitiveMutation ? 24 : 100,
+      isSensitiveMutation ? 30 : 120,
       60_000
     );
     if (!limitResult.allowed) {
@@ -182,6 +930,7 @@ export default {
     }
 
     const vault = new FreePlanStorageVault(env);
+    await vault.registerActiveUser(uid);
 
     try {
       // --- Public Binance USD-M Futures Market Data Proxy ---
@@ -245,13 +994,241 @@ export default {
         return jsonResponse(request, env, 200, { market: "FUTURES", rates });
       }
 
-      // --- Binance Futures Connectivity Diagnostics & Exchange Info ---
-      if (method === "GET" && path === "/api/binance/diagnostics") {
+      // --- 10-Point Structured Diagnostics ---
+      if (method === "GET" && (path === "/api/binance/diagnostics" || path === "/api/v1/diagnostics")) {
+        const creds = await vault.getCredentials(uid);
+        const requestedEnv = url.searchParams.get("env");
         const binEnv: BinanceEnvironment =
-          url.searchParams.get("env") === "TESTNET" ? "TESTNET" : "MAINNET";
-        const hosts = await binanceClient.diagnoseConnectivity(binEnv);
+          requestedEnv === "TESTNET"
+            ? "TESTNET"
+            : requestedEnv === "MAINNET"
+            ? "MAINNET"
+            : creds?.environment || "MAINNET";
+
+        const [hosts, geminiCheck, diagExec, engineCfg, engineRuntime, tracked] = await Promise.all([
+          binanceClient.diagnoseConnectivity(binEnv),
+          (async () => {
+            const model = GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen");
+            const agent = new GeminiAgentClient(
+              (env.GEMINI_API_KEY || "").trim(),
+              (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
+              model
+            );
+            return agent.testConnectivity();
+          })(),
+          vault.getDiagnosticExecutionState(uid),
+          vault.getEngineConfig(uid),
+          vault.getEngineRuntime(uid),
+          vault.getTrackedPositions(uid),
+        ]);
+
         const anyGeo451 = hosts.some((h) => h.geoRestricted451);
+        const anyWaf403 = hosts.some((h) => h.httpStatus === 403);
         const tradingReachable = hosts.some((h) => h.ok);
+
+        let authOk = false;
+        let futuresEnabled = false;
+        let balanceOk = false;
+        let authHttp = 0;
+        let authCode: number | null = null;
+        let authMessage = "No Binance USD-M Futures API credentials configured.";
+        let authAction = "Link your Binance USD-M Futures API Key & Secret in Binance Connection.";
+        let availBalance = 0;
+        let hasLivePositions = false;
+        let liveHasSl = false;
+        let liveHasTp = false;
+
+        if (creds) {
+          try {
+            const ver = await binanceClient.verifyFuturesAccountAndPermissions(
+              creds.apiKey,
+              creds.apiSecret,
+              creds.environment
+            );
+            authOk = ver.restrictions.withdrawalsDisabled;
+            futuresEnabled = ver.restrictions.futuresEnabled && ver.restrictions.withdrawalsDisabled;
+            balanceOk = ver.canTrade;
+            availBalance = ver.futuresAccount.availableBalance;
+            authHttp = 200;
+            authMessage = `Authenticated ${creds.environment} • Futures=${futuresEnabled ? "ENABLED" : "DISABLED"} • Avail $${availBalance.toFixed(2)} USDT`;
+            authAction = futuresEnabled ? "Ready" : (ver.restrictions.futuresRestrictionReason || "Enable Futures permission in Binance API settings.");
+
+            if (ver.futuresAccount.positions.length > 0) {
+              hasLivePositions = true;
+              const orders = await binanceClient.getFuturesOpenOrders(creds.apiKey, creds.apiSecret, creds.environment).catch(() => []);
+              liveHasSl = orders.some((o) => o.type.toUpperCase().includes("STOP") && !o.type.toUpperCase().includes("TAKE_PROFIT"));
+              liveHasTp = orders.some((o) => o.type.toUpperCase().includes("TAKE_PROFIT"));
+            }
+          } catch (err) {
+            const info = extractBinanceErrorDetails(err);
+            authHttp = info.httpStatus;
+            authCode = info.binanceCode;
+            authMessage = info.message;
+            authAction = info.recommendedAction || "Check API key, permissions, and Cloudflare Edge WAF status.";
+          }
+        }
+
+        const slOk = hasLivePositions ? liveHasSl : diagExec.stopLossVerified;
+        const tpOk = hasLivePositions ? liveHasTp : diagExec.takeProfitVerified;
+
+        const checks: DiagnosticCheckItem[] = [
+          {
+            key: "GEMINI_CONNECTED",
+            label: "GEMINI_CONNECTED",
+            ok: geminiCheck.ok,
+            status: geminiCheck.ok ? "PASS" : "FAIL",
+            component: "GEMINI_AI_ENGINE",
+            httpStatus: geminiCheck.ok ? 200 : 502,
+            binanceCode: null,
+            message: geminiCheck.message,
+            recommendedAction: geminiCheck.ok
+              ? "Ready"
+              : "Configure valid GEMINI_API_KEY in Cloudflare Worker Secrets.",
+          },
+          {
+            key: "CLOUDFLARE_CONNECTED",
+            label: "CLOUDFLARE_CONNECTED",
+            ok: true,
+            status: "PASS",
+            component: "CLOUDFLARE_WORKER",
+            httpStatus: 200,
+            binanceCode: null,
+            message: `Worker OK • PoP ${(request as Request & { cf?: { colo?: string } }).cf?.colo || "EDGE"} • KV=${env.NEMOTRADE_KV ? "Bound" : "Ephemeral"}`,
+            recommendedAction: env.NEMOTRADE_KV
+              ? "Ready"
+              : "Bind NEMOTRADE_KV namespace for durable cron Keep Tracking persistence.",
+          },
+          {
+            key: "BINANCE_AUTHENTICATED",
+            label: "BINANCE_AUTHENTICATED",
+            ok: authOk,
+            status: authOk ? "PASS" : anyWaf403 && creds ? "WARN" : "FAIL",
+            component: "BINANCE_AUTH",
+            httpStatus: authHttp || (anyWaf403 ? 403 : 0),
+            binanceCode: authCode,
+            message: authMessage,
+            recommendedAction: authAction,
+          },
+          {
+            key: "FUTURES_PERMISSION_ENABLED",
+            label: "FUTURES_PERMISSION_ENABLED",
+            ok: futuresEnabled,
+            status: futuresEnabled ? "PASS" : anyWaf403 && creds ? "WARN" : "FAIL",
+            component: "BINANCE_FUTURES_PERMISSIONS",
+            httpStatus: futuresEnabled ? 200 : authHttp,
+            binanceCode: authCode,
+            message: futuresEnabled
+              ? `USD-M Futures trading verified (${creds?.environment}); withdrawals disabled.`
+              : authMessage,
+            recommendedAction: futuresEnabled
+              ? "Ready"
+              : "Enable 'Futures' and disable 'Withdrawals' on your Binance API key.",
+          },
+          {
+            key: "ACCOUNT_BALANCE_SYNCED",
+            label: "ACCOUNT_BALANCE_SYNCED",
+            ok: balanceOk,
+            status: balanceOk ? "PASS" : anyWaf403 && creds ? "WARN" : "FAIL",
+            component: "BINANCE_FUTURES_ACCOUNT",
+            httpStatus: balanceOk ? 200 : authHttp,
+            binanceCode: authCode,
+            message: balanceOk
+              ? `Available Futures balance: $${availBalance.toFixed(4)} USDT`
+              : "Could not sync Futures USDT balance from Worker.",
+            recommendedAction: balanceOk
+              ? availBalance < 1.0
+                ? "Deposit USDT or switch to PAPER / TESTNET."
+                : "Ready"
+              : "Re-save Binance API Key in Android Binance Connection for direct device sync fallback.",
+          },
+          {
+            key: "MARKET_DATA_CONNECTED",
+            label: "MARKET_DATA_CONNECTED",
+            ok: tradingReachable,
+            status: tradingReachable ? "PASS" : "WARN",
+            component: "BINANCE_MARKET_DATA",
+            httpStatus: hosts[0]?.httpStatus || 0,
+            binanceCode: null,
+            message: tradingReachable
+              ? `Worker reached ${binEnv} USD-M Futures market endpoints.`
+              : `Worker PoP hit HTTP ${anyGeo451 ? 451 : anyWaf403 ? 403 : 502}; device-direct market telemetry available.`,
+            recommendedAction: tradingReachable
+              ? "Ready"
+              : "Android device automatically supplies market snapshots directly to Worker Gemini AI.",
+          },
+          {
+            key: "ORDER_EXECUTION_READY",
+            label: "ORDER_EXECUTION_READY",
+            ok: futuresEnabled && (tradingReachable || diagExec.orderExecutionReady),
+            status:
+              futuresEnabled && availBalance > 0
+                ? "PASS"
+                : anyWaf403 && creds
+                ? "WARN"
+                : "FAIL",
+            component: diagExec.lastFailureComponent || "BINANCE_ORDER_ENGINE",
+            httpStatus: diagExec.lastHttpStatus ?? (futuresEnabled ? 200 : authHttp),
+            binanceCode: diagExec.lastBinanceCode ?? authCode,
+            message: diagExec.lastErrorMessage
+              ? diagExec.lastErrorMessage
+              : futuresEnabled
+              ? `12-step Futures order verifier active (${creds?.environment}; Hedge/One-Way + Multi-Assets auto-detected).`
+              : "Order execution blocked until Binance USD-M Futures auth succeeds.",
+            recommendedAction: futuresEnabled
+              ? "Ready"
+              : "Save API key on device for direct Edge-WAF bypass execution if Worker hits HTTP 403.",
+          },
+          {
+            key: "STOP_LOSS_VERIFIED",
+            label: "STOP_LOSS_VERIFIED",
+            ok: slOk,
+            status: slOk ? "PASS" : "WARN",
+            component: "BINANCE_BRACKET_SL",
+            httpStatus: slOk ? 200 : diagExec.lastHttpStatus || 0,
+            binanceCode: diagExec.lastBinanceCode ?? null,
+            message: slOk
+              ? "STOP_MARKET closePosition=true order verified in Binance openOrders."
+              : "No active/verified STOP_MARKET bracket recorded yet (verified automatically on next live/testnet order).",
+            recommendedAction: slOk ? "Ready" : "Place a Futures order with SL or keep an open SL bracket.",
+          },
+          {
+            key: "TAKE_PROFIT_VERIFIED",
+            label: "TAKE_PROFIT_VERIFIED",
+            ok: tpOk,
+            status: tpOk ? "PASS" : "WARN",
+            component: "BINANCE_BRACKET_TP",
+            httpStatus: tpOk ? 200 : diagExec.lastHttpStatus || 0,
+            binanceCode: diagExec.lastBinanceCode ?? null,
+            message: tpOk
+              ? "TAKE_PROFIT_MARKET closePosition=true order verified in Binance openOrders."
+              : "No active/verified TAKE_PROFIT_MARKET bracket recorded yet (verified automatically on next live/testnet order).",
+            recommendedAction: tpOk ? "Ready" : "Place a Futures order with TP or keep an open TP bracket.",
+          },
+          {
+            key: "KEEP_TRACKING_ACTIVE",
+            label: "KEEP_TRACKING_ACTIVE",
+            ok: engineCfg.keepTrackingEnabled,
+            status: engineCfg.keepTrackingEnabled ? "PASS" : "WARN",
+            component: "KEEP_TRACKING_ENGINE",
+            httpStatus: 200,
+            binanceCode: null,
+            message: engineCfg.keepTrackingEnabled
+              ? `Keep Tracking ENABLED (Engine=${engineRuntime.status}, Tracked=${tracked.length}, Cron=*/5m).`
+              : "Keep Tracking is currently paused in user config.",
+            recommendedAction: engineCfg.keepTrackingEnabled
+              ? "Ready"
+              : "Enable KEEP TRACKING on Home or Risk Management.",
+          },
+        ];
+
+        const criticalFail = checks.some(
+          (c) =>
+            c.status === "FAIL" &&
+            (c.key === "GEMINI_CONNECTED" ||
+              c.key === "CLOUDFLARE_CONNECTED" ||
+              c.key === "BINANCE_AUTHENTICATED")
+        );
+
         return jsonResponse(request, env, 200, {
           environment: binEnv,
           market: "FUTURES",
@@ -259,6 +1236,9 @@ export default {
           cloudflareCountry: (request as Request & { cf?: { country?: string } }).cf?.country || "UNKNOWN",
           tradingReachable,
           geoRestrictedDetected: anyGeo451,
+          overallReady: !criticalFail && geminiCheck.ok,
+          summary: `${checks.filter((c) => c.status === "PASS").length}/10 checks passed`,
+          checks,
           hosts,
         });
       }
@@ -301,6 +1281,7 @@ export default {
           });
         }
 
+        const dualSidePosition = await binanceClient.getPositionMode(apiKey, apiSecret, environment).catch(() => false);
         const status = await vault.saveEncryptedCredentials(
           uid,
           apiKey,
@@ -309,7 +1290,9 @@ export default {
           verification.balances.length,
           true,
           verification.futuresAccount.totalWalletBalance,
-          verification.futuresAccount.availableBalance
+          verification.futuresAccount.availableBalance,
+          dualSidePosition,
+          verification.futuresAccount.multiAssetsMargin
         );
         return jsonResponse(request, env, 200, {
           connected: true,
@@ -318,6 +1301,7 @@ export default {
           balances: verification.balances,
           futuresAccount: verification.futuresAccount,
           restrictions: verification.restrictions,
+          dualSidePosition,
           storageBackend: status.storageBackend,
         });
       }
@@ -343,6 +1327,15 @@ export default {
           creds.apiSecret,
           creds.environment
         );
+        await vault.updateStatusSnapshot(uid, {
+          connected: true,
+          environment: creds.environment,
+          futuresPermissionVerified: verification.restrictions.futuresEnabled,
+          withdrawalsDisabledVerified: verification.restrictions.withdrawalsDisabled,
+          walletBalanceUsdt: Number(verification.futuresAccount.totalWalletBalance.toFixed(4)),
+          availableMarginUsdt: Number(verification.futuresAccount.availableBalance.toFixed(4)),
+          multiAssetsMargin: verification.futuresAccount.multiAssetsMargin,
+        });
         return jsonResponse(request, env, 200, {
           environment: creds.environment,
           canTrade: verification.canTrade,
@@ -417,6 +1410,32 @@ export default {
           stopLoss,
           takeProfit,
         });
+
+        const tracked = await vault.getTrackedPositions(uid);
+        const key = `${symbol}_${positionSide}`;
+        const nextTracked = tracked.map((p) =>
+          p.key === key
+            ? {
+                ...p,
+                stopLoss: protection.stopLoss ?? p.stopLoss,
+                takeProfit: protection.takeProfit ?? p.takeProfit,
+                stopLossOrderId: protection.stopLossOrderId ?? p.stopLossOrderId,
+                takeProfitOrderId: protection.takeProfitOrderId ?? p.takeProfitOrderId,
+                stopLossVerified: protection.stopLossVerified || p.stopLossVerified,
+                takeProfitVerified: protection.takeProfitVerified || p.takeProfitVerified,
+                lastAdjustmentAtMs: Date.now(),
+              }
+            : p
+        );
+        await vault.saveTrackedPositions(uid, nextTracked);
+        const diag = await vault.getDiagnosticExecutionState(uid);
+        await vault.saveDiagnosticExecutionState({
+          ...diag,
+          stopLossVerified: protection.stopLossVerified || diag.stopLossVerified,
+          takeProfitVerified: protection.takeProfitVerified || diag.takeProfitVerified,
+          lastOrderCheckAtMs: Date.now(),
+        });
+
         return jsonResponse(request, env, 200, {
           environment: creds.environment,
           marketCategory: "FUTURES",
@@ -463,7 +1482,8 @@ export default {
 
         let quantity = Number(body.quantity || 0);
         const notionalUsdt = Number(body.notionalUsdt || 0);
-        const minNotional = 5;
+        const filters = await binanceClient.getFuturesSymbolFilters(symbol, creds.environment).catch(() => null);
+        const minNotional = filters?.minNotional ?? 5;
         const price = body.price !== undefined && Number(body.price) > 0 ? Number(body.price) : undefined;
         const stopPrice = body.stopPrice !== undefined && Number(body.stopPrice) > 0 ? Number(body.stopPrice) : undefined;
         const stopLoss = body.stopLoss !== undefined && Number(body.stopLoss) > 0 ? Number(body.stopLoss) : undefined;
@@ -471,15 +1491,29 @@ export default {
         const leverage = Math.min(20, Math.max(1, Math.round(Number(body.leverage || 5))));
         const marginType = body.marginType === "CROSSED" ? "CROSSED" : "ISOLATED";
         const reduceOnly = body.reduceOnly === true;
+        const positionSide =
+          String(body.positionSide || "").toUpperCase() === "SHORT"
+            ? "SHORT"
+            : String(body.positionSide || "").toUpperCase() === "LONG"
+            ? "LONG"
+            : undefined;
 
-        if ((!Number.isFinite(quantity) || quantity <= 0) && Number.isFinite(notionalUsdt) && notionalUsdt >= minNotional) {
+        if ((!Number.isFinite(quantity) || quantity <= 0) && Number.isFinite(notionalUsdt) && notionalUsdt > 0) {
+          if (!reduceOnly && notionalUsdt < minNotional) {
+            return jsonResponse(request, env, 400, {
+              error: `INSUFFICIENT BALANCE — TRADE SKIPPED (Order notional $${notionalUsdt.toFixed(2)} below Binance MIN_NOTIONAL $${minNotional} for ${symbol}).`,
+              component: "BINANCE_ORDER_ENGINE",
+              binanceCode: -4164,
+            });
+          }
           const refPrice =
             price || (await binanceClient.getFutures24hTickers([symbol], creds.environment))[0]?.lastPrice || 0;
           if (refPrice > 0) quantity = notionalUsdt / refPrice;
         }
         if (!Number.isFinite(quantity) || quantity <= 0) {
           return jsonResponse(request, env, 400, {
-            error: `Provide positive quantity or Futures notionalUsdt >= ${minNotional}.`,
+            error: `INSUFFICIENT BALANCE — TRADE SKIPPED (Provide positive quantity or Futures notionalUsdt >= ${minNotional}).`,
+            component: "BINANCE_ORDER_ENGINE",
           });
         }
 
@@ -495,24 +1529,89 @@ export default {
           return jsonResponse(request, env, 403, { error: "Binance key does not have USD-M Futures enabled." });
         }
 
-        const result = await binanceClient.placeFuturesOrder(creds.apiKey, creds.apiSecret, creds.environment, {
-          symbol,
-          side,
-          type: type as "MARKET" | "LIMIT" | "STOP_LOSS_LIMIT" | "STOP" | "STOP_MARKET" | "TAKE_PROFIT_MARKET",
-          quantity,
-          price,
-          stopPrice,
-          stopLoss,
-          takeProfit,
-          leverage,
-          marginType,
-          reduceOnly,
-        });
-        return jsonResponse(request, env, 200, {
-          environment: creds.environment,
-          marketCategory: "FUTURES",
-          order: result,
-        });
+        try {
+          const result = await binanceClient.placeFuturesOrder(creds.apiKey, creds.apiSecret, creds.environment, {
+            symbol,
+            side,
+            type: type as "MARKET" | "LIMIT" | "STOP_LOSS_LIMIT" | "STOP" | "STOP_MARKET" | "TAKE_PROFIT_MARKET",
+            quantity,
+            price,
+            stopPrice,
+            stopLoss,
+            takeProfit,
+            leverage,
+            marginType,
+            reduceOnly,
+            positionSide,
+          });
+
+          const resolvedPosSide: "LONG" | "SHORT" =
+            result.positionSide === "SHORT" || (!reduceOnly && side === "SELL") || (reduceOnly && side === "BUY")
+              ? "SHORT"
+              : "LONG";
+          await vault.saveDiagnosticExecutionState({
+            userId: uid,
+            orderExecutionReady: true,
+            stopLossVerified: Boolean(result.stopLossVerified || result.stopLossOrderId),
+            takeProfitVerified: Boolean(result.takeProfitVerified || result.takeProfitOrderId),
+            lastOrderId: result.orderId,
+            lastOrderSymbol: symbol,
+            lastOrderCheckAtMs: Date.now(),
+            lastFailureComponent: result.bracketWarning ? "BINANCE_BRACKET_SL_TP" : undefined,
+            lastErrorMessage: result.bracketWarning,
+          });
+
+          const existingTracked = await vault.getTrackedPositions(uid);
+          const posKey = `${symbol}_${resolvedPosSide}`;
+          if (reduceOnly) {
+            await vault.saveTrackedPositions(uid, existingTracked.filter((t) => t.key !== posKey));
+          } else if (result.executedQty > 0) {
+            const newTracked: StoredTrackedPosition = {
+              key: posKey,
+              symbol,
+              positionSide: resolvedPosSide,
+              leverage,
+              mode: creds.environment === "MAINNET" ? "LIVE" : "TESTNET",
+              openedAtMs: Date.now(),
+              entryPrice: result.avgFillPrice || result.price || price || 0,
+              lastMarkPrice: result.avgFillPrice || result.price || price || 0,
+              quantity: result.executedQty,
+              notionalUsdt: result.cummulativeQuoteQty || notionalUsdt,
+              initialMarginUsdt: (result.cummulativeQuoteQty || notionalUsdt) / leverage,
+              lastUnrealizedPnlUsdt: 0,
+              liquidationPrice: 0,
+              stopLoss: stopLoss || 0,
+              takeProfit: takeProfit || 0,
+              stopLossOrderId: result.stopLossOrderId,
+              takeProfitOrderId: result.takeProfitOrderId,
+              stopLossVerified: Boolean(result.stopLossVerified),
+              takeProfitVerified: Boolean(result.takeProfitVerified),
+              lastAdjustmentAtMs: Date.now(),
+            };
+            await vault.saveTrackedPositions(uid, [newTracked, ...existingTracked.filter((t) => t.key !== posKey)]);
+          }
+
+          return jsonResponse(request, env, 200, {
+            environment: creds.environment,
+            marketCategory: "FUTURES",
+            order: result,
+          });
+        } catch (orderErr) {
+          const info = extractBinanceErrorDetails(orderErr);
+          await vault.saveDiagnosticExecutionState({
+            userId: uid,
+            orderExecutionReady: false,
+            stopLossVerified: false,
+            takeProfitVerified: false,
+            lastOrderSymbol: symbol,
+            lastOrderCheckAtMs: Date.now(),
+            lastFailureComponent: info.component,
+            lastHttpStatus: info.httpStatus,
+            lastBinanceCode: info.binanceCode,
+            lastErrorMessage: info.message,
+          });
+          throw orderErr;
+        }
       }
 
       if (method === "DELETE" && path === "/api/binance/order") {
@@ -610,7 +1709,7 @@ export default {
       }
 
       if (method === "POST" && path === "/api/v1/ai/analyze-now") {
-        const body = await readJsonBody(request);
+        const body = await readJsonBody(request, 256 * 1024);
         const requestedSymbols: string[] = Array.isArray(body.symbols)
           ? body.symbols.map((s) => validateSymbol(s)).slice(0, 12)
           : ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
@@ -622,20 +1721,7 @@ export default {
         const openPositionSymbols = Array.isArray(body.openPositionSymbols)
           ? body.openPositionSymbols.map((s) => String(s).toUpperCase())
           : [];
-        const strategyRules: StrategyRulePromptDto[] = Array.isArray(body.strategyRules)
-          ? body.strategyRules
-              .filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null)
-              .map((r) => ({
-                name: String(r.name || "Custom Strategy").slice(0, 60),
-                symbol: String(r.symbol || "ALL").toUpperCase(),
-                timeframe: String(r.timeframe || "1h"),
-                fastEma: Math.min(50, Math.max(2, Math.round(Number(r.fastEma || 9)))),
-                slowEma: Math.min(200, Math.max(5, Math.round(Number(r.slowEma || 21)))),
-                rsiBuyMax: Math.min(90, Math.max(20, Number(r.rsiBuyMax || 68))),
-                requireMacd: r.requireMacd !== false,
-                requireVwap: r.requireVwap === true,
-              }))
-          : [];
+        const strategyRules: StrategyRulePromptDto[] = parseStrategyRules(body.strategyRules);
 
         const runtime = await vault.getEngineRuntime(uid);
         const requestedMode =
@@ -650,77 +1736,90 @@ export default {
             : "STOPPED";
         const envMode: BinanceEnvironment = requestedMode === "TESTNET" ? "TESTNET" : "MAINNET";
 
-        // Discover all active liquid USD-M Perpetual tickers (1 subrequest) + funding rates (1 subrequest)
-        const [allTickers, fundingList] = await Promise.all([
-          binanceClient.getFutures24hTickers(scanAllMarkets ? [] : requestedSymbols, envMode),
-          binanceClient.getFuturesFundingRates([], envMode).catch(() => []),
-        ]);
-        const fundingMap = new Map(fundingList.map((f) => [f.symbol, f.fundingRatePct]));
-        const tickerBySym = new Map(allTickers.map((t) => [t.symbol, t]));
-
-        const reqSet = new Set(requestedSymbols);
-        const rankedLiquid = [...allTickers]
-          .filter((t) => t.lastPrice > 0 && (reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET"))
-          .sort((a, b) => {
-            const aPin = reqSet.has(a.symbol) ? 1 : 0;
-            const bPin = reqSet.has(b.symbol) ? 1 : 0;
-            if (aPin !== bPin) return bPin - aPin;
-            const scoreA = Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10);
-            const scoreB = Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10);
-            return scoreB - scoreA;
-          });
-
-        // Stay well within Cloudflare Worker 50-subrequest limit: 14 x 1h klines + 6 x 4h klines
-        const stage1Pool = rankedLiquid.slice(0, 14);
-        const finalPool = stage1Pool.length > 0 ? stage1Pool : allTickers.slice(0, 6);
-
+        // Support direct device marketSnapshots fallback when Cloudflare PoP hits Binance 403/451
+        const clientSnapshots = parseClientSnapshots(body.marketSnapshots);
+        let finalSnapshots: TechnicalSnapshot[] = [];
+        let prelimSnapshots: TechnicalSnapshot[] = [];
+        let scannedCount = Number(body.scannedMarketsCount || 0);
+        let deepCount = 0;
         const klines1hMap = new Map<string, OHLCVCandle[]>();
-        const prelimSnapshots = (
-          await Promise.all(
-            finalPool.map(async (t) => {
-              try {
-                const klines1h = await binanceClient.getFuturesKlines(t.symbol, "1h", 80, envMode);
-                if (klines1h.length < 20) return null;
-                klines1hMap.set(t.symbol, klines1h);
-                return buildTechnicalSnapshot(
-                  t.symbol,
-                  klines1h,
-                  t.priceChangePercent,
-                  t.quoteVolume,
-                  "NEUTRAL",
-                  fundingMap.get(t.symbol) ?? 0
-                );
-              } catch {
-                return null;
-              }
+
+        if (clientSnapshots.length > 0) {
+          finalSnapshots = clientSnapshots;
+          prelimSnapshots = clientSnapshots;
+          scannedCount = Math.max(scannedCount, clientSnapshots.length);
+          deepCount = clientSnapshots.length;
+        } else {
+          const [allTickers, fundingList] = await Promise.all([
+            binanceClient.getFutures24hTickers(scanAllMarkets ? [] : requestedSymbols, envMode),
+            binanceClient.getFuturesFundingRates([], envMode).catch(() => []),
+          ]);
+          const fundingMap = new Map(fundingList.map((f) => [f.symbol, f.fundingRatePct]));
+          const tickerBySym = new Map(allTickers.map((t) => [t.symbol, t]));
+
+          const reqSet = new Set(requestedSymbols);
+          const rankedLiquid = [...allTickers]
+            .filter((t) => t.lastPrice > 0 && (reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET"))
+            .sort((a, b) => {
+              const aPin = reqSet.has(a.symbol) ? 1 : 0;
+              const bPin = reqSet.has(b.symbol) ? 1 : 0;
+              if (aPin !== bPin) return bPin - aPin;
+              const scoreA = Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10);
+              const scoreB = Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10);
+              return scoreB - scoreA;
+            });
+
+          const stage1Pool = rankedLiquid.slice(0, 14);
+          const finalPool = stage1Pool.length > 0 ? stage1Pool : allTickers.slice(0, 6);
+          scannedCount = allTickers.length;
+          deepCount = finalPool.length;
+
+          prelimSnapshots = (
+            await Promise.all(
+              finalPool.map(async (t) => {
+                try {
+                  const klines1h = await binanceClient.getFuturesKlines(t.symbol, "1h", 80, envMode);
+                  if (klines1h.length < 20) return null;
+                  klines1hMap.set(t.symbol, klines1h);
+                  return buildTechnicalSnapshot(
+                    t.symbol,
+                    klines1h,
+                    t.priceChangePercent,
+                    t.quoteVolume,
+                    "NEUTRAL",
+                    fundingMap.get(t.symbol) ?? 0
+                  );
+                } catch {
+                  return null;
+                }
+              })
+            )
+          ).filter((s): s is TechnicalSnapshot => s !== null);
+
+          const topFinalists = [...prelimSnapshots]
+            .sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore))
+            .slice(0, 6);
+
+          finalSnapshots = await Promise.all(
+            topFinalists.map(async (s) => {
+              const t = tickerBySym.get(s.symbol);
+              const klines1h = klines1hMap.get(s.symbol) || [];
+              const klines4h = await binanceClient.getFuturesKlines(s.symbol, "4h", 60, envMode).catch(() => []);
+              const htfBias =
+                klines4h.length >= 25
+                  ? buildTechnicalSnapshot(s.symbol, klines4h, s.change24hPct, s.quoteVolume24h).trendBias
+                  : "NEUTRAL";
+              return buildTechnicalSnapshot(
+                s.symbol,
+                klines1h,
+                t?.priceChangePercent ?? s.change24hPct,
+                t?.quoteVolume ?? s.quoteVolume24h,
+                htfBias,
+                fundingMap.get(s.symbol) ?? 0
+              );
             })
-          )
-        ).filter((s): s is NonNullable<typeof s> => s !== null);
-
-        // Fetch 4h HTF confluence for the top 6 highest-conviction candidates
-        const topFinalists = [...prelimSnapshots]
-          .sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore))
-          .slice(0, 6);
-
-        const snapshots = await Promise.all(
-          topFinalists.map(async (s) => {
-            const t = tickerBySym.get(s.symbol);
-            const klines1h = klines1hMap.get(s.symbol) || [];
-            const klines4h = await binanceClient.getFuturesKlines(s.symbol, "4h", 60, envMode).catch(() => []);
-            const htfBias =
-              klines4h.length >= 25
-                ? buildTechnicalSnapshot(s.symbol, klines4h, s.change24hPct, s.quoteVolume24h).trendBias
-                : "NEUTRAL";
-            return buildTechnicalSnapshot(
-              s.symbol,
-              klines1h,
-              t?.priceChangePercent ?? s.change24hPct,
-              t?.quoteVolume ?? s.quoteVolume24h,
-              htfBias,
-              fundingMap.get(s.symbol) ?? 0
-            );
-          })
-        );
+          );
+        }
 
         const model = GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen");
         const agent = new GeminiAgentClient(
@@ -729,7 +1828,7 @@ export default {
           model
         );
         const { decision, modelUsed } = await agent.analyzeMarkets({
-          snapshots: snapshots.length > 0 ? snapshots : prelimSnapshots,
+          snapshots: finalSnapshots.length > 0 ? finalSnapshots : prelimSnapshots,
           allocatedCapitalUsdt,
           usedCapitalUsdt: runtime.allocatedUsedUsdt,
           openPositionSymbols,
@@ -738,43 +1837,27 @@ export default {
           minRiskRewardRatio,
           allowNoTrade: body.allowNoTrade !== false,
           futuresLeverage,
-          scannedMarketsCount: allTickers.length,
+          scannedMarketsCount: scannedCount,
           strategyRules,
         });
 
-        // Deterministic strategy condition verification when active strategy rules are supplied
-        let strategyGateFailure: string | null = null;
-        const isDirectional = decision.action === "LONG" || decision.action === "SHORT";
-        if (isDirectional && strategyRules.length > 0) {
-          const applicable = strategyRules.filter((r) => r.symbol === decision.symbol || r.symbol === "ALL");
-          const rulesToCheck = applicable.length > 0 ? applicable : strategyRules;
-          const candlesForSymbol = klines1hMap.get(decision.symbol) || [];
-          const snapForSymbol = snapshots.find((s) => s.symbol === decision.symbol) || prelimSnapshots.find((s) => s.symbol === decision.symbol);
-          if (candlesForSymbol.length >= 20 && snapForSymbol) {
-            const closes = candlesForSymbol.map((c) => c.close);
-            const anySatisfied = rulesToCheck.some((r) => {
-              const fast = computeEmaSeries(closes, r.fastEma);
-              const slow = computeEmaSeries(closes, r.slowEma);
-              const fastNow = fast[fast.length - 1] ?? snapForSymbol.lastPrice;
-              const slowNow = slow[slow.length - 1] ?? snapForSymbol.lastPrice;
-              if (decision.action === "LONG") {
-                const emaOk = fastNow > slowNow;
-                const rsiOk = snapForSymbol.rsi14 <= r.rsiBuyMax;
-                const macdOk = !r.requireMacd || snapForSymbol.macdLine >= snapForSymbol.macdSignal;
-                const vwapOk = !r.requireVwap || snapForSymbol.lastPrice >= snapForSymbol.vwap;
-                return emaOk && rsiOk && macdOk && vwapOk;
-              } else {
-                const emaOk = fastNow < slowNow;
-                const rsiShortFloor = Math.min(52, 100 - r.rsiBuyMax);
-                const rsiOk = snapForSymbol.rsi14 >= rsiShortFloor;
-                const macdOk = !r.requireMacd || snapForSymbol.macdLine <= snapForSymbol.macdSignal;
-                const vwapOk = !r.requireVwap || snapForSymbol.lastPrice <= snapForSymbol.vwap;
-                return emaOk && rsiOk && macdOk && vwapOk;
-              }
-            });
-            if (!anySatisfied) {
-              strategyGateFailure = `Active strategy rules (${rulesToCheck.map((r) => r.name).join(", ")}) not satisfied for ${decision.action} ${decision.symbol}.`;
-            }
+        const snapForSymbol =
+          finalSnapshots.find((s) => s.symbol === decision.symbol) ||
+          prelimSnapshots.find((s) => s.symbol === decision.symbol);
+        const strategyGateFailure = evaluateStrategyRulesDeterministic(
+          decision,
+          strategyRules,
+          klines1hMap.get(decision.symbol) || [],
+          snapForSymbol
+        );
+
+        let symbolMinNotional = 5.0;
+        let symbolMinQty = 0.0;
+        if (clientSnapshots.length === 0 && (decision.action === "LONG" || decision.action === "SHORT")) {
+          const filters = await binanceClient.getFuturesSymbolFilters(decision.symbol, envMode).catch(() => null);
+          if (filters) {
+            symbolMinNotional = filters.minNotional;
+            symbolMinQty = filters.minQty;
           }
         }
 
@@ -800,6 +1883,8 @@ export default {
                 maxOpenPositions: Number(body.maxOpenPositions || 4),
                 maxExposurePct: Number(body.maxExposurePct || 80.0),
                 minRiskRewardRatio,
+                minNotionalUsdt: symbolMinNotional,
+                minQty: symbolMinQty,
               },
               {
                 status: effectiveStatus,
@@ -815,7 +1900,7 @@ export default {
         runtime.activeMode = requestedMode;
         runtime.cycleCount += 1;
         runtime.lastCycleTimestampMs = Date.now();
-        runtime.lastActionSummary = `${decision.action} ${decision.symbol} (${validation.effectiveLeverage}x, scanned ${allTickers.length}) via ${modelUsed} (${validation.approved ? "APPROVED" : "BLOCKED"})`;
+        runtime.lastActionSummary = `${decision.action} ${decision.symbol} (${validation.effectiveLeverage}x, scanned ${scannedCount}) via ${modelUsed} (${validation.approved ? "APPROVED" : "BLOCKED"})`;
         await vault.saveEngineRuntime(runtime);
 
         return jsonResponse(request, env, 200, {
@@ -825,14 +1910,57 @@ export default {
           modelUsed,
           computedNotionalUsdt: validation.computedOrderNotionalUsdt,
           effectiveLeverage: validation.effectiveLeverage,
-          scannedMarketsCount: allTickers.length,
-          deepAnalyzedCount: finalPool.length,
+          scannedMarketsCount: scannedCount,
+          deepAnalyzedCount: deepCount,
         });
+      }
+
+      if (method === "POST" && path === "/api/v1/engine/config") {
+        const body = await readJsonBody(request);
+        const existingCfg = await vault.getEngineConfig(uid);
+        const savedCfg = sanitizeEngineConfig(uid, body, existingCfg);
+        await vault.saveEngineConfig(savedCfg);
+        const runtime = await vault.getEngineRuntime(uid);
+        runtime.allocatedCapitalUsdt = savedCfg.allocatedCapitalUsdt;
+        runtime.activeMode = savedCfg.tradingMode;
+        await vault.saveEngineRuntime(runtime);
+        return jsonResponse(request, env, 200, { ok: true, config: savedCfg });
+      }
+
+      if (method === "GET" && path === "/api/v1/engine/status") {
+        const [runtime, config, trackedPositions, pendingNotifications, lastDiagnosticState] = await Promise.all([
+          vault.getEngineRuntime(uid),
+          vault.getEngineConfig(uid),
+          vault.getTrackedPositions(uid),
+          vault.getNotifications(uid),
+          vault.getDiagnosticExecutionState(uid),
+        ]);
+        return jsonResponse(request, env, 200, {
+          runtime,
+          config,
+          trackedPositions,
+          pendingNotifications,
+          lastDiagnosticState,
+        });
+      }
+
+      if (method === "POST" && path === "/api/v1/notifications/ack") {
+        const body = await readJsonBody(request);
+        const ids = Array.isArray(body.ids) ? body.ids.map((i) => String(i)) : [];
+        const remaining = await vault.acknowledgeNotifications(uid, ids);
+        return jsonResponse(request, env, 200, { acknowledged: ids.length, remainingCount: remaining.length });
       }
 
       if (method === "POST" && path === "/api/v1/engine/start") {
         const body = await readJsonBody(request);
         const mode = body.mode === "TESTNET" || body.mode === "LIVE" ? body.mode : "PAPER";
+
+        if (body.config && typeof body.config === "object" && !Array.isArray(body.config)) {
+          const existingCfg = await vault.getEngineConfig(uid);
+          const merged = sanitizeEngineConfig(uid, { ...(body.config as Record<string, unknown>), tradingMode: mode }, existingCfg);
+          await vault.saveEngineConfig(merged);
+        }
+
         if (mode !== "PAPER") {
           const creds = await vault.getCredentials(uid);
           if (!creds) {
@@ -910,26 +2038,30 @@ export default {
 
       return jsonResponse(request, env, 404, { error: `Route not found: ${method} ${path}` });
     } catch (err) {
-      const status = mapBinanceErrorStatus(err);
-      const errMsg = err instanceof Error ? err.message : "Worker request failed";
-      const wafBlocked =
-        errMsg.includes("Edge WAF") ||
-        errMsg.includes("Binance Futures API error (403)") ||
-        errMsg.includes("Binance HTTP 403");
-      return jsonResponse(request, env, status, {
-        error: errMsg,
-        geoRestricted: status === 451,
-        wafBlocked,
+      const info = extractBinanceErrorDetails(err);
+      return jsonResponse(request, env, info.responseStatus, {
+        error: info.message,
+        component: info.component,
+        httpStatus: info.httpStatus,
+        binanceCode: info.binanceCode,
+        geoRestricted: info.geoRestricted,
+        wafBlocked: info.wafBlocked,
+        recommendedAction: info.recommendedAction,
       });
     }
   },
 
   async scheduled(_event: ScheduledEventLike, env: WorkerEnv, ctx: ExecutionContextLike): Promise<void> {
+    const vault = new FreePlanStorageVault(env);
     ctx.waitUntil(
-      binanceClient.getFutures24hTickers(["BTCUSDT"], "MAINNET").catch(() => {
-        // Non-fatal free-tier cron heartbeat
-      })
+      (async () => {
+        const users = await vault.listRegisteredUsers();
+        for (const uid of users.slice(0, 10)) {
+          await runScheduledUserCycle(uid, env, vault).catch(() => {
+            // Isolate per-user cron failures
+          });
+        }
+      })()
     );
-    void env;
   },
 };

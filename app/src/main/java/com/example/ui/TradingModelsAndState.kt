@@ -68,6 +68,9 @@ fun <T> Flow<T>.toUiState(scope: CoroutineScope, tag: String): StateFlow<UiState
 fun formatNetworkThrowable(t: Throwable): String {
   if (t is HttpException) {
     val code = t.code()
+    var component = ""
+    var binanceCode = ""
+    var recommendedAction = ""
     val errText = try {
       val raw = t.response()?.errorBody()?.source()?.let { src ->
         val peek = src.peek()
@@ -79,14 +82,21 @@ fun formatNetworkThrowable(t: Throwable): String {
           reader.beginObject()
           while (reader.hasNext()) {
             val name = reader.nextName()
-            if (reader.peek() == com.squareup.moshi.JsonReader.Token.STRING) {
-              extracted[name] = reader.nextString().trim()
-            } else {
-              reader.skipValue()
+            when (reader.peek()) {
+              com.squareup.moshi.JsonReader.Token.STRING -> {
+                extracted[name] = reader.nextString().trim()
+              }
+              com.squareup.moshi.JsonReader.Token.NUMBER -> {
+                extracted[name] = reader.nextString().trim()
+              }
+              else -> reader.skipValue()
             }
           }
           reader.endObject()
         }
+        component = extracted["component"].orEmpty()
+        binanceCode = extracted["binanceCode"].orEmpty()
+        recommendedAction = extracted["recommendedAction"].orEmpty()
         listOfNotNull(extracted["error"], extracted["detail"], extracted["message"])
           .filter { it.isNotBlank() }
           .distinct()
@@ -105,7 +115,17 @@ fun formatNetworkThrowable(t: Throwable): String {
     if (code == 401 && errText.isBlank()) {
       return "HTTP 401: Unauthorized — check Worker Access Token in Settings matches Cloudflare WORKER_ACCESS_TOKEN secret."
     }
-    return if (errText.isNotBlank()) "HTTP $code: $errText" else "HTTP $code error from server"
+    val metaSuffix = buildString {
+      if (component.isNotBlank() || binanceCode.isNotBlank()) {
+        append(" [")
+        append(listOfNotNull(component.takeIf { it.isNotBlank() }, binanceCode.takeIf { it.isNotBlank() }?.let { "code=$it" }).joinToString(" / "))
+        append("]")
+      }
+      if (recommendedAction.isNotBlank() && !errText.contains(recommendedAction, ignoreCase = true)) {
+        append(" — $recommendedAction")
+      }
+    }
+    return if (errText.isNotBlank()) "HTTP $code: $errText$metaSuffix" else "HTTP $code error from server$metaSuffix"
   }
   val msg = t.localizedMessage ?: t.message ?: "Unexpected error"
   if (msg.contains("451")) {

@@ -29,17 +29,22 @@ import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.model.TradingStrategy
 import com.example.data.model.UserProfile
+import com.example.data.remote.AckNotificationsRequest
 import com.example.data.remote.AiChatHistoryItemDto
 import com.example.data.remote.AiChatRequest
 import com.example.data.remote.AiVisionRequest
 import com.example.data.remote.AnalyzeMarketsRequest
+import com.example.data.remote.BackendTechnicalSnapshotDto
 import com.example.data.remote.BinanceBalanceDto
+import com.example.data.remote.BinanceDiagnosticHostDto
 import com.example.data.remote.BinanceDiagnosticsResponse
 import com.example.data.remote.BinanceFuturesAccountResponse
 import com.example.data.remote.BinanceFuturesPositionDto
 import com.example.data.remote.BinanceSpotOrderRequest
 import com.example.data.remote.ConnectBinanceRequest
+import com.example.data.remote.DiagnosticCheckDto
 import com.example.data.remote.DirectBinanceFuturesClient
+import com.example.data.remote.EngineConfigSyncDto
 import com.example.data.remote.NemotradeBackendApi
 import com.example.data.remote.NetworkFactory
 import com.example.data.remote.PlaceBinanceOrderResponse
@@ -317,6 +322,7 @@ class TradingViewModel(
   private val trackedLivePositions = mutableMapOf<String, TrackedLivePositionMeta>()
   private val recentlyClosedLiveKeys = mutableMapOf<String, Long>()
   private val lastKeepTrackingAdjustMs = mutableMapOf<String, Long>()
+  private val ackedWorkerNotificationIds = mutableSetOf<String>()
 
   init {
     viewModelScope.launch {
@@ -626,6 +632,99 @@ class TradingViewModel(
         }
       }
     }
+    syncWorkerStatusAndNotificationsInternal()
+  }
+
+  private suspend fun buildEngineConfigSyncDto(
+    cfgOverride: TradingConfig? = null,
+    keepTrackingOverride: Boolean? = null,
+    scanAllOverride: Boolean? = null,
+    liveUnlockedOverride: Boolean? = null
+  ): EngineConfigSyncDto {
+    val cfg = cfgOverride ?: (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
+    val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
+    val prof = (profileState.value as? UiState.Success)?.data
+    val activeStrategies = ((strategiesState.value as? UiState.Success)?.data ?: emptyList()).filter { it.active }
+    return EngineConfigSyncDto(
+      tradingMode = cfg.tradingMode,
+      liveModeUnlocked = liveUnlockedOverride ?: (prof?.liveModeUnlocked == true),
+      allocatedCapitalUsdt = cfg.allocatedCapitalUsdt,
+      futuresLeverage = cfg.futuresLeverage.toInt().coerceIn(1, 20),
+      futuresMarginType = cfg.futuresMarginType,
+      maxRiskPerTradePct = cfg.maxRiskPerTradePct,
+      maxDailyLossPct = cfg.maxDailyLossPct,
+      maxOpenPositions = cfg.maxOpenPositions.toInt().coerceIn(1, 20),
+      maxExposurePct = cfg.maxExposurePct,
+      minRiskRewardRatio = cfg.minRiskRewardRatio,
+      minConfidence = aiCfg.minConfidence,
+      allowNoTrade = aiCfg.allowNoTrade,
+      keepTrackingEnabled = keepTrackingOverride ?: keepTrackingEnabledState.value,
+      scanAllMarkets = scanAllOverride ?: scanAllMarketsState.value,
+      watchlistPairs = cfg.watchlistPairs.take(15),
+      strategyRules = activeStrategies.map {
+        StrategyRulePromptDto(
+          name = it.name,
+          symbol = it.symbol,
+          timeframe = it.timeframe,
+          fastEma = it.fastEma.toInt(),
+          slowEma = it.slowEma.toInt(),
+          rsiBuyMax = it.rsiBuyMax,
+          requireMacd = it.requireMacd,
+          requireVwap = it.requireVwap
+        )
+      }
+    )
+  }
+
+  private suspend fun syncEngineConfigToWorker(
+    cfgOverride: TradingConfig? = null,
+    keepTrackingOverride: Boolean? = null,
+    scanAllOverride: Boolean? = null,
+    liveUnlockedOverride: Boolean? = null
+  ) {
+    val pair = backendFallbackPair() ?: return
+    val (api, tokens) = pair
+    runCatching {
+      val dto = buildEngineConfigSyncDto(cfgOverride, keepTrackingOverride, scanAllOverride, liveUnlockedOverride)
+      api.syncEngineConfig(tokens.first, tokens.second, dto)
+    }
+  }
+
+  private suspend fun syncWorkerStatusAndNotificationsInternal() {
+    val pair = backendFallbackPair() ?: return
+    val (api, tokens) = pair
+    val statusRes = runCatching { api.getEngineStatus(tokens.first, tokens.second) }.getOrNull() ?: return
+    val newIds = mutableListOf<String>()
+    for (notif in statusRes.pendingNotifications) {
+      if (notif.id.isBlank() || !ackedWorkerNotificationIds.add(notif.id)) continue
+      newIds.add(notif.id)
+      val tc = notif.tradeClose
+      if (tc != null) {
+        orderCoordinator.notifyTradeCloseSummary(
+          TradeCloseSummary(
+            symbol = tc.symbol,
+            positionSide = tc.positionSide,
+            leverage = tc.leverage.coerceAtLeast(1),
+            mode = tc.mode,
+            entryPrice = tc.entryPrice,
+            exitPrice = tc.exitPrice,
+            quantity = tc.quantity,
+            netPnlUsdt = tc.netPnlUsdt,
+            roePct = tc.roePct,
+            totalFeesUsdt = tc.totalFeesUsdt,
+            durationMs = tc.durationMs.coerceAtLeast(1000L),
+            closingReason = tc.closingReason
+          )
+        )
+        emitLiveEvent("CLOSED", notif.title.ifBlank { "Closed ${tc.symbol}" }, notif.body, tc.symbol, tc.netPnlUsdt >= 0.0)
+      } else {
+        orderCoordinator.recordNotification(notif.category, notif.title, notif.body, notif.symbol)
+        emitLiveEvent(notif.category, notif.title, notif.body, notif.symbol, !notif.title.contains("SKIPPED", true))
+      }
+    }
+    if (newIds.isNotEmpty()) {
+      runCatching { api.ackNotifications(tokens.first, tokens.second, AckNotificationsRequest(newIds)) }
+    }
   }
 
   private fun startLiveMarketPolling() {
@@ -783,6 +882,7 @@ class TradingViewModel(
   fun setNotificationsEnabled(enabled: Boolean) = viewModelScope.launch { prefsStore.setNotificationsEnabled(enabled) }
   fun setKeepTrackingEnabled(enabled: Boolean) = viewModelScope.launch {
     prefsStore.setKeepTrackingEnabled(enabled)
+    syncEngineConfigToWorker(keepTrackingOverride = enabled)
     emitLiveEvent(
       "KEEP_TRACKING",
       if (enabled) "KEEP TRACKING Enabled" else "KEEP TRACKING Paused",
@@ -795,6 +895,7 @@ class TradingViewModel(
   }
   fun setScanAllMarkets(enabled: Boolean) = viewModelScope.launch {
     prefsStore.setScanAllMarkets(enabled)
+    syncEngineConfigToWorker(scanAllOverride = enabled)
     _actionBanner.value = if (enabled) "AI Engine set to scan all liquid USD-M Futures markets." else "AI Engine set to scan Watchlist pairs only."
   }
 
@@ -871,12 +972,13 @@ class TradingViewModel(
     _isBusy.value = true
     try {
       val cfg = (tradingConfigState.value as? UiState.Success)?.data
-      val statusEnv = (binanceStatusState.value as? UiState.Success)?.data?.takeIf { it.connected }?.environment
-      val localEnv = localCredsOrNull()?.environment
+      val statusObj = (binanceStatusState.value as? UiState.Success)?.data
+      val statusEnv = statusObj?.takeIf { it.connected }?.environment
+      val localCreds = localCredsOrNull()
       val binEnv = when {
         requestedEnv.equals("MAINNET", ignoreCase = true) -> "MAINNET"
         requestedEnv.equals("TESTNET", ignoreCase = true) -> "TESTNET"
-        !localEnv.isNullOrBlank() -> localEnv
+        !localCreds?.environment.isNullOrBlank() -> localCreds!!.environment
         !statusEnv.isNullOrBlank() -> statusEnv
         cfg?.tradingMode == "LIVE" -> "MAINNET"
         else -> "TESTNET"
@@ -889,22 +991,81 @@ class TradingViewModel(
         }.getOrNull()
       } else null
       val deviceDiag = directBinanceClient.diagnoseConnectivity(binEnv)
+
+      val synthesizedChecks: List<DiagnosticCheckDto> = if (workerDiag != null && workerDiag.checks.isNotEmpty()) {
+        workerDiag.checks.map { chk ->
+          when (chk.key) {
+            "MARKET_DATA_CONNECTED" -> if (!chk.ok && deviceDiag.tradingReachable) {
+              chk.copy(
+                ok = true,
+                status = "WARN",
+                message = "${chk.message} | Device Direct -> Binance $binEnv REACHABLE.",
+                recommendedAction = "Device supplies live candles & snapshots automatically to Worker Gemini AI."
+              )
+            } else chk
+            "BINANCE_AUTHENTICATED", "FUTURES_PERMISSION_ENABLED", "ACCOUNT_BALANCE_SYNCED", "ORDER_EXECUTION_READY" -> {
+              if (!chk.ok && localCreds != null && _futuresAccount.value != null) {
+                chk.copy(
+                  ok = true,
+                  status = "WARN",
+                  message = "Worker blocked (HTTP ${chk.httpStatus}), but Device Keystore direct $binEnv link is VERIFIED.",
+                  recommendedAction = "Direct device fallback is active for balances, orders, SL/TP brackets, and Keep Tracking."
+                )
+              } else chk
+            }
+            else -> chk
+          }
+        }
+      } else {
+        val aiCfg = (aiConfigState.value as? UiState.Success)?.data
+        val geminiOk = aiCfg?.connectionStatus == "CONNECTED" || AutonomousAiAgent.isFirebaseAiAvailable()
+        val hasDeviceAuth = localCreds != null && (_futuresAccount.value != null || statusObj?.connected == true)
+        val availBal = _futuresAccount.value?.availableBalance ?: realBinanceFreeUsdt.value
+        val openPositions = _futuresAccount.value?.positions.orEmpty()
+        val hasOpenOrders = if (hasDeviceAuth && openPositions.isNotEmpty() && localCreds != null) {
+          runCatching { directBinanceClient.getOpenOrders(localCreds.apiKey, localCreds.apiSecret, localCreds.environment) }.getOrDefault(emptyList())
+        } else emptyList()
+        val slOk = hasOpenOrders.any { it.type.contains("STOP", true) && !it.type.contains("TAKE_PROFIT", true) }
+        val tpOk = hasOpenOrders.any { it.type.contains("TAKE_PROFIT", true) }
+        listOf(
+          DiagnosticCheckDto("GEMINI_CONNECTED", "GEMINI_CONNECTED", geminiOk, if (geminiOk) "PASS" else "WARN", "GEMINI_AI_ENGINE", if (geminiOk) 200 else 0, null, if (geminiOk) "Gemini AI connected." else "Configure Worker URL + Token or test AI Agent.", "Test AI in AI Agent Config."),
+          DiagnosticCheckDto("CLOUDFLARE_CONNECTED", "CLOUDFLARE_CONNECTED", workerDiag != null, if (workerDiag != null) "PASS" else "FAIL", "CLOUDFLARE_WORKER", if (workerDiag != null) 200 else 0, null, if (workerDiag != null) "Cloudflare Worker reachable." else "Worker diagnostics endpoint unreachable from device.", "Verify Worker URL & Worker Access Token in Settings."),
+          DiagnosticCheckDto("BINANCE_AUTHENTICATED", "BINANCE_AUTHENTICATED", hasDeviceAuth, if (hasDeviceAuth) "PASS" else "FAIL", "BINANCE_AUTH", if (hasDeviceAuth) 200 else 0, null, if (hasDeviceAuth) "Authenticated via Device Keystore ($binEnv)." else "No verified Binance session.", "Save API Key & Secret in Binance Connection."),
+          DiagnosticCheckDto("FUTURES_PERMISSION_ENABLED", "FUTURES_PERMISSION_ENABLED", hasDeviceAuth, if (hasDeviceAuth) "PASS" else "FAIL", "BINANCE_FUTURES_PERMISSIONS", if (hasDeviceAuth) 200 else 0, null, if (hasDeviceAuth) "USD-M Futures verified on device." else "Pending Binance verification.", "Enable Futures permission and disable withdrawals."),
+          DiagnosticCheckDto("ACCOUNT_BALANCE_SYNCED", "ACCOUNT_BALANCE_SYNCED", _futuresAccount.value != null, if (_futuresAccount.value != null) "PASS" else "WARN", "BINANCE_FUTURES_ACCOUNT", if (_futuresAccount.value != null) 200 else 0, null, "Available Futures margin: $${"%.4f".format(availBal)} USDT.", "Tap Sync Futures Balances."),
+          DiagnosticCheckDto("MARKET_DATA_CONNECTED", "MARKET_DATA_CONNECTED", deviceDiag.tradingReachable, if (deviceDiag.tradingReachable) "PASS" else "FAIL", "BINANCE_MARKET_DATA", deviceDiag.hosts.firstOrNull()?.httpStatus ?: 0, null, if (deviceDiag.tradingReachable) "Device -> Binance $binEnv public endpoints OK." else "Device cannot reach Binance market endpoints.", "Check internet/VPN connectivity."),
+          DiagnosticCheckDto("ORDER_EXECUTION_READY", "ORDER_EXECUTION_READY", hasDeviceAuth && deviceDiag.tradingReachable, if (hasDeviceAuth && deviceDiag.tradingReachable) "PASS" else "FAIL", "BINANCE_ORDER_ENGINE", if (hasDeviceAuth) 200 else 0, null, if (hasDeviceAuth) "Direct 12-step Futures order verifier ready." else "Connect API key first.", "Ready when Binance is authenticated."),
+          DiagnosticCheckDto("STOP_LOSS_VERIFIED", "STOP_LOSS_VERIFIED", slOk, if (slOk) "PASS" else "WARN", "BINANCE_BRACKET_SL", if (slOk) 200 else 0, null, if (slOk) "STOP_MARKET verified in openOrders." else "Verified automatically on next order with SL.", "Place order with Stop Loss."),
+          DiagnosticCheckDto("TAKE_PROFIT_VERIFIED", "TAKE_PROFIT_VERIFIED", tpOk, if (tpOk) "PASS" else "WARN", "BINANCE_BRACKET_TP", if (tpOk) 200 else 0, null, if (tpOk) "TAKE_PROFIT_MARKET verified in openOrders." else "Verified automatically on next order with TP.", "Place order with Take Profit."),
+          DiagnosticCheckDto("KEEP_TRACKING_ACTIVE", "KEEP_TRACKING_ACTIVE", keepTrackingEnabledState.value, if (keepTrackingEnabledState.value) "PASS" else "WARN", "KEEP_TRACKING_ENGINE", 200, null, if (keepTrackingEnabledState.value) "Device Keep Tracking loop active." else "Keep Tracking is paused.", "Toggle KEEP TRACKING on Home or Risk.")
+        )
+      }
+
       val merged = if (workerDiag != null) {
         workerDiag.copy(
           tradingReachable = workerDiag.tradingReachable || deviceDiag.tradingReachable,
+          overallReady = synthesizedChecks.count { it.status == "FAIL" && it.key in setOf("GEMINI_CONNECTED", "BINANCE_AUTHENTICATED") } == 0,
+          summary = "${synthesizedChecks.count { it.status == "PASS" }}/10 PASS • ${synthesizedChecks.count { it.status == "WARN" }} WARN",
+          checks = synthesizedChecks,
           hosts = workerDiag.hosts + deviceDiag.hosts
         )
-      } else deviceDiag
+      } else {
+        deviceDiag.copy(
+          overallReady = synthesizedChecks.count { it.status == "FAIL" } == 0,
+          summary = "${synthesizedChecks.count { it.status == "PASS" }}/10 PASS (Device Probe)",
+          checks = synthesizedChecks
+        )
+      }
       _binanceDiagnostics.value = merged
       _actionBanner.value = when {
         workerDiag == null ->
-          "Direct Device Probe: Binance ${deviceDiag.environment} reachable=${deviceDiag.tradingReachable}"
+          "Device Probe: ${merged.summary}"
         workerDiag.tradingReachable ->
-          "Worker (${workerDiag.cloudflareColo}/${workerDiag.cloudflareCountry}) & Device reachable=${merged.tradingReachable}"
+          "Worker (${workerDiag.cloudflareColo}) & Device: ${merged.summary}"
         deviceDiag.tradingReachable ->
-          "Worker (${workerDiag.cloudflareColo}) blocked, but Direct Device -> Binance $binEnv is REACHABLE."
+          "Worker (${workerDiag.cloudflareColo}) Edge-blocked, Device Direct READY (${merged.summary})."
         else ->
-          "Diagnostics (${workerDiag.cloudflareColo}/${workerDiag.cloudflareCountry}): reachable=${merged.tradingReachable}"
+          "Diagnostics (${workerDiag.cloudflareColo}/${workerDiag.cloudflareCountry}): ${merged.summary}"
       }
     } catch (e: Exception) {
       _actionBanner.value = formatNetworkThrowable(e)
@@ -913,19 +1074,33 @@ class TradingViewModel(
   fun setLiveModeUnlocked(unlocked: Boolean) = viewModelScope.launch {
     tradingRepo.updateUserSettings(currentUserId, liveModeUnlocked = unlocked)
     val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
-    if (!unlocked && cfg.tradingMode == "LIVE") tradingRepo.updateTradingConfig(currentUserId, cfg.copy(tradingMode = "PAPER"))
+    val nextCfg = if (!unlocked && cfg.tradingMode == "LIVE") {
+      cfg.copy(tradingMode = "PAPER").also { tradingRepo.updateTradingConfig(currentUserId, it) }
+    } else cfg
+    syncEngineConfigToWorker(cfgOverride = nextCfg, liveUnlockedOverride = unlocked)
     _actionBanner.value = if (unlocked) "Live Autonomous mode unlocked." else "Live mode locked safely."
   }
   fun updateTradingConfig(updated: TradingConfig) = viewModelScope.launch {
     val profile = (profileState.value as? UiState.Success)?.data
     if (updated.tradingMode == "LIVE" && profile?.liveModeUnlocked != true) { _actionBanner.value = "Unlock Live Mode in Capital Management first."; return@launch }
-    tradingRepo.updateTradingConfig(currentUserId, updated.copy(marketCategory = "FUTURES")).onSuccess { _actionBanner.value = "USD-M Futures trading & risk settings saved." }.onFailure { _actionBanner.value = formatNetworkThrowable(it) }
+    val futuresCfg = updated.copy(marketCategory = "FUTURES")
+    tradingRepo.updateTradingConfig(currentUserId, futuresCfg).onSuccess {
+      syncEngineConfigToWorker(cfgOverride = futuresCfg)
+      _actionBanner.value = "USD-M Futures trading & risk settings saved."
+    }.onFailure { _actionBanner.value = formatNetworkThrowable(it) }
   }
   fun updateWatchlistPairs(pairs: List<String>) {
     val clean = pairs.map { it.trim().uppercase() }.filter { Regex("^[A-Z0-9]{5,16}$").matches(it) }.distinct().take(15)
     if (clean.isEmpty()) { _actionBanner.value = "Keep at least 1 valid USD-M Futures symbol."; return }
     val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
-    viewModelScope.launch { tradingRepo.updateTradingConfig(currentUserId, cfg.copy(watchlistPairs = clean)).onSuccess { refreshMarketsNow(); _actionBanner.value = "Watchlist updated (${clean.size} Futures pairs)." } }
+    val nextCfg = cfg.copy(watchlistPairs = clean)
+    viewModelScope.launch {
+      tradingRepo.updateTradingConfig(currentUserId, nextCfg).onSuccess {
+        syncEngineConfigToWorker(cfgOverride = nextCfg)
+        refreshMarketsNow()
+        _actionBanner.value = "Watchlist updated (${clean.size} Futures pairs)."
+      }
+    }
   }
   fun toggleFavoritePair(symbol: String) {
     val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
@@ -935,7 +1110,10 @@ class TradingViewModel(
   }
   fun updateAiConfig(updated: AiConfig) = viewModelScope.launch {
     val clean = AutonomousAiAgent.sanitizeSupportedModel(updated.modelId)
-    tradingRepo.updateAiConfig(currentUserId, updated.copy(modelId = clean, endpointHost = "firebase-ai-logic")).onSuccess { _actionBanner.value = "AI Agent configuration saved ($clean)." }
+    tradingRepo.updateAiConfig(currentUserId, updated.copy(modelId = clean, endpointHost = "firebase-ai-logic")).onSuccess {
+      syncEngineConfigToWorker()
+      _actionBanner.value = "AI Agent configuration saved ($clean)."
+    }
   }
   fun syncAllocatedCapitalToRealBinance() = viewModelScope.launch {
     _isBusy.value = true
@@ -948,7 +1126,9 @@ class TradingViewModel(
         return@launch
       }
       val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
-      tradingRepo.updateTradingConfig(currentUserId, cfg.copy(allocatedCapitalUsdt = freeUsdt, marketCategory = "FUTURES")).onSuccess {
+      val nextCfg = cfg.copy(allocatedCapitalUsdt = freeUsdt, marketCategory = "FUTURES")
+      tradingRepo.updateTradingConfig(currentUserId, nextCfg).onSuccess {
+        syncEngineConfigToWorker(cfgOverride = nextCfg)
         _actionBanner.value = "Synced bot capital limit to ${"%.2f".format(freeUsdt)} USDT USD-M Futures margin."
       }
     } finally {
@@ -957,7 +1137,11 @@ class TradingViewModel(
   }
   fun resetAllocatedCapitalToZero() = viewModelScope.launch {
     val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
-    tradingRepo.updateTradingConfig(currentUserId, cfg.copy(allocatedCapitalUsdt = 0.0, marketCategory = "FUTURES")).onSuccess { _actionBanner.value = "Capital allocation cleared to $0.00 USDT." }
+    val nextCfg = cfg.copy(allocatedCapitalUsdt = 0.0, marketCategory = "FUTURES")
+    tradingRepo.updateTradingConfig(currentUserId, nextCfg).onSuccess {
+      syncEngineConfigToWorker(cfgOverride = nextCfg)
+      _actionBanner.value = "Capital allocation cleared to $0.00 USDT."
+    }
   }
 
   fun placeManualFuturesOrder(
@@ -1589,7 +1773,8 @@ class TradingViewModel(
       if (api != null) {
         try {
           val (b, ac) = authTokens()
-          val startRes = api.startEngine(b, ac, StartEngineRequest(cfg.tradingMode))
+          val syncDto = buildEngineConfigSyncDto(cfgOverride = cfg)
+          val startRes = api.startEngine(b, ac, StartEngineRequest(cfg.tradingMode, syncDto))
           if (!startRes.started) {
             throw IllegalStateException(startRes.message.ifBlank { "Unable to start Cloudflare Worker engine." })
           }
@@ -1615,7 +1800,7 @@ class TradingViewModel(
           if (!canFallbackDirect) {
             throw workerErr
           }
-          // Fall through cleanly to direct device verification + autonomous engine
+          // Fall through cleanly to direct device Binance + Worker/Firebase Gemini verification
         }
       }
 
@@ -1636,12 +1821,14 @@ class TradingViewModel(
         val hint = if (refreshedCfg.tradingMode == "PAPER") {
           "Set Paper Futures capital in Capital Management before starting."
         } else {
-          "Synced USD-M Futures margin is $0.00 USDT. Fund your ${refreshedCfg.tradingMode} Futures wallet or switch to PAPER mode."
+          "INSUFFICIENT BALANCE — TRADE SKIPPED (Synced ${refreshedCfg.tradingMode} Futures margin is $0.00 USDT)."
         }
         throw IllegalStateException(hint)
       }
-      if (!AutonomousAiAgent.isFirebaseAiAvailable()) {
-        throw IllegalStateException("Bundle google-services.json OR configure Cloudflare Worker URL + Worker Access Token + GEMINI_API_KEY in Settings.")
+      val hasWorkerPath = api != null
+      val hasFirebaseAi = AutonomousAiAgent.isFirebaseAiAvailable()
+      if (!hasFirebaseAi && !hasWorkerPath) {
+        throw IllegalStateException("Configure Cloudflare Worker URL + Worker Access Token in Settings (with GEMINI_API_KEY in Cloudflare), OR bundle google-services.json.")
       }
       val refreshRes = marketRepo.refreshTickers(refreshedCfg.watchlistPairs, false) {
         backendFallbackPair() ?: throw IllegalStateException("No proxy")
@@ -1649,9 +1836,22 @@ class TradingViewModel(
       if (refreshRes.isFailure && tickersState.value.isEmpty()) {
         throw refreshRes.exceptionOrNull() ?: IllegalStateException("Unable to reach Binance market feed.")
       }
-      val aiHealth = aiAgent.verifyConnectivity(aiCfg.modelId)
-      tradingRepo.updateAiConfig(currentUserId, aiCfg.copy(modelId = AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId), connectionStatus = if (aiHealth.ok) "CONNECTED" else "ERROR", lastLatencyMs = aiHealth.latencyMs))
-      val activeMsg = "Direct Device AI Engine active in ${refreshedCfg.tradingMode} (${aiHealth.modelUsed})."
+      val aiModelLabel: String
+      if (hasFirebaseAi) {
+        val aiHealth = aiAgent.verifyConnectivity(aiCfg.modelId)
+        tradingRepo.updateAiConfig(currentUserId, aiCfg.copy(modelId = AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId), connectionStatus = if (aiHealth.ok) "CONNECTED" else "ERROR", lastLatencyMs = aiHealth.latencyMs))
+        aiModelLabel = aiHealth.modelUsed
+      } else {
+        val (b, ac) = authTokens()
+        val wHealth = api!!.testAiAgent(b, ac)
+        if (!wHealth.ok) {
+          throw IllegalStateException(wHealth.message.ifBlank { "Cloudflare Worker Gemini AI check failed. Verify GEMINI_API_KEY in Worker Secrets." })
+        }
+        val cleanModel = wHealth.modelUsed.ifBlank { AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId) }
+        tradingRepo.updateAiConfig(currentUserId, aiCfg.copy(modelId = cleanModel, endpointHost = "cloudflare-worker", connectionStatus = "CONNECTED", lastLatencyMs = wHealth.latencyMs))
+        aiModelLabel = cleanModel
+      }
+      val activeMsg = "Direct Device + ${if (hasFirebaseAi) "Firebase" else "Worker"} AI Engine active in ${refreshedCfg.tradingMode} ($aiModelLabel)."
       tradingRepo.updateEngineState(currentUserId, "RUNNING", refreshedCfg.tradingMode, eng.allocatedUsedUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount, eng.cycleCount, activeMsg)
       _actionBanner.value = activeMsg
       runAnalysisCycleInternal(showBanner = true, overrideStatus = "RUNNING")
@@ -1745,42 +1945,56 @@ class TradingViewModel(
 
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
       val workerScanResult = if (api != null) {
+        val (b, ac) = authTokens()
+        val aiCfgReq = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
+        val liveOpenSyms = (openPos.map { it.symbol } + _futuresAccount.value?.positions?.filter { abs(it.positionAmt) > 0.0 }?.map { it.symbol }.orEmpty()).distinct()
+        val baseReq = AnalyzeMarketsRequest(
+          symbols = cfg.watchlistPairs.take(8),
+          scanAllMarkets = scanAll,
+          openPositionSymbols = liveOpenSyms,
+          strategyRules = activeStrategies.map {
+            StrategyRulePromptDto(
+              name = it.name,
+              symbol = it.symbol,
+              timeframe = it.timeframe,
+              fastEma = it.fastEma.toInt(),
+              slowEma = it.slowEma.toInt(),
+              rsiBuyMax = it.rsiBuyMax,
+              requireMacd = it.requireMacd,
+              requireVwap = it.requireVwap
+            )
+          },
+          allocatedCapitalUsdt = cfg.allocatedCapitalUsdt,
+          minConfidence = aiCfgReq.minConfidence,
+          maxRiskPerTradePct = cfg.maxRiskPerTradePct,
+          maxDailyLossPct = cfg.maxDailyLossPct,
+          maxOpenPositions = cfg.maxOpenPositions,
+          maxExposurePct = cfg.maxExposurePct,
+          minRiskRewardRatio = cfg.minRiskRewardRatio,
+          allowNoTrade = aiCfgReq.allowNoTrade,
+          tradingMode = cfg.tradingMode,
+          engineRunning = effectiveStatus == "RUNNING",
+          liveModeUnlocked = prof.liveModeUnlocked,
+          marketCategory = "FUTURES",
+          futuresLeverage = cfg.futuresLeverage.toInt().coerceIn(1, 20)
+        )
         runCatching {
-          val (b, ac) = authTokens()
-          val aiCfgReq = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
-          val liveOpenSyms = (openPos.map { it.symbol } + _futuresAccount.value?.positions?.filter { abs(it.positionAmt) > 0.0 }?.map { it.symbol }.orEmpty()).distinct()
+          val res = api.analyzeMarketsNow(b, ac, baseReq)
+          Triple(b to ac, aiCfgReq, liveOpenSyms to res)
+        }.recoverCatching { err ->
+          if (DirectBinanceFuturesClient.isBinanceCredentialRejection(err)) throw err
+          val isTokenError = err is retrofit2.HttpException && err.code() == 401
+          if (isTokenError) throw err
+
+          // Fallback: Worker Edge PoP couldn't fetch Binance market data (403/451) — collect snapshots on device and send to Worker Gemini AI!
+          val (deviceSnaps, totalScanned) = buildDeviceMarketSnapshotsForWorker(cfg.watchlistPairs, scanAll)
+          if (deviceSnaps.isEmpty()) throw err
           val res = api.analyzeMarketsNow(
             b,
             ac,
-            AnalyzeMarketsRequest(
-              symbols = cfg.watchlistPairs.take(8),
-              scanAllMarkets = scanAll,
-              openPositionSymbols = liveOpenSyms,
-              strategyRules = activeStrategies.map {
-                StrategyRulePromptDto(
-                  name = it.name,
-                  symbol = it.symbol,
-                  timeframe = it.timeframe,
-                  fastEma = it.fastEma.toInt(),
-                  slowEma = it.slowEma.toInt(),
-                  rsiBuyMax = it.rsiBuyMax,
-                  requireMacd = it.requireMacd,
-                  requireVwap = it.requireVwap
-                )
-              },
-              allocatedCapitalUsdt = cfg.allocatedCapitalUsdt,
-              minConfidence = aiCfgReq.minConfidence,
-              maxRiskPerTradePct = cfg.maxRiskPerTradePct,
-              maxDailyLossPct = cfg.maxDailyLossPct,
-              maxOpenPositions = cfg.maxOpenPositions,
-              maxExposurePct = cfg.maxExposurePct,
-              minRiskRewardRatio = cfg.minRiskRewardRatio,
-              allowNoTrade = aiCfgReq.allowNoTrade,
-              tradingMode = cfg.tradingMode,
-              engineRunning = effectiveStatus == "RUNNING",
-              liveModeUnlocked = prof.liveModeUnlocked,
-              marketCategory = "FUTURES",
-              futuresLeverage = cfg.futuresLeverage.toInt().coerceIn(1, 20)
+            baseReq.copy(
+              marketSnapshots = deviceSnaps,
+              scannedMarketsCount = totalScanned
             )
           )
           Triple(b to ac, aiCfgReq, liveOpenSyms to res)
@@ -1885,9 +2099,13 @@ class TradingViewModel(
         var executedNow = false
         var executionReason = finalReason
 
-        if (finalApproved && isEntryAction && cfg.allocatedCapitalUsdt < 1.0) {
-          executionReason = "Allocated capital is $${"%.2f".format(cfg.allocatedCapitalUsdt)} USDT — tap Sync Binance or set Capital Limit."
-        } else if (finalApproved && isEntryAction && cfg.allocatedCapitalUsdt >= 1.0) {
+        if (finalApproved && isEntryAction) {
+          val liveAvail = _futuresAccount.value?.availableBalance
+          val effectiveCap = if (cfg.tradingMode != "PAPER" && liveAvail != null) {
+            minOf(cfg.allocatedCapitalUsdt, liveAvail)
+          } else {
+            cfg.allocatedCapitalUsdt
+          }
           val risk = DeterministicRiskValidator.evaluate(
             RiskEvaluationInput(
               action = d.action,
@@ -1897,7 +2115,7 @@ class TradingViewModel(
               stopLoss = sl,
               takeProfit = tp,
               positionFraction = d.positionFraction.takeIf { it > 0.0 } ?: 0.25,
-              allocatedCapitalUsdt = cfg.allocatedCapitalUsdt,
+              allocatedCapitalUsdt = effectiveCap,
               usedCapitalUsdt = eng.allocatedUsedUsdt,
               dailyPnlUsdt = eng.dailyPnlUsdt,
               openPositionsCount = liveOpenSyms.size,
@@ -2002,10 +2220,11 @@ class TradingViewModel(
               )
               fetchBalancesInternal(false)
               val fillPx = placed.order.avgFillPrice.takeIf { it > 0 } ?: entry
+              val slTpNote = "SL=${if (placed.order.stopLossVerified) "OK" else "PENDING"} TP=${if (placed.order.takeProfitVerified) "OK" else "PENDING"}"
               orderCoordinator.recordNotification(
                 "AI",
                 "AI ${cfg.tradingMode} Futures $posSide ${lev}x",
-                "${d.symbol} ID ${placed.order.orderId} @ ${formatCryptoPrice(fillPx)}",
+                "${d.symbol} ID ${placed.order.orderId} @ ${formatCryptoPrice(fillPx)} ($slTpNote)",
                 d.symbol
               )
               emitLiveEvent("EXECUTED", "Executed ${cfg.tradingMode} $posSide ${lev}x: ${d.symbol}", "Fill ${formatCryptoPrice(fillPx)} • SL ${formatCryptoPrice(sl)} • TP ${formatCryptoPrice(tp)}", d.symbol, true)
@@ -2039,7 +2258,7 @@ class TradingViewModel(
         return
       }
       if (!AutonomousAiAgent.isFirebaseAiAvailable()) {
-        throw IllegalStateException("Bundle google-services.json OR configure Cloudflare Worker URL + Worker Access Token + GEMINI_API_KEY in Settings for AI scans.")
+        throw IllegalStateException("Configure Cloudflare Worker URL + Worker Access Token in Settings (with GEMINI_API_KEY in Worker Secrets) OR bundle google-services.json.")
       }
       val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
 
@@ -2278,6 +2497,75 @@ class TradingViewModel(
       emitLiveEvent("BLOCKED", "Cycle Warning", formatNetworkThrowable(e), "", false)
       if (showBanner) _actionBanner.value = formatNetworkThrowable(e)
     }
+  }
+
+  private suspend fun buildDeviceMarketSnapshotsForWorker(
+    watchlist: List<String>,
+    scanAll: Boolean
+  ): Pair<List<BackendTechnicalSnapshotDto>, Int> {
+    val allTickers = if (scanAll) {
+      explorerTickersState.value.ifEmpty { marketRepo.fetchExplorerMarkets().getOrElse { emptyList() } }
+    } else emptyList()
+    val scannedTotal = if (allTickers.isNotEmpty()) allTickers.size else watchlist.size
+    val symbolsPool = if (scanAll && allTickers.isNotEmpty()) {
+      val liquid = allTickers
+        .filter { it.quoteVolume >= 10_000_000.0 && (it.symbol.endsWith("USDT") || it.symbol.endsWith("USDC")) }
+        .sortedByDescending { abs(it.priceChangePercent) * kotlin.math.ln(it.quoteVolume.coerceAtLeast(1.0)) }
+        .map { it.symbol }
+      (listOf(_selectedSymbol.value) + watchlist + liquid).distinct().take(12)
+    } else {
+      (listOf(_selectedSymbol.value) + watchlist).distinct().take(6)
+    }
+    val tickerBySym = (allTickers + tickersState.value).associateBy { it.symbol }
+    val fundingBySym = fundingRatesState.value.associate { it.symbol to it.fundingRatePct }
+
+    val initial = coroutineScope {
+      symbolsPool.map { sym ->
+        async {
+          val bars = marketRepo.fetchKlines(sym, "1h", 80, false).getOrNull()?.takeIf { it.size >= 25 }
+            ?: return@async null
+          sym to TechnicalIndicators.analyze(sym, bars)
+        }
+      }.awaitAll().filterNotNull()
+    }
+    val top6 = initial.sortedByDescending { abs(it.second.quantScore) }.take(6)
+    val snapshots = coroutineScope {
+      top6.map { (sym, snap) ->
+        async {
+          val htfBias = marketRepo.fetchKlines(sym, "4h", 60, false).getOrNull()
+            ?.takeIf { it.size >= 25 }
+            ?.let { TechnicalIndicators.analyze(sym, it).trendBias } ?: "NEUTRAL"
+          val t = tickerBySym[sym]
+          BackendTechnicalSnapshotDto(
+            symbol = sym,
+            lastPrice = t?.lastPrice ?: snap.lastPrice,
+            change24hPct = t?.priceChangePercent ?: 0.0,
+            quoteVolume24h = t?.quoteVolume ?: 0.0,
+            rsi14 = snap.rsi14,
+            ema9 = snap.ema9,
+            ema21 = snap.ema21,
+            ema50 = snap.ema50,
+            macdLine = snap.macdLine,
+            macdSignal = snap.macdSignal,
+            atr14 = snap.atr14,
+            atrPct = snap.atrPct,
+            adx14 = snap.adx14,
+            vwap = snap.vwap,
+            vwapDistancePct = snap.vwapDistancePct,
+            bbPercentB = snap.bbPercentB,
+            emaAlignment = snap.emaAlignment,
+            recentSupport = snap.recentSupport,
+            recentResistance = snap.recentResistance,
+            volumeSurgeRatio = snap.volumeRatio,
+            trendBias = snap.trendBias,
+            htfTrendBias = htfBias,
+            fundingRatePct = fundingBySym[sym] ?: 0.0,
+            quantScore = snap.quantScore
+          )
+        }
+      }.awaitAll()
+    }
+    return snapshots to scannedTotal
   }
 
   fun clearChartVisionAnalysis() { _chartVisionState.value = ChartVisionUiState.Idle; _selectedChartBitmap.value = null }

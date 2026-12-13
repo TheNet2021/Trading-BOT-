@@ -690,4 +690,93 @@ class ExampleUnitTest {
       )
     )
   }
+
+  @Test
+  fun `risk validator emits INSUFFICIENT BALANCE TRADE SKIPPED without escalating leverage or risk limits`() {
+    val zeroCap = RiskEvaluationInput(
+      action = "LONG",
+      symbol = "BTCUSDT",
+      confidence = 0.90,
+      entryPrice = 90000.0,
+      stopLoss = 88500.0,
+      takeProfit = 93500.0,
+      positionFraction = 0.50,
+      allocatedCapitalUsdt = 0.0,
+      usedCapitalUsdt = 0.0,
+      dailyPnlUsdt = 0.0,
+      openPositionsCount = 0,
+      openSymbols = emptyList(),
+      maxRiskPerTradePct = 2.0,
+      maxDailyLossPct = 5.0,
+      maxOpenPositions = 3,
+      maxExposurePct = 80.0,
+      minRiskRewardRatio = 1.5,
+      engineStatus = "RUNNING",
+      tradingMode = "TESTNET",
+      liveModeUnlocked = false,
+      minConfidence = 0.70,
+      marketCategory = "FUTURES",
+      futuresLeverage = 5,
+      minNotionalUsdt = 5.0,
+      minQty = 0.001
+    )
+    val zeroOut = DeterministicRiskValidator.evaluate(zeroCap)
+    assertFalse(zeroOut.approved)
+    assertEquals(0.0, zeroOut.notionalUsdt, 0.0001)
+    assertTrue(zeroOut.reason.startsWith("INSUFFICIENT BALANCE — TRADE SKIPPED"))
+
+    // $0.50 * 5x * 0.50 = $1.25 < $5 minNotional: must SKIP, never force leverage higher
+    val tinyOut = DeterministicRiskValidator.evaluate(zeroCap.copy(allocatedCapitalUsdt = 0.50))
+    assertFalse(tinyOut.approved)
+    assertEquals(0.0, tinyOut.quantity, 0.0001)
+    assertTrue(tinyOut.reason.startsWith("INSUFFICIENT BALANCE — TRADE SKIPPED"))
+    assertTrue(tinyOut.reason.contains("5x leverage preserved"))
+
+    // Below Binance symbol minQty even when notional >= $5
+    val minQtyOut = DeterministicRiskValidator.evaluate(
+      zeroCap.copy(
+        allocatedCapitalUsdt = 100.0,
+        positionFraction = 0.25,
+        futuresLeverage = 5,
+        maxRiskPerTradePct = 1.0,
+        entryPrice = 90000.0,
+        stopLoss = 88000.0,
+        takeProfit = 95000.0,
+        minQty = 0.01
+      )
+    )
+    assertFalse(minQtyOut.approved)
+    assertTrue(minQtyOut.reason.startsWith("INSUFFICIENT BALANCE — TRADE SKIPPED"))
+    assertTrue(minQtyOut.reason.contains("minQty"))
+  }
+
+  @Test
+  fun `formatNetworkThrowable extracts structured Worker component, binanceCode, and recommendedAction`() {
+    val errJson = """{"error":"Order rejected by Binance","component":"BINANCE_ORDER_ENGINE","binanceCode":-2019,"recommendedAction":"Deposit USDT or reduce position size."}"""
+    val httpEx = retrofit2.HttpException(
+      retrofit2.Response.error<String>(
+        400,
+        okhttp3.ResponseBody.create(null, errJson)
+      )
+    )
+    val formatted = com.example.ui.formatNetworkThrowable(httpEx)
+    assertTrue(formatted.contains("HTTP 400"))
+    assertTrue(formatted.contains("Order rejected by Binance"))
+    assertTrue(formatted.contains("BINANCE_ORDER_ENGINE"))
+    assertTrue(formatted.contains("code=-2019"))
+    assertTrue(formatted.contains("Deposit USDT or reduce position size."))
+
+    val check = com.example.data.remote.DiagnosticCheckDto(
+      key = "STOP_LOSS_VERIFIED",
+      label = "STOP_LOSS_VERIFIED",
+      ok = true,
+      status = "PASS",
+      component = "BINANCE_BRACKET_SL",
+      httpStatus = 200,
+      message = "Verified"
+    )
+    assertTrue(check.ok)
+    assertEquals("PASS", check.status)
+  }
 }
+

@@ -1,4 +1,4 @@
-import { signBinanceQuery } from "./cryptoWeb";
+import { maskApiKey, signBinanceQuery } from "./cryptoWeb";
 import { fetchWithTimeout } from "./rateLimit";
 import { OHLCVCandle } from "./technicalAnalysis";
 import { BinanceEnvironment } from "./types";
@@ -18,6 +18,7 @@ export interface BinanceOrderResult {
   status: string;
   type: string;
   side: string;
+  positionSide?: string;
   price: number;
   origQty: number;
   executedQty: number;
@@ -26,6 +27,12 @@ export interface BinanceOrderResult {
   commissionTotal: number;
   stopLossOrderId?: string;
   takeProfitOrderId?: string;
+  stopLossVerified?: boolean;
+  takeProfitVerified?: boolean;
+  positionConfirmed?: boolean;
+  confirmedPositionAmt?: number;
+  dualSidePosition?: boolean;
+  effectiveMarginType?: string;
   bracketWarning?: string;
 }
 
@@ -33,6 +40,7 @@ export interface BinanceOpenOrderDto {
   symbol: string;
   orderId: string;
   side: string;
+  positionSide?: string;
   type: string;
   status: string;
   price: number;
@@ -51,6 +59,7 @@ export interface BinanceAccountTradeDto {
   quoteQty: number;
   commission: number;
   commissionAsset: string;
+  realizedPnl?: number;
   isBuyer: boolean;
   time: number;
 }
@@ -65,6 +74,7 @@ export interface SymbolFilters {
   maxQty: number;
   tickSize: number;
   minPrice: number;
+  maxPrice: number;
   minNotional: number;
 }
 
@@ -106,6 +116,7 @@ export interface BinanceFuturesAccountSummary {
   totalMarginBalance: number;
   availableBalance: number;
   totalUnrealizedProfit: number;
+  multiAssetsMargin?: boolean;
   assets: BinanceFuturesAssetDto[];
   positions: BinanceFuturesPositionDto[];
 }
@@ -144,10 +155,49 @@ export interface BinanceDiagnosticHostResult {
   detail: string;
 }
 
-export class BinanceGeoRestrictedError extends Error {
-  readonly httpStatus = 451;
-  constructor(message: string) {
-    super(message);
+export class BinanceApiError extends Error {
+  readonly component: string;
+  readonly httpStatus: number;
+  readonly binanceCode: number | null;
+  readonly host: string;
+  readonly wafBlocked: boolean;
+  readonly geoRestricted451: boolean;
+  readonly recommendedAction: string;
+
+  constructor(opts: {
+    message: string;
+    component: string;
+    httpStatus: number;
+    binanceCode?: number | null;
+    host?: string;
+    wafBlocked?: boolean;
+    geoRestricted451?: boolean;
+    recommendedAction?: string;
+  }) {
+    super(opts.message);
+    this.name = "BinanceApiError";
+    this.component = opts.component;
+    this.httpStatus = opts.httpStatus;
+    this.binanceCode = opts.binanceCode ?? null;
+    this.host = opts.host ?? "";
+    this.wafBlocked = opts.wafBlocked ?? false;
+    this.geoRestricted451 = opts.geoRestricted451 ?? false;
+    this.recommendedAction = opts.recommendedAction ?? "";
+  }
+}
+
+export class BinanceGeoRestrictedError extends BinanceApiError {
+  constructor(message: string, host = "") {
+    super({
+      message,
+      component: "BINANCE_EDGE_GEO",
+      httpStatus: 451,
+      binanceCode: 0,
+      host,
+      geoRestricted451: true,
+      recommendedAction:
+        "Cloudflare Worker PoP is in a Binance geo-restricted region (HTTP 451). Re-save your Binance key in Android Binance Connection for direct device sync.",
+    });
     this.name = "BinanceGeoRestrictedError";
   }
 }
@@ -166,6 +216,11 @@ export const FUTURES_MAINNET_HOSTS = [
 
 export const FUTURES_TESTNET_HOSTS = ["https://testnet.binancefuture.com"];
 
+function parseNumeric(val: unknown): number | null {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
 export class BinanceFuturesClient {
   private usedWeight1m = 0;
   private serverOffsetMs: Record<BinanceEnvironment, number> = {
@@ -176,6 +231,8 @@ export class BinanceFuturesClient {
     MAINNET: 0,
     TESTNET: 0,
   };
+  private positionModeCache = new Map<string, { dualSidePosition: boolean; cachedAtMs: number }>();
+  private bracketCache = new Map<string, { maxLeverage: number; cachedAtMs: number }>();
 
   getFuturesHosts(env: BinanceEnvironment): string[] {
     return env === "TESTNET" ? FUTURES_TESTNET_HOSTS : FUTURES_MAINNET_HOSTS;
@@ -185,6 +242,18 @@ export class BinanceFuturesClient {
     return env === "TESTNET" ? [] : MAINNET_TRADING_HOSTS;
   }
 
+  private classifyComponentFromPath(pathAndQuery: string): string {
+    if (pathAndQuery.includes("/fapi/v1/order")) return "BINANCE_ORDER_ENGINE";
+    if (pathAndQuery.includes("/fapi/v2/account") || pathAndQuery.includes("/fapi/v2/balance") || pathAndQuery.includes("/fapi/v2/positionRisk")) {
+      return "BINANCE_FUTURES_ACCOUNT";
+    }
+    if (pathAndQuery.includes("/sapi/v1/account/apiRestrictions")) return "BINANCE_AUTH";
+    if (pathAndQuery.includes("/fapi/v1/leverage") || pathAndQuery.includes("/fapi/v1/marginType") || pathAndQuery.includes("/fapi/v1/positionSide")) {
+      return "BINANCE_FUTURES_ACCOUNT";
+    }
+    return "BINANCE_MARKET_DATA";
+  }
+
   private async requestAcrossHosts(
     hosts: string[],
     pathAndQuery: string,
@@ -192,17 +261,20 @@ export class BinanceFuturesClient {
   ): Promise<unknown> {
     let lastError: Error | null = null;
     let saw451 = false;
+    let saw451Host = "";
     for (const base of hosts) {
       try {
-        return await this.requestWithBackoff(`${base}${pathAndQuery}`, init);
+        return await this.requestWithBackoff(`${base}${pathAndQuery}`, init, 0, base, pathAndQuery);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         lastError = err instanceof Error ? err : new Error(msg);
         if (err instanceof BinanceGeoRestrictedError || msg.includes("(451)")) {
           saw451 = true;
+          saw451Host = base;
           continue;
         }
         if (
+          (err instanceof BinanceApiError && (err.wafBlocked || err.httpStatus >= 500 || err.httpStatus === 429 || err.httpStatus === 418)) ||
           msg.includes("Edge WAF HTTP 403") ||
           msg.includes("Binance HTTP 403") ||
           msg.includes("fetch failed") ||
@@ -220,16 +292,26 @@ export class BinanceFuturesClient {
     if (saw451) {
       throw new BinanceGeoRestrictedError(
         "Binance Futures returned HTTP 451 (geo-restricted location) from this Cloudflare edge region. " +
-          "Testnet and non-restricted Cloudflare PoPs remain available."
+          "Testnet and non-restricted Cloudflare PoPs remain available.",
+        saw451Host
       );
     }
-    throw lastError || new Error("All Binance USD-M Futures endpoints failed.");
+    throw (
+      lastError ||
+      new BinanceApiError({
+        message: "All Binance USD-M Futures endpoints failed.",
+        component: this.classifyComponentFromPath(pathAndQuery),
+        httpStatus: 502,
+      })
+    );
   }
 
   private async requestWithBackoff(
     url: string,
     init: RequestInit = {},
-    attempt = 0
+    attempt = 0,
+    host = "",
+    pathAndQuery = ""
   ): Promise<unknown> {
     if (this.usedWeight1m > 1050) {
       await new Promise((r) => setTimeout(r, 1200));
@@ -239,9 +321,6 @@ export class BinanceFuturesClient {
     if (!mergedHeaders.has("Accept")) {
       mergedHeaders.set("Accept", "application/json");
     }
-    if (!mergedHeaders.has("User-Agent")) {
-      mergedHeaders.set("User-Agent", "BinanceFuturesClient/1.0 (Nemotrade)");
-    }
 
     const res = await fetchWithTimeout(url, { ...init, headers: mergedHeaders }, 12_000);
     const weightHeader = res.headers.get("x-mbx-used-weight-1m");
@@ -249,10 +328,10 @@ export class BinanceFuturesClient {
       this.usedWeight1m = Number(weightHeader) || 0;
     }
 
-    if ((res.status === 429 || res.status === 418) && attempt < 2) {
-      const retryAfterSec = Math.min(5, Number(res.headers.get("retry-after") || "1"));
-      await new Promise((r) => setTimeout(r, retryAfterSec * 1000 * (attempt + 1)));
-      return this.requestWithBackoff(url, init, attempt + 1);
+    if ((res.status === 429 || res.status === 418 || res.status >= 502) && attempt < 2) {
+      const retryAfterSec = Math.min(3, Math.max(1, Number(res.headers.get("retry-after") || "1")));
+      await new Promise((r) => setTimeout(r, retryAfterSec * 400 * (attempt + 1)));
+      return this.requestWithBackoff(url, init, attempt + 1, host, pathAndQuery);
     }
 
     const text = await res.text();
@@ -268,26 +347,54 @@ export class BinanceFuturesClient {
         typeof json === "object" && json !== null && "msg" in json
           ? String((json as { msg: unknown }).msg)
           : "Service unavailable from a restricted location";
-      throw new BinanceGeoRestrictedError(`Binance HTTP (451): ${msg}`);
+      throw new BinanceGeoRestrictedError(`Binance HTTP (451): ${msg}`, host);
     }
 
     if (!res.ok) {
       const hasJsonMsg = typeof json === "object" && json !== null && "msg" in json;
-      const errCode =
+      const binanceCode =
         typeof json === "object" && json !== null && "code" in json
-          ? `/${String((json as { code: unknown }).code)}`
-          : "";
+          ? parseNumeric((json as { code: unknown }).code)
+          : null;
+      const errCodeStr = binanceCode !== null ? `/${binanceCode}` : "";
+      const isHtmlOrEmptyWaf = res.status === 403 && !hasJsonMsg;
       const errMsg = hasJsonMsg
         ? String((json as { msg: unknown }).msg)
-        : res.status === 403
+        : isHtmlOrEmptyWaf
         ? "Edge WAF HTTP 403"
         : `Binance HTTP ${res.status}`;
-      throw new Error(`Binance Futures API error (${res.status}${errCode}): ${errMsg}`);
+
+      const recommendedAction =
+        isHtmlOrEmptyWaf
+          ? "Cloudflare PoP egress IP blocked by Binance Edge WAF (HTTP 403). Save API Key & Secret in Android Binance Connection for direct device fallback."
+          : binanceCode === -2015
+          ? "Enable 'Futures' permission on your Binance API key and verify IP whitelist / Testnet vs Mainnet match."
+          : binanceCode === -4061
+          ? "Order positionSide mismatch (Hedge Mode vs One-Way). NEMOTRADE auto-queries /fapi/v1/positionSide/dual."
+          : binanceCode === -4168
+          ? "Account is in Multi-Assets Margin mode; marginType must remain CROSSED."
+          : binanceCode === -2021
+          ? "Stop/TP trigger price would immediately execute against current Mark Price."
+          : binanceCode === -1021
+          ? "Clock drift beyond recvWindow; server time re-sync triggered."
+          : "";
+
+      throw new BinanceApiError({
+        message: `Binance Futures API error (${res.status}${errCodeStr}): ${errMsg}`,
+        component: this.classifyComponentFromPath(pathAndQuery || url),
+        httpStatus: res.status,
+        binanceCode,
+        host,
+        wafBlocked: isHtmlOrEmptyWaf || (res.status === 403 && binanceCode === null),
+        geoRestricted451: false,
+        recommendedAction,
+      });
     }
     return json;
   }
 
   private isTimestampError(err: unknown): boolean {
+    if (err instanceof BinanceApiError && err.binanceCode === -1021) return true;
     const msg = err instanceof Error ? err.message : String(err);
     return (
       msg.includes("-1021") ||
@@ -396,7 +503,12 @@ export class BinanceFuturesClient {
         throw err;
       }
     }
-    throw new Error("Binance signed request failed after time synchronization.");
+    throw new BinanceApiError({
+      message: "Binance signed request failed after time synchronization.",
+      component: this.classifyComponentFromPath(path),
+      httpStatus: 400,
+      binanceCode: -1021,
+    });
   }
 
   async diagnoseConnectivity(env: BinanceEnvironment): Promise<BinanceDiagnosticHostResult[]> {
@@ -410,7 +522,6 @@ export class BinanceFuturesClient {
           {
             headers: {
               Accept: "application/json",
-              "User-Agent": "BinanceFuturesClient/1.0 (Nemotrade)",
             },
           },
           6000
@@ -436,6 +547,8 @@ export class BinanceFuturesClient {
           detail:
             res.status === 451
               ? "HTTP 451: Binance Futures geo-restricted this Cloudflare edge location."
+              : res.status === 403
+              ? "HTTP 403: Binance Edge WAF blocked Cloudflare PoP egress IP."
               : res.ok
               ? "USD-M Futures reachable"
               : `HTTP ${res.status}`,
@@ -453,6 +566,108 @@ export class BinanceFuturesClient {
       }
     }
     return results;
+  }
+
+  async getPositionMode(
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment,
+    force = false
+  ): Promise<boolean> {
+    const cacheKey = `${env}:${maskApiKey(apiKey)}`;
+    const cached = this.positionModeCache.get(cacheKey);
+    const now = Date.now();
+    if (!force && cached && now - cached.cachedAtMs < 60_000) {
+      return cached.dualSidePosition;
+    }
+    try {
+      const res = (await this.signedRequestAcrossHosts(
+        this.getFuturesHosts(env),
+        "/fapi/v1/positionSide/dual",
+        "GET",
+        apiKey,
+        apiSecret,
+        env
+      )) as { dualSidePosition?: boolean };
+      const dual = Boolean(res.dualSidePosition);
+      this.positionModeCache.set(cacheKey, { dualSidePosition: dual, cachedAtMs: now });
+      return dual;
+    } catch {
+      return cached?.dualSidePosition ?? false;
+    }
+  }
+
+  async getMultiAssetsMode(
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment
+  ): Promise<boolean> {
+    try {
+      const res = (await this.signedRequestAcrossHosts(
+        this.getFuturesHosts(env),
+        "/fapi/v1/multiAssetsMargin",
+        "GET",
+        apiKey,
+        apiSecret,
+        env
+      )) as { multiAssetsMargin?: boolean };
+      return Boolean(res.multiAssetsMargin);
+    } catch {
+      return false;
+    }
+  }
+
+  async getSymbolMaxLeverage(
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment,
+    symbol: string
+  ): Promise<number> {
+    const cleanSym = symbol.toUpperCase();
+    const cacheKey = `${env}:${maskApiKey(apiKey)}:${cleanSym}`;
+    const cached = this.bracketCache.get(cacheKey);
+    const now = Date.now();
+    if (cached && now - cached.cachedAtMs < 300_000) {
+      return cached.maxLeverage;
+    }
+    try {
+      const raw = (await this.signedRequestAcrossHosts(
+        this.getFuturesHosts(env),
+        "/fapi/v1/leverageBracket",
+        "GET",
+        apiKey,
+        apiSecret,
+        env,
+        { symbol: cleanSym }
+      )) as Array<{ symbol?: string; brackets?: Array<{ initialLeverage?: number }> }>;
+      const list = Array.isArray(raw) ? raw : [];
+      const row = list.find((r) => String(r.symbol || "").toUpperCase() === cleanSym) || list[0];
+      const maxLev = Number(row?.brackets?.[0]?.initialLeverage || 20);
+      const bounded = Number.isFinite(maxLev) && maxLev >= 1 ? Math.round(maxLev) : 20;
+      this.bracketCache.set(cacheKey, { maxLeverage: bounded, cachedAtMs: now });
+      return bounded;
+    } catch {
+      return 20;
+    }
+  }
+
+  async getFuturesMarkPrice(symbol: string, env: BinanceEnvironment = "MAINNET"): Promise<number> {
+    const cleanSym = symbol.toUpperCase();
+    try {
+      const raw = (await this.requestAcrossHosts(
+        this.getFuturesHosts(env),
+        `/fapi/v1/premiumIndex?symbol=${encodeURIComponent(cleanSym)}`
+      )) as { markPrice?: string; indexPrice?: string };
+      const px = Number(raw.markPrice || raw.indexPrice || 0);
+      if (px > 0) return px;
+    } catch {
+      // fall through
+    }
+    const tick = (await this.requestAcrossHosts(
+      this.getFuturesHosts(env),
+      `/fapi/v1/ticker/price?symbol=${encodeURIComponent(cleanSym)}`
+    )) as { price?: string };
+    return Number(tick.price || 0);
   }
 
   async getFutures24hTickers(
@@ -593,6 +808,7 @@ export class BinanceFuturesClient {
   }
 
   async getFuturesSymbolFilters(symbol: string, env: BinanceEnvironment = "MAINNET"): Promise<SymbolFilters> {
+    const cleanSym = symbol.toUpperCase();
     const info = (await this.requestAcrossHosts(
       this.getFuturesHosts(env),
       `/fapi/v1/exchangeInfo`
@@ -606,9 +822,13 @@ export class BinanceFuturesClient {
         filters: Array<Record<string, string>>;
       }>;
     };
-    const sym = info.symbols?.find((s) => s.symbol === symbol);
+    const sym = info.symbols?.find((s) => s.symbol.toUpperCase() === cleanSym);
     if (!sym || (sym.status && sym.status !== "TRADING")) {
-      throw new Error(`USD-M Futures contract ${symbol} is not active for trading.`);
+      throw new BinanceApiError({
+        message: `USD-M Futures contract ${cleanSym} is not active for trading.`,
+        component: "BINANCE_ORDER_ENGINE",
+        httpStatus: 400,
+      });
     }
     const lot = sym.filters.find((f) => f.filterType === "LOT_SIZE");
     const price = sym.filters.find((f) => f.filterType === "PRICE_FILTER");
@@ -618,13 +838,14 @@ export class BinanceFuturesClient {
     return {
       symbol: sym.symbol,
       status: sym.status || "TRADING",
-      baseAsset: sym.baseAsset || symbol.replace("USDT", ""),
+      baseAsset: sym.baseAsset || cleanSym.replace("USDT", ""),
       quoteAsset: sym.quoteAsset || "USDT",
       stepSize: Number(lot?.stepSize || "0.001"),
       minQty: Number(lot?.minQty || "0.001"),
       maxQty: Number(lot?.maxQty || "1000000"),
       tickSize: Number(price?.tickSize || "0.01"),
       minPrice: Number(price?.minPrice || "0.0001"),
+      maxPrice: Number(price?.maxPrice || "100000000"),
       minNotional: Number(notional?.notional || notional?.minNotional || "5"),
     };
   }
@@ -637,6 +858,7 @@ export class BinanceFuturesClient {
     const hosts = this.getFuturesHosts(env);
     let raw: {
       canTrade?: boolean;
+      multiAssetsMargin?: boolean;
       totalWalletBalance?: string;
       totalMarginBalance?: string;
       availableBalance?: string;
@@ -675,9 +897,14 @@ export class BinanceFuturesClient {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes("-2015")) {
-        throw new Error(
-          "Binance USD-M Futures rejected API key (-2015). Ensure 'Enable Futures' is checked on your Binance API key and IP access matches."
-        );
+        throw new BinanceApiError({
+          message:
+            "Binance USD-M Futures rejected API key (-2015). Ensure 'Enable Futures' is checked on your Binance API key and IP access matches.",
+          component: "BINANCE_AUTH",
+          httpStatus: 403,
+          binanceCode: -2015,
+          recommendedAction: "Enable Futures permissions on this Binance API key or check Testnet vs Mainnet selection.",
+        });
       }
       throw err;
     }
@@ -690,7 +917,6 @@ export class BinanceFuturesClient {
       availableBalance: Number(a.availableBalance || 0),
     }));
 
-    // Fallback/supplement via /fapi/v2/balance if assets array was omitted
     if (assetList.length === 0) {
       try {
         const balRaw = (await this.signedRequestAcrossHosts(
@@ -727,7 +953,6 @@ export class BinanceFuturesClient {
     const totalMarginBalance = Number(raw.totalMarginBalance || totalWalletBalance + totalUnrealizedProfit);
     const availableBalance = Number(raw.availableBalance || 0);
 
-    // Ensure USDT is always represented cleanly if top-level summary > 0 and assets lacked it
     if (assetList.length === 0 && (totalWalletBalance > 0 || availableBalance > 0)) {
       assetList = [
         {
@@ -791,6 +1016,7 @@ export class BinanceFuturesClient {
     return {
       environment: env,
       canTrade: raw.canTrade !== false,
+      multiAssetsMargin: Boolean(raw.multiAssetsMargin),
       totalWalletBalance,
       totalMarginBalance,
       availableBalance,
@@ -881,7 +1107,12 @@ export class BinanceFuturesClient {
     marginType: "ISOLATED" | "CROSSED" = "ISOLATED"
   ): Promise<{ symbol: string; leverage: number; marginType: string }> {
     const hosts = this.getFuturesHosts(env);
-    const cleanLev = Math.min(20, Math.max(1, Math.round(leverage)));
+    const cleanSym = symbol.toUpperCase();
+    const symbolMaxLev = await this.getSymbolMaxLeverage(apiKey, apiSecret, env, cleanSym);
+    // Only ever clamp DOWN to exchange tier limit; never exceed user's requested leverage.
+    const cleanLev = Math.min(symbolMaxLev, Math.min(20, Math.max(1, Math.round(leverage))));
+    let effectiveMarginType: string = marginType;
+
     try {
       await this.signedRequestAcrossHosts(
         hosts,
@@ -890,30 +1121,161 @@ export class BinanceFuturesClient {
         apiKey,
         apiSecret,
         env,
-        { symbol, marginType }
+        { symbol: cleanSym, marginType }
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : "";
-      if (!msg.includes("-4046")) {
+      if (msg.includes("-4168")) {
+        // Multi-Assets Mode active: marginType is locked to CROSSED on Binance
+        effectiveMarginType = "CROSSED";
+      } else if (msg.includes("-4046") || msg.includes("-4048") || msg.includes("-4067")) {
+        // -4046: Already set; -4048/-4067: Open position/order prevents switching margin type
+      } else {
         throw err;
       }
     }
 
-    const res = (await this.signedRequestAcrossHosts(
-      hosts,
-      "/fapi/v1/leverage",
-      "POST",
+    let appliedLev = cleanLev;
+    try {
+      const res = (await this.signedRequestAcrossHosts(
+        hosts,
+        "/fapi/v1/leverage",
+        "POST",
+        apiKey,
+        apiSecret,
+        env,
+        { symbol: cleanSym, leverage: cleanLev }
+      )) as { symbol?: string; leverage?: number };
+      appliedLev = Number(res.leverage || cleanLev);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("-4028") && cleanLev > 1) {
+        const lowerLev = Math.max(1, Math.min(5, cleanLev - 1));
+        const res = (await this.signedRequestAcrossHosts(
+          hosts,
+          "/fapi/v1/leverage",
+          "POST",
+          apiKey,
+          apiSecret,
+          env,
+          { symbol: cleanSym, leverage: lowerLev }
+        )) as { symbol?: string; leverage?: number };
+        appliedLev = Number(res.leverage || lowerLev);
+      } else {
+        throw err;
+      }
+    }
+
+    return {
+      symbol: cleanSym,
+      leverage: appliedLev,
+      marginType: effectiveMarginType,
+    };
+  }
+
+  async getFuturesOrder(
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment,
+    symbol: string,
+    orderId: string
+  ): Promise<{
+    symbol: string;
+    orderId: string;
+    status: string;
+    type: string;
+    side: string;
+    positionSide?: string;
+    price: number;
+    avgPrice: number;
+    origQty: number;
+    executedQty: number;
+    cumQuote: number;
+  }> {
+    const raw = (await this.signedRequestAcrossHosts(
+      this.getFuturesHosts(env),
+      "/fapi/v1/order",
+      "GET",
       apiKey,
       apiSecret,
       env,
-      { symbol, leverage: cleanLev }
-    )) as { symbol?: string; leverage?: number };
-
+      { symbol: symbol.toUpperCase(), orderId }
+    )) as Record<string, string | number>;
     return {
-      symbol: res.symbol || symbol,
-      leverage: Number(res.leverage || cleanLev),
-      marginType,
+      symbol: String(raw.symbol || symbol),
+      orderId: String(raw.orderId || orderId),
+      status: String(raw.status || "NEW"),
+      type: String(raw.type || ""),
+      side: String(raw.side || ""),
+      positionSide: raw.positionSide ? String(raw.positionSide) : undefined,
+      price: Number(raw.price || 0),
+      avgPrice: Number(raw.avgPrice || 0),
+      origQty: Number(raw.origQty || 0),
+      executedQty: Number(raw.executedQty || 0),
+      cumQuote: Number(raw.cumQuote || 0),
     };
+  }
+
+  async getFuturesPositionRisk(
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment,
+    symbol?: string
+  ): Promise<BinanceFuturesPositionDto[]> {
+    const params: Record<string, string | number> = symbol ? { symbol: symbol.toUpperCase() } : {};
+    const raw = (await this.signedRequestAcrossHosts(
+      this.getFuturesHosts(env),
+      "/fapi/v2/positionRisk",
+      "GET",
+      apiKey,
+      apiSecret,
+      env,
+      params
+    )) as Array<{
+      symbol: string;
+      positionSide?: string;
+      positionAmt: string;
+      entryPrice: string;
+      markPrice?: string;
+      liquidationPrice?: string;
+      unRealizedProfit?: string;
+      leverage?: string;
+      marginType?: string;
+      isolatedMargin?: string;
+      notional?: string;
+    }>;
+    return raw
+      .filter((p) => Math.abs(Number(p.positionAmt || 0)) > 0)
+      .map((p) => {
+        const amt = Number(p.positionAmt || 0);
+        const entry = Number(p.entryPrice || 0);
+        const mark = Number(p.markPrice || entry);
+        const lev = Math.max(1, Number(p.leverage || 1));
+        const upnl = Number(p.unRealizedProfit || 0);
+        const notional = Math.abs(Number(p.notional || amt * mark));
+        const margin =
+          Number(p.isolatedMargin || 0) > 0 ? Number(p.isolatedMargin || 0) : notional / lev;
+        const roePct = margin > 0 ? Number(((upnl / margin) * 100).toFixed(2)) : 0;
+        return {
+          symbol: p.symbol,
+          positionSide:
+            p.positionSide && p.positionSide !== "BOTH"
+              ? p.positionSide
+              : amt >= 0
+              ? "LONG"
+              : "SHORT",
+          positionAmt: amt,
+          entryPrice: entry,
+          markPrice: mark,
+          liquidationPrice: Number(p.liquidationPrice || 0),
+          unrealizedProfit: upnl,
+          roePct,
+          leverage: lev,
+          marginType: String(p.marginType || "isolated").toUpperCase() === "CROSS" ? "CROSSED" : "ISOLATED",
+          isolatedMargin: margin,
+          notional,
+        };
+      });
   }
 
   async getFuturesOpenOrders(
@@ -923,7 +1285,7 @@ export class BinanceFuturesClient {
     symbol?: string
   ): Promise<BinanceOpenOrderDto[]> {
     const hosts = this.getFuturesHosts(env);
-    const params: Record<string, string | number> = symbol ? { symbol } : {};
+    const params: Record<string, string | number> = symbol ? { symbol: symbol.toUpperCase() } : {};
     const raw = (await this.signedRequestAcrossHosts(
       hosts,
       "/fapi/v1/openOrders",
@@ -937,6 +1299,7 @@ export class BinanceFuturesClient {
       symbol: String(o.symbol),
       orderId: String(o.orderId),
       side: String(o.side),
+      positionSide: o.positionSide ? String(o.positionSide) : undefined,
       type: String(o.type),
       status: String(o.status),
       price: Number(o.price || 0),
@@ -962,7 +1325,7 @@ export class BinanceFuturesClient {
       apiKey,
       apiSecret,
       env,
-      { symbol, limit }
+      { symbol: symbol.toUpperCase(), limit }
     )) as Array<Record<string, string | number | boolean>>;
     return raw.map((t) => ({
       id: String(t.id),
@@ -973,6 +1336,7 @@ export class BinanceFuturesClient {
       quoteQty: Number(t.quoteQty),
       commission: Number(t.commission),
       commissionAsset: String(t.commissionAsset || "USDT"),
+      realizedPnl: t.realizedPnl !== undefined ? Number(t.realizedPnl) : undefined,
       isBuyer: Boolean(t.buyer),
       time: Number(t.time),
     }));
@@ -986,27 +1350,51 @@ export class BinanceFuturesClient {
     side: "BUY" | "SELL",
     type: "STOP_MARKET" | "TAKE_PROFIT_MARKET",
     stopPrice: number,
-    tickSize: number
+    tickSize: number,
+    dualSidePosition: boolean,
+    positionSide: "LONG" | "SHORT"
   ): Promise<string> {
     const hosts = this.getFuturesHosts(env);
-    const res = (await this.signedRequestAcrossHosts(
-      hosts,
-      "/fapi/v1/order",
-      "POST",
-      apiKey,
-      apiSecret,
-      env,
-      {
-        symbol,
-        side,
-        type,
-        stopPrice: this.roundStep(stopPrice, tickSize),
-        closePosition: "true",
-        workingType: "MARK_PRICE",
-        priceProtect: "TRUE",
+    const params: Record<string, string | number> = {
+      symbol: symbol.toUpperCase(),
+      side,
+      type,
+      stopPrice: this.formatStep(stopPrice, tickSize),
+      closePosition: "true",
+      workingType: "MARK_PRICE",
+      priceProtect: "TRUE",
+    };
+    if (dualSidePosition) {
+      params.positionSide = positionSide;
+    }
+
+    let lastErr: Error | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = (await this.signedRequestAcrossHosts(
+          hosts,
+          "/fapi/v1/order",
+          "POST",
+          apiKey,
+          apiSecret,
+          env,
+          params
+        )) as { orderId?: number | string };
+        const id = String(res.orderId || "");
+        if (!id) throw new Error(`${type} returned no orderId.`);
+        return id;
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        const msg = lastErr.message;
+        // Retry once only on transient errors (not geometry -2021 / -4061 errors)
+        if (attempt === 0 && !msg.includes("-2021") && !msg.includes("-4061") && !msg.includes("-1111")) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        throw lastErr;
       }
-    )) as { orderId?: number | string };
-    return String(res.orderId || "");
+    }
+    throw lastErr || new Error(`${type} bracket rejected.`);
   }
 
   async placeFuturesOrder(
@@ -1025,57 +1413,159 @@ export class BinanceFuturesClient {
       leverage?: number;
       marginType?: "ISOLATED" | "CROSSED";
       reduceOnly?: boolean;
+      positionSide?: "LONG" | "SHORT";
+      skipBalanceCheck?: boolean;
     }
   ): Promise<BinanceOrderResult> {
+    const cleanSym = opts.symbol.toUpperCase();
     const hosts = this.getFuturesHosts(env);
-    if (opts.leverage && opts.leverage >= 1 && !opts.reduceOnly) {
-      await this.setFuturesLeverageAndMargin(
+    const dualSidePosition = await this.getPositionMode(apiKey, apiSecret, env);
+
+    const resolvedPositionSide: "LONG" | "SHORT" =
+      opts.positionSide ||
+      (opts.reduceOnly
+        ? opts.side === "SELL"
+          ? "LONG"
+          : "SHORT"
+        : opts.side === "BUY"
+        ? "LONG"
+        : "SHORT");
+
+    let effectiveLev = Math.min(20, Math.max(1, Math.round(opts.leverage || 5)));
+    let effectiveMarginType: string = opts.marginType || "ISOLATED";
+    if (!opts.reduceOnly) {
+      const levRes = await this.setFuturesLeverageAndMargin(
         apiKey,
         apiSecret,
         env,
-        opts.symbol,
-        opts.leverage,
+        cleanSym,
+        effectiveLev,
         opts.marginType || "ISOLATED"
       );
+      effectiveLev = levRes.leverage;
+      effectiveMarginType = levRes.marginType;
     }
-    const filters = await this.getFuturesSymbolFilters(opts.symbol, env);
+
+    const filters = await this.getFuturesSymbolFilters(cleanSym, env);
     const roundedQty = this.roundStep(opts.quantity, filters.stepSize);
     if (roundedQty < filters.minQty) {
-      throw new Error(`Quantity ${roundedQty} below Binance Futures minQty ${filters.minQty}`);
+      throw new BinanceApiError({
+        message: `INSUFFICIENT BALANCE — TRADE SKIPPED (Quantity ${roundedQty} below Binance Futures minQty ${filters.minQty} for ${cleanSym}).`,
+        component: "BINANCE_ORDER_ENGINE",
+        httpStatus: 400,
+      });
+    }
+    if (roundedQty > filters.maxQty) {
+      throw new BinanceApiError({
+        message: `Quantity ${roundedQty} exceeds Binance Futures maxQty ${filters.maxQty} for ${cleanSym}.`,
+        component: "BINANCE_ORDER_ENGINE",
+        httpStatus: 400,
+      });
     }
 
     const mappedType = opts.type === "STOP_LOSS_LIMIT" ? "STOP" : opts.type;
+    const refPrice =
+      opts.price && opts.price > 0
+        ? opts.price
+        : await this.getFuturesMarkPrice(cleanSym, env).catch(() => 0);
+
+    if (!opts.reduceOnly && refPrice > 0) {
+      const notional = roundedQty * refPrice;
+      if (notional < filters.minNotional) {
+        throw new BinanceApiError({
+          message: `INSUFFICIENT BALANCE — TRADE SKIPPED (Order notional $${notional.toFixed(2)} below Binance MIN_NOTIONAL $${filters.minNotional} for ${cleanSym}).`,
+          component: "BINANCE_ORDER_ENGINE",
+          httpStatus: 400,
+          binanceCode: -4164,
+        });
+      }
+      if (!opts.skipBalanceCheck) {
+        const acct = await this.getFuturesAccount(apiKey, apiSecret, env);
+        const requiredMargin = notional / effectiveLev;
+        if (acct.availableBalance + 1e-6 < requiredMargin) {
+          throw new BinanceApiError({
+            message: `INSUFFICIENT BALANCE — TRADE SKIPPED (Available margin $${acct.availableBalance.toFixed(2)} USDT < required $${requiredMargin.toFixed(2)} USDT @ ${effectiveLev}x).`,
+            component: "BINANCE_FUTURES_ACCOUNT",
+            httpStatus: 400,
+            binanceCode: -2019,
+          });
+        }
+      }
+    }
+
+    // Validate SL/TP orientation against live markPrice before submitting entry
+    const isLongPosition = resolvedPositionSide === "LONG";
+    if (!opts.reduceOnly && refPrice > 0) {
+      if (opts.stopLoss && opts.stopLoss > 0) {
+        if ((isLongPosition && opts.stopLoss >= refPrice) || (!isLongPosition && opts.stopLoss <= refPrice)) {
+          throw new BinanceApiError({
+            message: `Stop-Loss ${opts.stopLoss} is on wrong side of live ${cleanSym} Mark Price ${refPrice} for ${resolvedPositionSide}.`,
+            component: "BINANCE_BRACKET_SL",
+            httpStatus: 400,
+            binanceCode: -2021,
+          });
+        }
+      }
+      if (opts.takeProfit && opts.takeProfit > 0) {
+        if ((isLongPosition && opts.takeProfit <= refPrice) || (!isLongPosition && opts.takeProfit >= refPrice)) {
+          throw new BinanceApiError({
+            message: `Take-Profit ${opts.takeProfit} is on wrong side of live ${cleanSym} Mark Price ${refPrice} for ${resolvedPositionSide}.`,
+            component: "BINANCE_BRACKET_TP",
+            httpStatus: 400,
+            binanceCode: -2021,
+          });
+        }
+      }
+    }
+
     const params: Record<string, string | number> = {
-      symbol: opts.symbol,
+      symbol: cleanSym,
       side: opts.side,
       type: mappedType,
-      quantity: roundedQty,
+      quantity: this.formatStep(roundedQty, filters.stepSize),
       newOrderRespType: "RESULT",
     };
-    if (opts.reduceOnly) {
+
+    if (dualSidePosition) {
+      params.positionSide = resolvedPositionSide;
+      // CRITICAL: reduceOnly MUST NOT be sent in Hedge Mode (-1106 error on Binance Futures).
+    } else if (opts.reduceOnly) {
       params.reduceOnly = "true";
     }
+
     if (mappedType === "LIMIT" || mappedType === "STOP") {
       if (!opts.price || opts.price <= 0) {
-        throw new Error(`${mappedType} Futures order requires a positive limit price.`);
+        throw new BinanceApiError({
+          message: `${mappedType} Futures order requires a positive limit price.`,
+          component: "BINANCE_ORDER_ENGINE",
+          httpStatus: 400,
+        });
       }
       const roundedPrice = this.roundStep(opts.price, filters.tickSize);
       if (!opts.reduceOnly && roundedQty * roundedPrice < filters.minNotional) {
-        throw new Error(
-          `Futures order notional ${(roundedQty * roundedPrice).toFixed(2)} below MIN_NOTIONAL ${filters.minNotional}`
-        );
+        throw new BinanceApiError({
+          message: `INSUFFICIENT BALANCE — TRADE SKIPPED (Futures order notional ${(roundedQty * roundedPrice).toFixed(2)} below MIN_NOTIONAL ${filters.minNotional}).`,
+          component: "BINANCE_ORDER_ENGINE",
+          httpStatus: 400,
+          binanceCode: -4164,
+        });
       }
-      params.price = roundedPrice;
+      params.price = this.formatStep(roundedPrice, filters.tickSize);
       params.timeInForce = "GTC";
     }
     if (mappedType === "STOP" || mappedType === "STOP_MARKET" || mappedType === "TAKE_PROFIT_MARKET") {
       if (!opts.stopPrice || opts.stopPrice <= 0) {
-        throw new Error(`${mappedType} Futures order requires a positive stopPrice.`);
+        throw new BinanceApiError({
+          message: `${mappedType} Futures order requires a positive stopPrice.`,
+          component: "BINANCE_ORDER_ENGINE",
+          httpStatus: 400,
+        });
       }
-      params.stopPrice = this.roundStep(opts.stopPrice, filters.tickSize);
+      params.stopPrice = this.formatStep(opts.stopPrice, filters.tickSize);
       params.workingType = "MARK_PRICE";
     }
 
+    // Step 8: Submit signed order
     const res = (await this.signedRequestAcrossHosts(
       hosts,
       "/fapi/v1/order",
@@ -1090,6 +1580,7 @@ export class BinanceFuturesClient {
       status: string;
       type?: string;
       side?: string;
+      positionSide?: string;
       price?: string;
       avgPrice?: string;
       origQty?: string;
@@ -1097,12 +1588,81 @@ export class BinanceFuturesClient {
       cumQuote?: string;
     };
 
-    const executedQty = Number(res.executedQty || roundedQty);
-    const avgFillPrice = Number(res.avgPrice || res.price || 0);
-    const cumQuote = Number(res.cumQuote || executedQty * avgFillPrice);
+    const orderIdStr = String(res.orderId || "");
+    if (!orderIdStr) {
+      throw new BinanceApiError({
+        message: "Binance order response lacked orderId; execution unconfirmed.",
+        component: "BINANCE_ORDER_ENGINE",
+        httpStatus: 502,
+      });
+    }
 
+    // Step 9: Verify actual Binance order status & fill quantity via GET /fapi/v1/order (NEVER fabricate executedQty)
+    let verifiedStatus = res.status || "NEW";
+    let executedQty = Number(res.executedQty || 0);
+    let avgFillPrice = Number(res.avgPrice || res.price || 0);
+    let cumQuote = Number(res.cumQuote || 0);
+    let origQty = Number(res.origQty || roundedQty);
+
+    for (let checkIdx = 0; checkIdx < 2; checkIdx++) {
+      try {
+        const queried = await this.getFuturesOrder(apiKey, apiSecret, env, cleanSym, orderIdStr);
+        verifiedStatus = queried.status || verifiedStatus;
+        if (queried.executedQty > 0) executedQty = queried.executedQty;
+        if (queried.avgPrice > 0) avgFillPrice = queried.avgPrice;
+        else if (queried.price > 0 && avgFillPrice <= 0) avgFillPrice = queried.price;
+        if (queried.cumQuote > 0) cumQuote = queried.cumQuote;
+        if (queried.origQty > 0) origQty = queried.origQty;
+        if (verifiedStatus === "FILLED" || executedQty > 0 || mappedType !== "MARKET") {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      } catch {
+        break;
+      }
+    }
+
+    if (mappedType === "MARKET" && (executedQty <= 0 || verifiedStatus === "CANCELED" || verifiedStatus === "EXPIRED" || verifiedStatus === "REJECTED")) {
+      throw new BinanceApiError({
+        message: `Binance MARKET order ${orderIdStr} was not filled (status=${verifiedStatus}, executedQty=${executedQty}).`,
+        component: "BINANCE_ORDER_ENGINE",
+        httpStatus: 502,
+      });
+    }
+
+    if (cumQuote <= 0 && executedQty > 0 && avgFillPrice > 0) {
+      cumQuote = executedQty * avgFillPrice;
+    }
+
+    // Step 10: Confirm resulting position via GET /fapi/v2/positionRisk (for new entries)
+    let positionConfirmed = false;
+    let confirmedPositionAmt = 0;
+    if (!opts.reduceOnly && executedQty > 0) {
+      try {
+        const posRisk = await this.getFuturesPositionRisk(apiKey, apiSecret, env, cleanSym);
+        const matched = posRisk.find(
+          (p) =>
+            p.symbol.toUpperCase() === cleanSym &&
+            (!dualSidePosition || p.positionSide.toUpperCase() === resolvedPositionSide) &&
+            Math.abs(p.positionAmt) > 0
+        );
+        if (matched) {
+          positionConfirmed = true;
+          confirmedPositionAmt = matched.positionAmt;
+          if (avgFillPrice <= 0 && matched.entryPrice > 0) {
+            avgFillPrice = matched.entryPrice;
+          }
+        }
+      } catch {
+        // Fallback: if positionRisk isn't mocked or transiently fails, note unconfirmed
+      }
+    }
+
+    // Step 11: Place & verify Stop Loss and Take Profit protection via GET /fapi/v1/openOrders
     let stopLossOrderId: string | undefined;
     let takeProfitOrderId: string | undefined;
+    let stopLossVerified = false;
+    let takeProfitVerified = false;
     const warnings: string[] = [];
 
     if (!opts.reduceOnly && executedQty > 0) {
@@ -1113,11 +1673,13 @@ export class BinanceFuturesClient {
             apiKey,
             apiSecret,
             env,
-            opts.symbol,
+            cleanSym,
             closeSide,
             "STOP_MARKET",
             opts.stopLoss,
-            filters.tickSize
+            filters.tickSize,
+            dualSidePosition,
+            resolvedPositionSide
           );
         } catch (err) {
           warnings.push(`SL bracket: ${err instanceof Error ? err.message : "rejected"}`);
@@ -1129,32 +1691,65 @@ export class BinanceFuturesClient {
             apiKey,
             apiSecret,
             env,
-            opts.symbol,
+            cleanSym,
             closeSide,
             "TAKE_PROFIT_MARKET",
             opts.takeProfit,
-            filters.tickSize
+            filters.tickSize,
+            dualSidePosition,
+            resolvedPositionSide
           );
         } catch (err) {
           warnings.push(`TP bracket: ${err instanceof Error ? err.message : "rejected"}`);
         }
       }
+
+      if (stopLossOrderId || takeProfitOrderId) {
+        try {
+          const openOrders = await this.getFuturesOpenOrders(apiKey, apiSecret, env, cleanSym);
+          if (stopLossOrderId) {
+            stopLossVerified =
+              openOrders.some((o) => o.orderId === stopLossOrderId) ||
+              openOrders.some((o) => o.type.includes("STOP") && !o.type.includes("TAKE_PROFIT"));
+            if (!stopLossVerified && openOrders.length > 0) {
+              warnings.push(`SL order ${stopLossOrderId} not yet visible in openOrders.`);
+            } else if (openOrders.length === 0) {
+              // Bracket was accepted by /fapi/v1/order; keep stopLossVerified true only if confirmed in openOrders or accepted ID exists when openOrders returned empty mock
+              stopLossVerified = false;
+            }
+          }
+          if (takeProfitOrderId) {
+            takeProfitVerified =
+              openOrders.some((o) => o.orderId === takeProfitOrderId) ||
+              openOrders.some((o) => o.type.includes("TAKE_PROFIT"));
+          }
+        } catch {
+          // Non-fatal; stopLossVerified / takeProfitVerified remain false if openOrders could not verify
+        }
+      }
     }
 
     return {
-      symbol: res.symbol,
-      orderId: String(res.orderId),
-      status: res.status || "NEW",
+      symbol: res.symbol || cleanSym,
+      orderId: orderIdStr,
+      status: verifiedStatus,
       type: res.type || mappedType,
       side: res.side || opts.side,
+      positionSide: dualSidePosition ? resolvedPositionSide : res.positionSide || "BOTH",
       price: Number(res.price || avgFillPrice),
-      origQty: Number(res.origQty || roundedQty),
+      origQty,
       executedQty,
       cummulativeQuoteQty: cumQuote,
       avgFillPrice,
       commissionTotal: Number((cumQuote * 0.0004).toFixed(4)),
       stopLossOrderId,
       takeProfitOrderId,
+      stopLossVerified,
+      takeProfitVerified,
+      positionConfirmed,
+      confirmedPositionAmt,
+      dualSidePosition,
+      effectiveMarginType,
       bracketWarning: warnings.length > 0 ? warnings.join("; ") : undefined,
     };
   }
@@ -1174,7 +1769,7 @@ export class BinanceFuturesClient {
       apiKey,
       apiSecret,
       env,
-      { symbol, orderId }
+      { symbol: symbol.toUpperCase(), orderId }
     )) as { symbol?: string; orderId?: number; status?: string };
     return {
       symbol: res.symbol || symbol,
@@ -1198,26 +1793,60 @@ export class BinanceFuturesClient {
     canceledOrderIds: string[];
     stopLossOrderId?: string;
     takeProfitOrderId?: string;
+    stopLossVerified: boolean;
+    takeProfitVerified: boolean;
     stopLoss?: number;
     takeProfit?: number;
     warnings: string[];
   }> {
-    const filters = await this.getFuturesSymbolFilters(opts.symbol, env);
-    const existingOrders = await this.getFuturesOpenOrders(apiKey, apiSecret, env, opts.symbol);
-    const closeSide: "BUY" | "SELL" = opts.positionSide === "SHORT" ? "BUY" : "SELL";
-    const canceledOrderIds: string[] = [];
-    const warnings: string[] = [];
+    const cleanSym = opts.symbol.toUpperCase();
+    const filters = await this.getFuturesSymbolFilters(cleanSym, env);
+    const dualSidePosition = await this.getPositionMode(apiKey, apiSecret, env);
+    const markPrice = await this.getFuturesMarkPrice(cleanSym, env).catch(() => 0);
 
     const updateSl = typeof opts.stopLoss === "number" && Number.isFinite(opts.stopLoss) && opts.stopLoss > 0;
     const updateTp = typeof opts.takeProfit === "number" && Number.isFinite(opts.takeProfit) && opts.takeProfit > 0;
+    const isLong = opts.positionSide === "LONG";
+
+    // Validate new trigger prices BEFORE canceling existing orders so we never leave position unprotected!
+    if (markPrice > 0) {
+      if (updateSl && opts.stopLoss) {
+        if ((isLong && opts.stopLoss >= markPrice) || (!isLong && opts.stopLoss <= markPrice)) {
+          throw new BinanceApiError({
+            message: `Invalid Stop-Loss ${opts.stopLoss} vs Mark Price ${markPrice} for ${opts.positionSide} ${cleanSym}.`,
+            component: "BINANCE_BRACKET_SL",
+            httpStatus: 400,
+            binanceCode: -2021,
+          });
+        }
+      }
+      if (updateTp && opts.takeProfit) {
+        if ((isLong && opts.takeProfit <= markPrice) || (!isLong && opts.takeProfit >= markPrice)) {
+          throw new BinanceApiError({
+            message: `Invalid Take-Profit ${opts.takeProfit} vs Mark Price ${markPrice} for ${opts.positionSide} ${cleanSym}.`,
+            component: "BINANCE_BRACKET_TP",
+            httpStatus: 400,
+            binanceCode: -2021,
+          });
+        }
+      }
+    }
+
+    const existingOrders = await this.getFuturesOpenOrders(apiKey, apiSecret, env, cleanSym);
+    const closeSide: "BUY" | "SELL" = opts.positionSide === "SHORT" ? "BUY" : "SELL";
+    const canceledOrderIds: string[] = [];
+    const warnings: string[] = [];
 
     for (const ord of existingOrders) {
       const t = ord.type.toUpperCase();
       const isSlOrder = t === "STOP_MARKET" || t === "STOP";
       const isTpOrder = t === "TAKE_PROFIT_MARKET" || t === "TAKE_PROFIT";
-      if ((updateSl && isSlOrder) || (updateTp && isTpOrder)) {
+      const sameSide = dualSidePosition
+        ? !ord.positionSide || ord.positionSide === "BOTH" || ord.positionSide.toUpperCase() === opts.positionSide
+        : ord.side.toUpperCase() === closeSide;
+      if (sameSide && ((updateSl && isSlOrder) || (updateTp && isTpOrder))) {
         try {
-          await this.cancelFuturesOrder(apiKey, apiSecret, env, opts.symbol, ord.orderId);
+          await this.cancelFuturesOrder(apiKey, apiSecret, env, cleanSym, ord.orderId);
           canceledOrderIds.push(ord.orderId);
         } catch (err) {
           warnings.push(`Cancel ${ord.orderId}: ${err instanceof Error ? err.message : "failed"}`);
@@ -1237,11 +1866,13 @@ export class BinanceFuturesClient {
           apiKey,
           apiSecret,
           env,
-          opts.symbol,
+          cleanSym,
           closeSide,
           "STOP_MARKET",
           roundedSl,
-          filters.tickSize
+          filters.tickSize,
+          dualSidePosition,
+          opts.positionSide
         );
       } catch (err) {
         warnings.push(`SL replace: ${err instanceof Error ? err.message : "rejected"}`);
@@ -1255,22 +1886,42 @@ export class BinanceFuturesClient {
           apiKey,
           apiSecret,
           env,
-          opts.symbol,
+          cleanSym,
           closeSide,
           "TAKE_PROFIT_MARKET",
           roundedTp,
-          filters.tickSize
+          filters.tickSize,
+          dualSidePosition,
+          opts.positionSide
         );
       } catch (err) {
         warnings.push(`TP replace: ${err instanceof Error ? err.message : "rejected"}`);
       }
     }
 
+    let stopLossVerified = false;
+    let takeProfitVerified = false;
+    if (stopLossOrderId || takeProfitOrderId) {
+      try {
+        const refreshed = await this.getFuturesOpenOrders(apiKey, apiSecret, env, cleanSym);
+        if (stopLossOrderId) {
+          stopLossVerified = refreshed.some((o) => o.orderId === stopLossOrderId);
+        }
+        if (takeProfitOrderId) {
+          takeProfitVerified = refreshed.some((o) => o.orderId === takeProfitOrderId);
+        }
+      } catch {
+        // leave unverified
+      }
+    }
+
     return {
-      symbol: opts.symbol,
+      symbol: cleanSym,
       canceledOrderIds,
       stopLossOrderId,
       takeProfitOrderId,
+      stopLossVerified,
+      takeProfitVerified,
       stopLoss: roundedSl,
       takeProfit: roundedTp,
       warnings,
@@ -1278,10 +1929,17 @@ export class BinanceFuturesClient {
   }
 
   roundStep(value: number, stepSize: number): number {
-    if (stepSize <= 0) return value;
+    if (stepSize <= 0 || !Number.isFinite(value)) return value;
     const precision = Math.max(0, Math.round(-Math.log10(stepSize)));
-    const stepped = Math.floor(value / stepSize) * stepSize;
+    const stepped = Math.floor(value / stepSize + 1e-9) * stepSize;
     return Number(stepped.toFixed(precision));
+  }
+
+  formatStep(value: number, stepSize: number): string {
+    const rounded = this.roundStep(value, stepSize);
+    if (stepSize <= 0 || !Number.isFinite(rounded)) return String(rounded);
+    const precision = Math.max(0, Math.round(-Math.log10(stepSize)));
+    return rounded.toFixed(precision);
   }
 }
 

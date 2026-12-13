@@ -3,7 +3,11 @@ import {
   BinanceEnvironment,
   EncryptedBlob,
   StoredBinanceStatus,
+  StoredDiagnosticExecutionState,
+  StoredEngineConfig,
   StoredEngineRuntime,
+  StoredNotificationEvent,
+  StoredTrackedPosition,
   WorkerEnv,
 } from "./types";
 
@@ -17,6 +21,11 @@ interface StoredVaultRecord {
 const memoryVault = new Map<string, StoredVaultRecord>();
 const memoryStatus = new Map<string, StoredBinanceStatus>();
 const memoryEngine = new Map<string, StoredEngineRuntime>();
+const memoryEngineConfig = new Map<string, StoredEngineConfig>();
+const memoryTrackedPositions = new Map<string, StoredTrackedPosition[]>();
+const memoryNotifications = new Map<string, StoredNotificationEvent[]>();
+const memoryDiagState = new Map<string, StoredDiagnosticExecutionState>();
+const memoryRegisteredUids = new Set<string>(["worker_owner"]);
 
 export interface DecryptedCredentials {
   apiKey: string;
@@ -28,6 +37,43 @@ export interface DecryptedCredentials {
 export class FreePlanStorageVault {
   constructor(private readonly env: WorkerEnv) {}
 
+  private async putJson(key: string, value: unknown): Promise<void> {
+    if (this.env.NEMOTRADE_KV) {
+      await this.env.NEMOTRADE_KV.put(key, JSON.stringify(value));
+    }
+  }
+
+  private async getJson<T>(key: string): Promise<T | null> {
+    if (!this.env.NEMOTRADE_KV) return null;
+    const raw = await this.env.NEMOTRADE_KV.get(key);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  async registerActiveUser(uid: string): Promise<void> {
+    if (!uid) return;
+    memoryRegisteredUids.add(uid);
+    if (this.env.NEMOTRADE_KV) {
+      const existing = (await this.getJson<string[]>("engine_users")) || ["worker_owner"];
+      if (!existing.includes(uid)) {
+        const next = [...existing, uid].slice(-50);
+        await this.putJson("engine_users", next);
+      }
+    }
+  }
+
+  async listRegisteredUsers(): Promise<string[]> {
+    if (this.env.NEMOTRADE_KV) {
+      const list = (await this.getJson<string[]>("engine_users")) || ["worker_owner"];
+      return Array.from(new Set(["worker_owner", ...list]));
+    }
+    return Array.from(new Set(["worker_owner", ...memoryRegisteredUids]));
+  }
+
   async saveEncryptedCredentials(
     uid: string,
     apiKey: string,
@@ -36,8 +82,11 @@ export class FreePlanStorageVault {
     balancesCount: number,
     futuresEnabled = true,
     walletBalanceUsdt = 0,
-    availableMarginUsdt = 0
+    availableMarginUsdt = 0,
+    dualSidePosition?: boolean,
+    multiAssetsMargin?: boolean
   ): Promise<StoredBinanceStatus> {
+    await this.registerActiveUser(uid);
     const masterSecret = this.env.CREDENTIAL_ENCRYPTION_KEY || "";
     const encryptedKey = await encryptCredentialSecret(apiKey, masterSecret);
     const encryptedSecret = await encryptCredentialSecret(apiSecret, masterSecret);
@@ -61,6 +110,8 @@ export class FreePlanStorageVault {
       withdrawalsDisabledVerified: true,
       walletBalanceUsdt: Number(walletBalanceUsdt.toFixed(4)),
       availableMarginUsdt: Number(availableMarginUsdt.toFixed(4)),
+      dualSidePosition,
+      multiAssetsMargin,
       storageBackend,
       lastSyncMessage: this.env.NEMOTRADE_KV
         ? `Verified USD-M Futures ${environment} (${balancesCount} assets, $${availableMarginUsdt.toFixed(2)} avail, AES-256-GCM KV).`
@@ -69,8 +120,8 @@ export class FreePlanStorageVault {
     };
 
     if (this.env.NEMOTRADE_KV) {
-      await this.env.NEMOTRADE_KV.put(`vault:${uid}`, JSON.stringify(record));
-      await this.env.NEMOTRADE_KV.put(`status:${uid}`, JSON.stringify(status));
+      await this.putJson(`vault:${uid}`, record);
+      await this.putJson(`status:${uid}`, status);
     } else {
       memoryVault.set(uid, record);
       memoryStatus.set(uid, status);
@@ -81,9 +132,8 @@ export class FreePlanStorageVault {
 
   async getCredentials(uid: string): Promise<DecryptedCredentials | null> {
     if (this.env.NEMOTRADE_KV) {
-      const raw = await this.env.NEMOTRADE_KV.get(`vault:${uid}`);
-      if (raw) {
-        const rec = JSON.parse(raw) as StoredVaultRecord;
+      const rec = await this.getJson<StoredVaultRecord>(`vault:${uid}`);
+      if (rec) {
         const master = this.env.CREDENTIAL_ENCRYPTION_KEY || "";
         return {
           apiKey: await decryptCredentialSecret(rec.encryptedKey, master),
@@ -123,9 +173,8 @@ export class FreePlanStorageVault {
 
   async getStatus(uid: string): Promise<StoredBinanceStatus> {
     if (this.env.NEMOTRADE_KV) {
-      const raw = await this.env.NEMOTRADE_KV.get(`status:${uid}`);
-      if (raw) {
-        const parsed = JSON.parse(raw) as StoredBinanceStatus;
+      const parsed = await this.getJson<StoredBinanceStatus>(`status:${uid}`);
+      if (parsed) {
         return {
           ...parsed,
           futuresPermissionVerified: parsed.futuresPermissionVerified ?? parsed.connected,
@@ -169,6 +218,21 @@ export class FreePlanStorageVault {
     };
   }
 
+  async updateStatusSnapshot(uid: string, patch: Partial<StoredBinanceStatus>): Promise<void> {
+    const current = await this.getStatus(uid);
+    const updated: StoredBinanceStatus = {
+      ...current,
+      ...patch,
+      userId: uid,
+      updatedAtIso: new Date().toISOString(),
+    };
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(`status:${uid}`, updated);
+    } else {
+      memoryStatus.set(uid, updated);
+    }
+  }
+
   async disconnect(uid: string): Promise<void> {
     if (this.env.NEMOTRADE_KV) {
       await this.env.NEMOTRADE_KV.delete(`vault:${uid}`);
@@ -180,8 +244,8 @@ export class FreePlanStorageVault {
 
   async getEngineRuntime(uid: string): Promise<StoredEngineRuntime> {
     if (this.env.NEMOTRADE_KV) {
-      const raw = await this.env.NEMOTRADE_KV.get(`engine:${uid}`);
-      if (raw) return JSON.parse(raw) as StoredEngineRuntime;
+      const stored = await this.getJson<StoredEngineRuntime>(`engine:${uid}`);
+      if (stored) return stored;
     } else {
       const mem = memoryEngine.get(uid);
       if (mem) return mem;
@@ -198,14 +262,124 @@ export class FreePlanStorageVault {
       cycleCount: 0,
       lastActionSummary: "USD-M Futures AI Engine ready.",
       lastCycleTimestampMs: 0,
+      recentOrderTimestampsMs: {},
     };
   }
 
   async saveEngineRuntime(runtime: StoredEngineRuntime): Promise<void> {
+    await this.registerActiveUser(runtime.userId);
     if (this.env.NEMOTRADE_KV) {
-      await this.env.NEMOTRADE_KV.put(`engine:${runtime.userId}`, JSON.stringify(runtime));
+      await this.putJson(`engine:${runtime.userId}`, runtime);
     } else {
       memoryEngine.set(runtime.userId, runtime);
+    }
+  }
+
+  async getEngineConfig(uid: string): Promise<StoredEngineConfig> {
+    if (this.env.NEMOTRADE_KV) {
+      const stored = await this.getJson<StoredEngineConfig>(`engine_cfg:${uid}`);
+      if (stored) return stored;
+    } else {
+      const mem = memoryEngineConfig.get(uid);
+      if (mem) return mem;
+    }
+    return {
+      userId: uid,
+      tradingMode: "PAPER",
+      liveModeUnlocked: false,
+      allocatedCapitalUsdt: 0,
+      futuresLeverage: 5,
+      futuresMarginType: "ISOLATED",
+      maxRiskPerTradePct: 1.5,
+      maxDailyLossPct: 5.0,
+      maxOpenPositions: 4,
+      maxExposurePct: 80.0,
+      minRiskRewardRatio: 1.5,
+      minConfidence: 0.7,
+      allowNoTrade: true,
+      keepTrackingEnabled: true,
+      scanAllMarkets: true,
+      watchlistPairs: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"],
+      strategyRules: [],
+      updatedAtIso: new Date().toISOString(),
+    };
+  }
+
+  async saveEngineConfig(config: StoredEngineConfig): Promise<void> {
+    await this.registerActiveUser(config.userId);
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(`engine_cfg:${config.userId}`, config);
+    } else {
+      memoryEngineConfig.set(config.userId, config);
+    }
+  }
+
+  async getTrackedPositions(uid: string): Promise<StoredTrackedPosition[]> {
+    if (this.env.NEMOTRADE_KV) {
+      return (await this.getJson<StoredTrackedPosition[]>(`tracked_pos:${uid}`)) || [];
+    }
+    return memoryTrackedPositions.get(uid) || [];
+  }
+
+  async saveTrackedPositions(uid: string, positions: StoredTrackedPosition[]): Promise<void> {
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(`tracked_pos:${uid}`, positions.slice(0, 50));
+    } else {
+      memoryTrackedPositions.set(uid, positions.slice(0, 50));
+    }
+  }
+
+  async getNotifications(uid: string): Promise<StoredNotificationEvent[]> {
+    if (this.env.NEMOTRADE_KV) {
+      return (await this.getJson<StoredNotificationEvent[]>(`notifications:${uid}`)) || [];
+    }
+    return memoryNotifications.get(uid) || [];
+  }
+
+  async pushNotification(uid: string, event: StoredNotificationEvent): Promise<void> {
+    const existing = await this.getNotifications(uid);
+    const next = [event, ...existing.filter((e) => e.id !== event.id)].slice(0, 50);
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(`notifications:${uid}`, next);
+    } else {
+      memoryNotifications.set(uid, next);
+    }
+  }
+
+  async acknowledgeNotifications(uid: string, ids: string[]): Promise<StoredNotificationEvent[]> {
+    const idSet = new Set(ids);
+    const existing = await this.getNotifications(uid);
+    const remaining = ids.length === 0 ? [] : existing.filter((e) => !idSet.has(e.id));
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(`notifications:${uid}`, remaining);
+    } else {
+      memoryNotifications.set(uid, remaining);
+    }
+    return remaining;
+  }
+
+  async getDiagnosticExecutionState(uid: string): Promise<StoredDiagnosticExecutionState> {
+    if (this.env.NEMOTRADE_KV) {
+      const stored = await this.getJson<StoredDiagnosticExecutionState>(`diag_exec:${uid}`);
+      if (stored) return stored;
+    } else {
+      const mem = memoryDiagState.get(uid);
+      if (mem) return mem;
+    }
+    return {
+      userId: uid,
+      orderExecutionReady: false,
+      stopLossVerified: false,
+      takeProfitVerified: false,
+      lastOrderCheckAtMs: 0,
+    };
+  }
+
+  async saveDiagnosticExecutionState(state: StoredDiagnosticExecutionState): Promise<void> {
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(`diag_exec:${state.userId}`, state);
+    } else {
+      memoryDiagState.set(state.userId, state);
     }
   }
 }

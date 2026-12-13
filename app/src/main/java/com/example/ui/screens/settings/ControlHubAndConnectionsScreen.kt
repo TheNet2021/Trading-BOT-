@@ -259,6 +259,13 @@ fun BinanceConnectionScreen(
             if (diagnostics.tradingReachable) "YES (${diagnostics.environment})" else "BLOCKED",
             if (diagnostics.tradingReachable) ProfitEmerald else LossCrimson
           )
+          if (diagnostics.summary.isNotBlank()) {
+            MetricKeyValueRow(
+              "10-Point Readiness",
+              diagnostics.summary,
+              if (diagnostics.overallReady) ProfitEmerald else WarningAmber
+            )
+          }
           if (diagnostics.geoRestrictedDetected) {
             Text(
               "HTTP 451 geo-restriction detected from this Cloudflare PoP. Public market data & direct device bypass remain available.",
@@ -272,6 +279,61 @@ fun BinanceConnectionScreen(
               "HTTP ${host.httpStatus} • ${host.latencyMs}ms",
               if (host.ok) ProfitEmerald else if (host.geoRestricted451) WarningAmber else LossCrimson
             )
+          }
+          if (diagnostics.checks.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text("10-Point Execution & Safety Checklist", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+            diagnostics.checks.forEach { chk ->
+              val statusColor = when (chk.status.uppercase()) {
+                "PASS" -> ProfitEmerald
+                "WARN" -> WarningAmber
+                else -> LossCrimson
+              }
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(DeepBlack.copy(alpha = 0.45f))
+                  .border(1.dp, statusColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                  .padding(10.dp)
+                  .testTag("diag_check_${chk.key}"),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
+                  Text(
+                    chk.label.ifBlank { chk.key },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                  )
+                  Spacer(Modifier.width(8.dp))
+                  StatusPill(chk.status, statusColor)
+                }
+                val codeInfo = buildString {
+                  if (chk.component.isNotBlank()) append(chk.component)
+                  if (chk.httpStatus > 0) append(" • HTTP ${chk.httpStatus}")
+                  if (chk.binanceCode != null) append(" • Binance ${chk.binanceCode}")
+                }
+                if (codeInfo.isNotBlank()) {
+                  Text(codeInfo, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                }
+                if (chk.message.isNotBlank()) {
+                  Text(chk.message, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+                if (chk.recommendedAction.isNotBlank() && chk.recommendedAction != "Ready") {
+                  Text(
+                    "Action: ${chk.recommendedAction}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = WarningAmber
+                  )
+                }
+              }
+            }
           }
         }
         OutlinedButton(

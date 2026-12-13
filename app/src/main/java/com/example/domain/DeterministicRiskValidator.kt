@@ -26,7 +26,9 @@ data class RiskEvaluationInput(
   val liveModeUnlocked: Boolean,
   val minConfidence: Double = 0.65,
   val marketCategory: String = "FUTURES",
-  val futuresLeverage: Int = 5
+  val futuresLeverage: Int = 5,
+  val minNotionalUsdt: Double = 5.0,
+  val minQty: Double = 0.0
 )
 
 data class RiskEvaluationOutput(
@@ -114,7 +116,13 @@ object DeterministicRiskValidator {
     }
 
     val leverage = input.futuresLeverage.coerceIn(1, 20)
-    val minNotional = 5.0
+    val minNotional = input.minNotionalUsdt.coerceAtLeast(5.0)
+
+    if (input.allocatedCapitalUsdt <= 0.0) {
+      return reject(
+        "INSUFFICIENT BALANCE — TRADE SKIPPED (Available/allocated Futures capital is $${"%.2f".format(max(0.0, input.allocatedCapitalUsdt))} USDT)."
+      )
+    }
 
     val maxDailyLossUsdt = input.allocatedCapitalUsdt * (input.maxDailyLossPct / 100.0)
     if (input.allocatedCapitalUsdt > 0.0 && input.dailyPnlUsdt <= -maxDailyLossUsdt) {
@@ -193,11 +201,17 @@ object DeterministicRiskValidator {
 
       if (cappedNotional < minNotional) {
         return reject(
-          "Order notional (${"%.2f".format(cappedNotional)} USDT) below 5 USDT Binance USD-M Futures minimum. Increase capital allocation or leverage (${leverage}x)."
+          "INSUFFICIENT BALANCE — TRADE SKIPPED (Capped notional $${"%.2f".format(cappedNotional)} USDT is below $${"%.2f".format(minNotional)} USDT Binance USD-M Futures minimum; risk limits and ${leverage}x leverage preserved)."
         )
       }
 
       val qty = cappedNotional / input.entryPrice
+      if (input.minQty > 0.0 && qty < input.minQty) {
+        return reject(
+          "INSUFFICIENT BALANCE — TRADE SKIPPED (Computed quantity ${"%.6f".format(qty)} is below Binance ${input.symbol} minQty ${input.minQty}; risk limits and ${leverage}x leverage preserved)."
+        )
+      }
+
       return RiskEvaluationOutput(
         approved = true,
         reason = "Approved by deterministic USD-M Futures (${leverage}x) risk engine.",

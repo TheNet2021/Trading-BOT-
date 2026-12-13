@@ -61,7 +61,10 @@ data class AppStrings(
   val pinTitle: String,
   val pinSubtitle: String,
   val pinInvalidError: String,
-  val pinOrDivider: String
+  val pinOrDivider: String,
+  val keepTrackingLabel: String,
+  val scanAllMarketsLabel: String,
+  val liveFeedTitle: String
 )
 
 fun stringsFor(lang: String): AppStrings {
@@ -127,7 +130,10 @@ fun stringsFor(lang: String): AppStrings {
       pinTitle = "الدخول برمز الوصول (4 أرقام)",
       pinSubtitle = "أدخل الرمز المكون من 4 أرقام للدخول السريع",
       pinInvalidError = "رمز الدخول غير صحيح. أدخل الرمز الصحيح المكون من 4 أرقام.",
-      pinOrDivider = "أو المزامنة السحابية عبر"
+      pinOrDivider = "أو المزامنة السحابية عبر",
+      keepTrackingLabel = "KEEP TRACKING — تتبع فوري وتعديل وقف الخسارة",
+      scanAllMarketsLabel = "مسح كافة أسواق العقود الآجلة USD-M",
+      liveFeedTitle = "البث المباشر لعملية التداول"
     )
   } else {
     AppStrings(
@@ -191,7 +197,10 @@ fun stringsFor(lang: String): AppStrings {
       pinTitle = "4-Digit Access Code Login",
       pinSubtitle = "Enter 4-digit security code to unlock terminal",
       pinInvalidError = "Incorrect 4-digit access code. Please try again.",
-      pinOrDivider = "OR CLOUD SYNC WITH"
+      pinOrDivider = "OR CLOUD SYNC WITH",
+      keepTrackingLabel = "KEEP TRACKING (Real-Time SL/TP Guard)",
+      scanAllMarketsLabel = "Scan All Available USD-M Markets",
+      liveFeedTitle = "Live Trading Process Feed"
     )
   }
 }

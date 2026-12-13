@@ -210,6 +210,10 @@ fun CapitalManagementScreen(
 fun RiskManagementScreen(
   tradingConfig: TradingConfig,
   strings: AppStrings,
+  keepTrackingEnabled: Boolean = true,
+  scanAllMarkets: Boolean = true,
+  onToggleKeepTracking: (Boolean) -> Unit = {},
+  onToggleScanAllMarkets: (Boolean) -> Unit = {},
   onSaveConfig: (TradingConfig) -> Unit
 ) {
   var maxRiskPerTrade by remember(tradingConfig.maxRiskPerTradePct) { mutableFloatStateOf(tradingConfig.maxRiskPerTradePct.toFloat()) }
@@ -235,6 +239,25 @@ fun RiskManagementScreen(
       TerminalCard {
         MetricKeyValueRow("Max Risk / Trade", "$${"%.2f".format(riskDollar)} USDT (${"%.1f".format(maxRiskPerTrade)}%)", WarningAmber)
         MetricKeyValueRow("Daily Circuit Breaker", "-$${"%.2f".format(dailyBreakerDollar)} USDT (${"%.1f".format(maxDailyLoss)}%)", LossCrimson)
+      }
+    }
+    item {
+      TerminalCard {
+        Text("Autonomous Execution & Position Guard", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(strings.keepTrackingLabel, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+            Text("Dynamically adjusts SL/TP with Breakeven Lock, ATR Trail & Momentum Guard.", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+          }
+          Switch(checked = keepTrackingEnabled, onCheckedChange = onToggleKeepTracking, modifier = Modifier.testTag("risk_keep_tracking_switch"))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(strings.scanAllMarketsLabel, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+            Text("Scans all liquid USD-M Perpetual Futures pairs before selecting best setup.", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+          }
+          Switch(checked = scanAllMarkets, onCheckedChange = onToggleScanAllMarkets, modifier = Modifier.testTag("risk_scan_all_switch"))
+        }
       }
     }
     item {

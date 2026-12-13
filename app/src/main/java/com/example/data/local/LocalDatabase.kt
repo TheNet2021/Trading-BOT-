@@ -142,6 +142,8 @@ class AppPreferencesStore(context: Context) {
   private val keyAccentPreset = stringPreferencesKey("theme_accent_preset")
   private val keyCurrencyDisplay = stringPreferencesKey("currency_display")
   private val keyNotificationsEnabled = booleanPreferencesKey("notifications_enabled")
+  private val keyKeepTrackingEnabled = booleanPreferencesKey("keep_tracking_enabled")
+  private val keyScanAllMarkets = booleanPreferencesKey("scan_all_markets")
   private val keyWidgetOrder = stringPreferencesKey("dashboard_widget_order")
   private val keyHiddenWidgets = stringPreferencesKey("dashboard_hidden_widgets")
 
@@ -152,6 +154,8 @@ class AppPreferencesStore(context: Context) {
   val accentPresetFlow: Flow<String> = appContext.dataStore.data.map { it[keyAccentPreset] ?: "CYBER_VIOLET" }
   val currencyDisplayFlow: Flow<String> = appContext.dataStore.data.map { it[keyCurrencyDisplay] ?: "USDT" }
   val notificationsEnabledFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyNotificationsEnabled] ?: true }
+  val keepTrackingEnabledFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyKeepTrackingEnabled] ?: true }
+  val scanAllMarketsFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyScanAllMarkets] ?: true }
 
   val widgetOrderFlow: Flow<List<String>> = appContext.dataStore.data.map { prefs ->
     val saved = prefs[keyWidgetOrder]?.split(",")?.filter { it.isNotBlank() }.orEmpty()
@@ -189,6 +193,14 @@ class AppPreferencesStore(context: Context) {
 
   suspend fun setNotificationsEnabled(enabled: Boolean) {
     appContext.dataStore.edit { it[keyNotificationsEnabled] = enabled }
+  }
+
+  suspend fun setKeepTrackingEnabled(enabled: Boolean) {
+    appContext.dataStore.edit { it[keyKeepTrackingEnabled] = enabled }
+  }
+
+  suspend fun setScanAllMarkets(enabled: Boolean) {
+    appContext.dataStore.edit { it[keyScanAllMarkets] = enabled }
   }
 
   suspend fun setWidgetOrder(order: List<String>) {

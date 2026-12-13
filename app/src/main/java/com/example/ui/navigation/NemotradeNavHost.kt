@@ -1,5 +1,10 @@
 package com.example.ui.navigation
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,6 +76,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.data.local.AppPreferencesStore
 import com.example.data.local.LocalPinSession
 import com.example.data.local.NemotradeDatabase
+import com.example.data.local.SecureBinanceVault
 import com.example.data.model.AiConfig
 import com.example.data.model.BinanceStatus
 import com.example.data.model.EngineState
@@ -80,10 +86,12 @@ import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingFeaturesRepository
 import com.example.data.repository.TradingRepository
 import com.example.domain.stringsFor
+import androidx.core.content.ContextCompat
 import com.example.ui.TradingViewModel
 import com.example.ui.UiState
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
+import com.example.ui.notifications.TradeNotificationDispatcher
 import com.example.ui.screens.ai.AiCenterScreen
 import com.example.ui.screens.home.HomeDashboardScreen
 import com.example.ui.screens.markets.CoinDetailScreen
@@ -171,7 +179,9 @@ fun AppRoot() {
               marketRepo = MarketDataRepository(db.tickerDao()),
               notificationDao = db.notificationDao(),
               prefsStore = AppPreferencesStore(app),
-              currentUserId = activeUid
+              currentUserId = activeUid,
+              notificationDispatcher = TradeNotificationDispatcher(app),
+              secureBinanceVault = SecureBinanceVault(app)
             )
           }
         }
@@ -202,11 +212,34 @@ private fun AuthenticatedAppShell(
   val workerToken by vm.workerTokenState.collectAsStateWithLifecycle()
   val workerHealthSummary by vm.workerHealthSummary.collectAsStateWithLifecycle()
   val binanceDiagnostics by vm.binanceDiagnostics.collectAsStateWithLifecycle()
+  val hasLocalBinanceCreds by vm.hasLocalBinanceCredsState.collectAsStateWithLifecycle()
   val accentPresetId by vm.accentPresetState.collectAsStateWithLifecycle()
   val currencyDisplay by vm.currencyDisplayState.collectAsStateWithLifecycle()
   val notificationsEnabled by vm.notificationsEnabledState.collectAsStateWithLifecycle()
+  val keepTrackingEnabled by vm.keepTrackingEnabledState.collectAsStateWithLifecycle()
+  val scanAllMarkets by vm.scanAllMarketsState.collectAsStateWithLifecycle()
+  val liveEnginePhase by vm.liveEnginePhase.collectAsStateWithLifecycle()
+  val liveActivityFeed by vm.liveActivityFeed.collectAsStateWithLifecycle()
+  val lastStrategyGate by vm.lastStrategyGate.collectAsStateWithLifecycle()
+  val lastScannedMarketsCount by vm.lastScannedMarketsCount.collectAsStateWithLifecycle()
   val widgetOrder by vm.widgetOrderState.collectAsStateWithLifecycle()
   val hiddenWidgets by vm.hiddenWidgetsState.collectAsStateWithLifecycle()
+
+  val notificationPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission()
+  ) { /* Continue regardless; in-app notifications always persist in Room */ }
+
+  fun ensureNotificationPermissionIfNeeded() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && notificationsEnabled) {
+      val granted = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS
+      ) == PackageManager.PERMISSION_GRANTED
+      if (!granted) {
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }
+    }
+  }
 
   val profileState by vm.profileState.collectAsStateWithLifecycle()
   val tradingConfigState by vm.tradingConfigState.collectAsStateWithLifecycle()
@@ -444,11 +477,21 @@ private fun AuthenticatedAppShell(
                         hiddenWidgets = hiddenWidgets,
                         isBusy = isBusy,
                         strings = strings,
-                        onStartAi = { vm.startAiEngine() },
+                        keepTrackingEnabled = keepTrackingEnabled,
+                        scanAllMarkets = scanAllMarkets,
+                        liveEnginePhase = liveEnginePhase,
+                        liveActivityFeed = liveActivityFeed,
+                        lastScannedMarketsCount = lastScannedMarketsCount,
+                        onStartAi = {
+                          ensureNotificationPermissionIfNeeded()
+                          vm.startAiEngine()
+                        },
                         onStopAi = { vm.stopAiEngine(false) },
                         onEmergencyStop = { vm.stopAiEngine(true) },
                         onSelectMode = { mode -> vm.updateTradingConfig(tradingConfig.copy(tradingMode = mode)) },
                         onSelectLeverage = { lev -> vm.setFuturesLeverage(selectedSymbol, lev, tradingConfig.futuresMarginType) },
+                        onToggleKeepTracking = { enabled -> vm.setKeepTrackingEnabled(enabled) },
+                        onToggleScanAllMarkets = { enabled -> vm.setScanAllMarkets(enabled) },
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
                         onSyncRealCapital = { vm.syncAllocatedCapitalToRealBinance() },
                         onResetCapital = { vm.resetAllocatedCapitalToZero() },
@@ -541,6 +584,11 @@ private fun AuthenticatedAppShell(
                         selectedChartBitmap = selectedChartBitmap,
                         isBusy = isBusy,
                         strings = strings,
+                        lastScannedMarketsCount = lastScannedMarketsCount,
+                        lastStrategyGate = lastStrategyGate,
+                        liveActivityFeed = liveActivityFeed,
+                        keepTrackingEnabled = keepTrackingEnabled,
+                        scanAllMarkets = scanAllMarkets,
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
                         onAskAgent = { q -> vm.askAiAgent(q) },
                         onClearChat = { vm.clearAiChat() },
@@ -642,6 +690,7 @@ private fun AuthenticatedAppShell(
                         binanceStatus = binanceStatus,
                         backendUrl = backendUrl.ifBlank { profile.backendBaseUrl },
                         hasWorkerAuth = hasWorkerAuth,
+                        hasLocalFallback = hasLocalBinanceCreds,
                         binanceBalances = binanceBalances,
                         diagnostics = binanceDiagnostics,
                         isBusy = isBusy,
@@ -682,6 +731,10 @@ private fun AuthenticatedAppShell(
                       RiskManagementScreen(
                         tradingConfig = tradingConfig,
                         strings = strings,
+                        keepTrackingEnabled = keepTrackingEnabled,
+                        scanAllMarkets = scanAllMarkets,
+                        onToggleKeepTracking = { enabled -> vm.setKeepTrackingEnabled(enabled) },
+                        onToggleScanAllMarkets = { enabled -> vm.setScanAllMarkets(enabled) },
                         onSaveConfig = { updated -> vm.updateTradingConfig(updated) }
                       )
                     }
@@ -699,7 +752,10 @@ private fun AuthenticatedAppShell(
                         onLanguageChanged = { lang -> vm.setLanguage(lang) },
                         onAccentChanged = { preset -> vm.setAccentPreset(preset) },
                         onCurrencyChanged = { curr -> vm.setCurrencyDisplay(curr) },
-                        onNotificationsChanged = { enabled -> vm.setNotificationsEnabled(enabled) },
+                        onNotificationsChanged = { enabled ->
+                          vm.setNotificationsEnabled(enabled)
+                          if (enabled) ensureNotificationPermissionIfNeeded()
+                        },
                         onSaveBackendUrl = { url -> vm.saveBackendUrl(url) },
                         onSaveWorkerToken = { token -> vm.saveWorkerToken(token) },
                         onTestWorkerHealth = { vm.testBackendHealth() },

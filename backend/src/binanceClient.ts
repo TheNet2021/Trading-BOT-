@@ -159,7 +159,9 @@ export const MAINNET_TRADING_HOSTS = [
 
 export const FUTURES_MAINNET_HOSTS = [
   "https://fapi.binance.com",
-  "https://fapi.binance.me",
+  "https://fapi1.binance.com",
+  "https://fapi2.binance.com",
+  "https://fapi3.binance.com",
 ];
 
 export const FUTURES_TESTNET_HOSTS = ["https://testnet.binancefuture.com"];
@@ -233,7 +235,15 @@ export class BinanceFuturesClient {
       await new Promise((r) => setTimeout(r, 1200));
     }
 
-    const res = await fetchWithTimeout(url, init, 12_000);
+    const mergedHeaders = new Headers(init.headers);
+    if (!mergedHeaders.has("Accept")) {
+      mergedHeaders.set("Accept", "application/json");
+    }
+    if (!mergedHeaders.has("User-Agent")) {
+      mergedHeaders.set("User-Agent", "BinanceFuturesClient/1.0 (Nemotrade)");
+    }
+
+    const res = await fetchWithTimeout(url, { ...init, headers: mergedHeaders }, 12_000);
     const weightHeader = res.headers.get("x-mbx-used-weight-1m");
     if (weightHeader) {
       this.usedWeight1m = Number(weightHeader) || 0;
@@ -321,7 +331,16 @@ export class BinanceFuturesClient {
     for (const host of hosts) {
       const start = Date.now();
       try {
-        const res = await fetchWithTimeout(`${host}/fapi/v1/time`, {}, 6000);
+        const res = await fetchWithTimeout(
+          `${host}/fapi/v1/time`,
+          {
+            headers: {
+              Accept: "application/json",
+              "User-Agent": "BinanceFuturesClient/1.0 (Nemotrade)",
+            },
+          },
+          6000
+        );
         const latencyMs = Date.now() - start;
         const bodyText = await res.text();
         let serverTimeDiffMs: number | null = null;
@@ -1067,6 +1086,100 @@ export class BinanceFuturesClient {
       symbol: res.symbol || symbol,
       orderId: String(res.orderId || orderId),
       status: res.status || "CANCELED",
+    };
+  }
+
+  async updateFuturesProtection(
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment,
+    opts: {
+      symbol: string;
+      positionSide: "LONG" | "SHORT";
+      stopLoss?: number;
+      takeProfit?: number;
+    }
+  ): Promise<{
+    symbol: string;
+    canceledOrderIds: string[];
+    stopLossOrderId?: string;
+    takeProfitOrderId?: string;
+    stopLoss?: number;
+    takeProfit?: number;
+    warnings: string[];
+  }> {
+    const filters = await this.getFuturesSymbolFilters(opts.symbol, env);
+    const existingOrders = await this.getFuturesOpenOrders(apiKey, apiSecret, env, opts.symbol);
+    const closeSide: "BUY" | "SELL" = opts.positionSide === "SHORT" ? "BUY" : "SELL";
+    const canceledOrderIds: string[] = [];
+    const warnings: string[] = [];
+
+    const updateSl = typeof opts.stopLoss === "number" && Number.isFinite(opts.stopLoss) && opts.stopLoss > 0;
+    const updateTp = typeof opts.takeProfit === "number" && Number.isFinite(opts.takeProfit) && opts.takeProfit > 0;
+
+    for (const ord of existingOrders) {
+      const t = ord.type.toUpperCase();
+      const isSlOrder = t === "STOP_MARKET" || t === "STOP";
+      const isTpOrder = t === "TAKE_PROFIT_MARKET" || t === "TAKE_PROFIT";
+      if ((updateSl && isSlOrder) || (updateTp && isTpOrder)) {
+        try {
+          await this.cancelFuturesOrder(apiKey, apiSecret, env, opts.symbol, ord.orderId);
+          canceledOrderIds.push(ord.orderId);
+        } catch (err) {
+          warnings.push(`Cancel ${ord.orderId}: ${err instanceof Error ? err.message : "failed"}`);
+        }
+      }
+    }
+
+    let stopLossOrderId: string | undefined;
+    let takeProfitOrderId: string | undefined;
+    let roundedSl: number | undefined;
+    let roundedTp: number | undefined;
+
+    if (updateSl && opts.stopLoss) {
+      roundedSl = this.roundStep(opts.stopLoss, filters.tickSize);
+      try {
+        stopLossOrderId = await this.placeBracketCloseOrder(
+          apiKey,
+          apiSecret,
+          env,
+          opts.symbol,
+          closeSide,
+          "STOP_MARKET",
+          roundedSl,
+          filters.tickSize
+        );
+      } catch (err) {
+        warnings.push(`SL replace: ${err instanceof Error ? err.message : "rejected"}`);
+      }
+    }
+
+    if (updateTp && opts.takeProfit) {
+      roundedTp = this.roundStep(opts.takeProfit, filters.tickSize);
+      try {
+        takeProfitOrderId = await this.placeBracketCloseOrder(
+          apiKey,
+          apiSecret,
+          env,
+          opts.symbol,
+          closeSide,
+          "TAKE_PROFIT_MARKET",
+          roundedTp,
+          filters.tickSize
+        );
+      } catch (err) {
+        warnings.push(`TP replace: ${err instanceof Error ? err.message : "rejected"}`);
+      }
+    }
+
+    return {
+      symbol: opts.symbol,
+      canceledOrderIds,
+      stopLossOrderId,
+      takeProfitOrderId,
+      stopLoss: roundedSl,
+      takeProfit: roundedTp,
+      warnings,
     };
   }
 

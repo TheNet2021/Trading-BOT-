@@ -14,6 +14,7 @@ import com.example.data.repository.TradingFeaturesRepository
 import com.example.data.repository.TradingRepository
 import com.example.domain.DeterministicRiskValidator
 import com.example.domain.formatCryptoPrice
+import com.example.ui.notifications.TradeCloseSummary
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -23,7 +24,9 @@ class OrderExecutionCoordinator(
   private val marketRepo: MarketDataRepository,
   private val notificationDao: AppNotificationDao,
   private val userId: String,
-  private val onBanner: (String) -> Unit
+  private val onBanner: (String) -> Unit,
+  private val onTradeClosed: (TradeCloseSummary) -> Unit = {},
+  private val onLiveEvent: (phase: String, title: String, detail: String, symbol: String, isPositive: Boolean) -> Unit = { _, _, _, _, _ -> }
 ) {
   suspend fun placeManualFuturesOrder(
     symbol: String,
@@ -142,11 +145,11 @@ class OrderExecutionCoordinator(
               cycleCount = engine.cycleCount,
               lastActionSummary = "Closed Futures ${targetPos.positionSide} $symbol @ ${formatCryptoPrice(exitPrice)}"
             )
-            recordNotification(
-              "ORDER",
-              "Paper Futures Closed",
-              "$symbol @ ${formatCryptoPrice(exitPrice)} (${if (pnl >= 0) "+" else ""}${"%.2f".format(pnl)} USDT)",
-              symbol
+            notifyTradeClosed(
+              position = targetPos,
+              exitPrice = exitPrice,
+              netPnlUsdt = pnl,
+              closingReason = "Manual Futures Exit"
             )
             onBanner("Closed Futures ${targetPos.positionSide} $symbol (${if (pnl >= 0) "+" else ""}${"%.2f".format(pnl)} USDT)")
           }
@@ -290,7 +293,8 @@ class OrderExecutionCoordinator(
     openOrders: List<OpenOrder>,
     alerts: List<PriceAlert>,
     engine: EngineState,
-    cfg: TradingConfig
+    cfg: TradingConfig,
+    keepTrackingEnabled: Boolean = true
   ) {
     val priceMap = liveTickers.associate { it.symbol to it.lastPrice }
 
@@ -322,17 +326,27 @@ class OrderExecutionCoordinator(
           hitTp -> "TP"
           else -> "SL"
         }
-        val statusLabel = if (hitLiq) "LIQUIDATED" else "CLOSED"
+        val reason = when {
+          hitLiq -> "Margin Liquidation Guard Triggered"
+          hitTp -> "Take-Profit Target Reached"
+          else -> "Stop-Loss Protection Triggered"
+        }
+        val statusLabel = if (hitLiq) "EMERGENCY_CLOSED" else "CLOSED"
         tradingRepo.closePositionAndRecordTrade(userId, pos, livePrice, statusLabel).onSuccess { pnl ->
           realizedDelta += pnl
           releasedMargin += pos.effectiveMarginUsdt()
           closedCount += 1L
           closedMessages.add("$label ${pos.symbol} @ ${formatCryptoPrice(livePrice)}")
-          recordNotification("RISK", "$label Hit: ${pos.symbol}", "Closed @ ${formatCryptoPrice(livePrice)} (${"%.2f".format(pnl)} USDT)", pos.symbol)
+          notifyTradeClosed(
+            position = pos,
+            exitPrice = livePrice,
+            netPnlUsdt = pnl,
+            closingReason = reason
+          )
         }
       } else {
-        // Auto-Breakeven SL Trailing once unrealized gain reaches >= 50% of distance to Take-Profit
-        if (engine.status == "RUNNING" && pos.takeProfit > 0.0 && pos.entryPrice > 0.0) {
+        // Fast Auto-Breakeven SL Trailing once unrealized gain reaches >= 50% of distance to Take-Profit
+        if (keepTrackingEnabled && engine.status == "RUNNING" && pos.takeProfit > 0.0 && pos.entryPrice > 0.0) {
           val tpDist = abs(pos.takeProfit - pos.entryPrice)
           val favMove = if (isShort) pos.entryPrice - livePrice else livePrice - pos.entryPrice
           if (tpDist > 0.0 && favMove >= tpDist * 0.50) {
@@ -340,7 +354,8 @@ class OrderExecutionCoordinator(
             val needsUpdate = if (isShort) pos.stopLoss > beSl || pos.stopLoss <= 0.0 else pos.stopLoss < beSl
             if (needsUpdate) {
               tradingRepo.updatePositionStopLoss(userId, pos.id, beSl).onSuccess {
-                recordNotification("RISK", "Breakeven Guard: ${pos.symbol}", "Moved SL to ${formatCryptoPrice(beSl)}", pos.symbol)
+                recordNotification("KEEP_TRACKING", "Breakeven Guard: ${pos.symbol}", "Moved SL to ${formatCryptoPrice(beSl)}", pos.symbol)
+                onLiveEvent("KEEP_TRACKING", "Breakeven Guard: ${pos.symbol}", "SL locked at ${formatCryptoPrice(beSl)}", pos.symbol, true)
               }
             }
           }
@@ -428,8 +443,14 @@ class OrderExecutionCoordinator(
           } else {
             val pos = openPos.firstOrNull { it.symbol == ord.symbol }
             if (pos != null) {
-              tradingRepo.closePositionAndRecordTrade(userId, pos, livePrice, "CLOSED")
-              recordNotification("ORDER", "Futures ${ord.orderType} Reduce-Only Filled", "${ord.symbol} @ ${formatCryptoPrice(livePrice)}", ord.symbol)
+              tradingRepo.closePositionAndRecordTrade(userId, pos, livePrice, "CLOSED").onSuccess { pnl ->
+                notifyTradeClosed(
+                  position = pos,
+                  exitPrice = livePrice,
+                  netPnlUsdt = pnl,
+                  closingReason = "Futures ${ord.orderType} Reduce-Only Filled"
+                )
+              }
               onBanner("Futures ${ord.orderType} close filled: ${ord.symbol} @ ${formatCryptoPrice(livePrice)}")
             }
           }
@@ -450,6 +471,53 @@ class OrderExecutionCoordinator(
         }
       }
     }
+  }
+
+  suspend fun notifyTradeClosed(
+    position: SpotPosition,
+    exitPrice: Double,
+    netPnlUsdt: Double,
+    closingReason: String,
+    openedAtMsOverride: Long? = null,
+    totalFeesOverride: Double? = null
+  ) {
+    val openedAt = openedAtMsOverride ?: position.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+    val durationMs = (System.currentTimeMillis() - openedAt).coerceAtLeast(1000L)
+    val entryFee = position.notionalUsdt * 0.0004
+    val exitFee = (position.quantity * exitPrice) * 0.0004
+    val totalFees = totalFeesOverride ?: (entryFee + exitFee)
+    val margin = position.effectiveMarginUsdt().coerceAtLeast(0.01)
+    val roePct = (netPnlUsdt / margin) * 100.0
+
+    val summary = TradeCloseSummary(
+      symbol = position.symbol,
+      positionSide = position.positionSide,
+      leverage = position.leverage.toInt().coerceAtLeast(1),
+      mode = position.mode,
+      entryPrice = position.entryPrice,
+      exitPrice = exitPrice,
+      quantity = position.quantity,
+      netPnlUsdt = netPnlUsdt,
+      roePct = roePct,
+      totalFeesUsdt = totalFees,
+      durationMs = durationMs,
+      closingReason = closingReason
+    )
+    notifyTradeCloseSummary(summary)
+  }
+
+  suspend fun notifyTradeCloseSummary(summary: TradeCloseSummary) {
+    val title = TradeCloseSummary.buildTitle(summary)
+    val body = TradeCloseSummary.buildDetailedBody(summary)
+    recordNotification("TRADE_CLOSE", title, body, summary.symbol)
+    onTradeClosed(summary)
+    onLiveEvent(
+      "TRADE_CLOSED",
+      title,
+      "${summary.closingReason} • Fees ${"%.4f".format(summary.totalFeesUsdt)} • ${TradeCloseSummary.formatDuration(summary.durationMs)}",
+      summary.symbol,
+      summary.netPnlUsdt >= 0.0
+    )
   }
 
   suspend fun recordNotification(category: String, title: String, body: String, symbol: String) {

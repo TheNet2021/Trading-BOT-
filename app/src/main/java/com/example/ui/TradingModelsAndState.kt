@@ -69,7 +69,10 @@ fun formatNetworkThrowable(t: Throwable): String {
   if (t is HttpException) {
     val code = t.code()
     val errText = try {
-      val raw = t.response()?.errorBody()?.string().orEmpty().trim()
+      val raw = t.response()?.errorBody()?.source()?.let { src ->
+        val peek = src.peek()
+        peek.readUtf8()
+      }.orEmpty().trim()
       if (raw.startsWith("{")) {
         val extracted = mutableMapOf<String, String>()
         com.squareup.moshi.JsonReader.of(okio.Buffer().writeUtf8(raw)).use { reader ->
@@ -94,7 +97,10 @@ fun formatNetworkThrowable(t: Throwable): String {
       ""
     }
     if (code == 451 || errText.contains("451") || errText.contains("restricted location", ignoreCase = true)) {
-      return "Binance HTTP 451: Your Cloudflare Worker edge PoP is in a geo-restricted location. Switch to Binance Futures Testnet or check Binance Diagnostics."
+      return "Binance HTTP 451: Your Cloudflare Worker edge PoP is in a geo-restricted location. Reconnect your Binance key in Binance Connection to enable direct device bypass."
+    }
+    if (errText.contains("Edge WAF", ignoreCase = true) || errText.contains("Binance Futures API error (403)", ignoreCase = true)) {
+      return "Cloudflare Edge WAF (HTTP 403) blocked Binance. Open Binance Connection and reconnect your API key once to use direct device sync."
     }
     if (code == 401 && errText.isBlank()) {
       return "HTTP 401: Unauthorized — check Worker Access Token in Settings matches Cloudflare WORKER_ACCESS_TOKEN secret."

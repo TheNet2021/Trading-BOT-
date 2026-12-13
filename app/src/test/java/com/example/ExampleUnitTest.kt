@@ -7,18 +7,24 @@ import com.example.data.model.PriceAlert
 import com.example.data.model.SpotPosition
 import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
+import com.example.data.model.TradingStrategy
+import com.example.data.remote.DirectBinanceFuturesClient
 import com.example.data.remote.NetworkFactory
 import com.example.data.repository.BinanceStreamParser
 import com.example.domain.AutonomousAiAgent
 import com.example.domain.CandleBar
 import com.example.domain.DeterministicRiskValidator
+import com.example.domain.IndicatorSnapshot
+import com.example.domain.KeepTrackingAction
 import com.example.domain.RiskEvaluationInput
+import com.example.domain.StrategyGateEvaluator
 import com.example.domain.StrategyRuleConfig
 import com.example.domain.TechnicalIndicators
 import com.example.domain.TradingCalculators
 import com.example.domain.formatCompactChartPrice
 import com.example.domain.formatCryptoPrice
 import com.example.domain.stringsFor
+import com.example.ui.notifications.TradeCloseSummary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -427,5 +433,200 @@ class ExampleUnitTest {
     val posLoss = storedPos.copy(id = "loss_short_pos")
     val pnlLoss = LocalPinTradingStore.closePositionAndRecordTrade(posLoss, 2100.0, "CLOSED")
     assertTrue(pnlLoss < -5.0)
+  }
+
+  @Test
+  fun `strategy gate evaluator enforces confluence, funding safety, and active user strategy rules`() {
+    val uptrendBars = (0 until 60).map { i ->
+      val base = 100.0 + i * 0.6
+      CandleBar(1700000000000L + i * 3600_000L, base, base + 0.8, base - 0.3, base + 0.4, 2500.0)
+    }
+    val snap = TechnicalIndicators.analyze("BTCUSDT", uptrendBars).copy(
+      adx14 = 32.0,
+      rsi14 = 56.0,
+      macdLine = 1.2,
+      macdSignal = 0.6,
+      vwap = 128.0,
+      lastPrice = 135.0,
+      atrPct = 1.8,
+      quantScore = 65
+    )
+    val matchingStrategy = TradingStrategy(
+      name = "Trend EMA 9/21",
+      symbol = "BTCUSDT",
+      fastEma = 9L,
+      slowEma = 21L,
+      rsiBuyMax = 70.0,
+      requireMacd = true,
+      requireVwap = true,
+      active = true
+    )
+
+    val passGate = StrategyGateEvaluator.evaluateStrategyAndMarketGate(
+      action = "LONG",
+      symbol = "BTCUSDT",
+      confidence = 0.82,
+      entryPrice = 135.0,
+      stopLoss = 131.0,
+      takeProfit = 144.0,
+      snap = snap,
+      higherTimeframeBias = "BULLISH",
+      fundingRatePct = 0.01,
+      activeStrategies = listOf(matchingStrategy),
+      candles = uptrendBars,
+      minConfidence = 0.70,
+      minRiskRewardRatio = 1.8
+    )
+    assertTrue(passGate.passed)
+
+    val crowdedFundingFail = StrategyGateEvaluator.evaluateStrategyAndMarketGate(
+      action = "LONG",
+      symbol = "BTCUSDT",
+      confidence = 0.82,
+      entryPrice = 135.0,
+      stopLoss = 131.0,
+      takeProfit = 144.0,
+      snap = snap,
+      higherTimeframeBias = "BULLISH",
+      fundingRatePct = 0.14,
+      activeStrategies = listOf(matchingStrategy),
+      candles = uptrendBars,
+      minConfidence = 0.70,
+      minRiskRewardRatio = 1.8
+    )
+    assertFalse(crowdedFundingFail.passed)
+
+    val rsiFailStrategy = StrategyGateEvaluator.evaluateStrategyAndMarketGate(
+      action = "LONG",
+      symbol = "BTCUSDT",
+      confidence = 0.82,
+      entryPrice = 135.0,
+      stopLoss = 131.0,
+      takeProfit = 144.0,
+      snap = snap.copy(rsi14 = 80.0),
+      higherTimeframeBias = "BULLISH",
+      fundingRatePct = 0.01,
+      activeStrategies = listOf(matchingStrategy),
+      candles = uptrendBars,
+      minConfidence = 0.70,
+      minRiskRewardRatio = 1.8
+    )
+    assertFalse(rsiFailStrategy.passed)
+  }
+
+  @Test
+  fun `keep tracking dynamically locks breakeven, trails ATR, never widens loss, and formats close summary`() {
+    val snap = IndicatorSnapshot(
+      symbol = "SOLUSDT",
+      lastPrice = 104.0,
+      ema9 = 103.5,
+      ema21 = 101.0,
+      ema50 = 98.0,
+      emaAlignment = "BULLISH_STACK",
+      vwap = 101.5,
+      vwapDistancePct = 2.4,
+      rsi14 = 61.0,
+      adx14 = 24.0,
+      macdLine = 0.9,
+      macdSignal = 0.4,
+      macdHistogram = 0.5,
+      bbUpper = 106.0,
+      bbLower = 97.0,
+      bbPercentB = 0.78,
+      atr14 = 2.0,
+      atrPct = 1.9,
+      recentSupport = 98.0,
+      recentResistance = 108.0,
+      volumeRatio = 1.4,
+      quantScore = 60,
+      trendBias = "BULLISH",
+      setupRegime = "TREND_UP"
+    )
+
+    // Price in drawdown: HOLD, never widen SL
+    val holdLoss = StrategyGateEvaluator.evaluateKeepTrackingAdjustment(
+      positionSide = "LONG",
+      entryPrice = 100.0,
+      currentPrice = 99.0,
+      currentStopLoss = 96.0,
+      currentTakeProfit = 108.0,
+      snap = snap
+    )
+    assertEquals(KeepTrackingAction.HOLD, holdLoss.action)
+
+    // Price moved >= 1.5x ATR (3.0 pts) -> ATR_TRAIL tightens SL above entry
+    val trail = StrategyGateEvaluator.evaluateKeepTrackingAdjustment(
+      positionSide = "LONG",
+      entryPrice = 100.0,
+      currentPrice = 104.5,
+      currentStopLoss = 96.0,
+      currentTakeProfit = 110.0,
+      snap = snap.copy(lastPrice = 104.5)
+    )
+    assertEquals(KeepTrackingAction.ADJUST_SL, trail.action)
+    assertTrue((trail.newStopLoss ?: 0.0) > 100.0)
+
+    // Strong runner near TP -> ADJUST_SL_AND_TP
+    val runner = StrategyGateEvaluator.evaluateKeepTrackingAdjustment(
+      positionSide = "LONG",
+      entryPrice = 100.0,
+      currentPrice = 107.6,
+      currentStopLoss = 101.0,
+      currentTakeProfit = 108.0,
+      snap = snap.copy(adx14 = 33.0, lastPrice = 107.6)
+    )
+    assertEquals(KeepTrackingAction.ADJUST_SL_AND_TP, runner.action)
+    assertTrue((runner.newTakeProfit ?: 0.0) > 108.0)
+
+    val closeSummary = TradeCloseSummary(
+      symbol = "SOLUSDT",
+      positionSide = "LONG",
+      leverage = 5,
+      mode = "TESTNET",
+      entryPrice = 100.0,
+      exitPrice = 107.6,
+      quantity = 2.0,
+      netPnlUsdt = 15.04,
+      roePct = 37.6,
+      totalFeesUsdt = 0.16,
+      durationMs = 3_725_000L,
+      closingReason = "Take-Profit Target Reached"
+    )
+    assertEquals("1h 2m", TradeCloseSummary.formatDuration(closeSummary.durationMs))
+    val body = TradeCloseSummary.buildDetailedBody(closeSummary)
+    assertTrue(body.contains("SOLUSDT"))
+    assertTrue(body.contains("Fees:"))
+    assertTrue(body.contains("Reason: Take-Profit Target Reached"))
+  }
+
+  @Test
+  fun `direct binance futures client signs hmac-sha256, rounds steps, and distinguishes Edge WAF from permission errors`() {
+    // Official Binance HMAC-SHA256 test vector
+    val query = "symbol=LTCBTC&side=BUY&type=LIMIT&timeInForce=GTC&quantity=1&price=0.1&recvWindow=5000&timestamp=1499827319559"
+    val secret = "NhqPtmdSJYdKjVHjA7PZj4Mge3R5YNiP1e3UZjInClVN65XAbvqqM6A7H5fATj0j"
+    val sig = DirectBinanceFuturesClient.hmacSha256Hex(query, secret)
+    assertEquals("c8db56825ae71d6d79447849e617115f4a920fa2acdcab2b053c4b2838bd6b71", sig)
+
+    assertEquals(1.23, DirectBinanceFuturesClient.roundStep(1.239, 0.01), 0.0001)
+    assertEquals("0.005", DirectBinanceFuturesClient.formatStep(0.0054, 0.001))
+    assertEquals("ABCD****WXYZ", DirectBinanceFuturesClient.maskApiKey("ABCD12345678WXYZ"))
+
+    val wafEx = retrofit2.HttpException(
+      retrofit2.Response.error<String>(
+        502,
+        okhttp3.ResponseBody.create(null, """{"error":"Binance Futures API error (403): Edge WAF HTTP 403","wafBlocked":true}""")
+      )
+    )
+    assertTrue(DirectBinanceFuturesClient.isWorkerEdgeBlocked(wafEx))
+    val formattedWaf = com.example.ui.formatNetworkThrowable(wafEx)
+    assertTrue(formattedWaf.contains("Edge WAF"))
+
+    val permRejectEx = retrofit2.HttpException(
+      retrofit2.Response.error<String>(
+        403,
+        okhttp3.ResponseBody.create(null, """{"error":"SECURITY REJECTION: Disable withdrawal permissions on your Binance API key before connecting."}""")
+      )
+    )
+    assertFalse(DirectBinanceFuturesClient.isWorkerEdgeBlocked(permRejectEx))
   }
 }

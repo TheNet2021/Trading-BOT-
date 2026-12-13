@@ -489,21 +489,28 @@ class TradingRepository(
     }
   }
 
-  suspend fun updatePositionStopLoss(userId: String, positionId: String, newStopLoss: Double): Result<Unit> {
+  suspend fun updatePositionStopLoss(
+    userId: String,
+    positionId: String,
+    newStopLoss: Double,
+    newTakeProfit: Double? = null
+  ): Result<Unit> {
     if (LocalPinSession.isLocalUser(userId)) {
-      LocalPinTradingStore.updatePositionStopLoss(positionId, newStopLoss)
+      LocalPinTradingStore.updatePositionStopLoss(positionId, newStopLoss, newTakeProfit)
       return Result.success(Unit)
     }
     val path = "users/$userId/positions/$positionId"
     return try {
       val uid = requireUserId()
       check(uid == userId)
-      userDoc(uid).collection("positions").document(positionId).update(
-        mapOf(
-          "stopLoss" to newStopLoss,
-          "updatedAt" to FieldValue.serverTimestamp()
-        )
-      ).await()
+      val updates = mutableMapOf<String, Any>(
+        "stopLoss" to newStopLoss,
+        "updatedAt" to FieldValue.serverTimestamp()
+      )
+      if (newTakeProfit != null && newTakeProfit > 0.0) {
+        updates["takeProfit"] = newTakeProfit
+      }
+      userDoc(uid).collection("positions").document(positionId).update(updates).await()
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e

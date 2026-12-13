@@ -291,8 +291,49 @@ data class StartEngineRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class StrategyRulePromptDto(
+  val name: String,
+  val symbol: String,
+  val timeframe: String,
+  val fastEma: Int,
+  val slowEma: Int,
+  val rsiBuyMax: Double,
+  val requireMacd: Boolean,
+  val requireVwap: Boolean
+)
+
+@JsonClass(generateAdapter = true)
+data class UpdateFuturesProtectionRequest(
+  val symbol: String,
+  val positionSide: String,
+  val stopLoss: Double? = null,
+  val takeProfit: Double? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class UpdatedProtectionDto(
+  val symbol: String = "",
+  val canceledOrderIds: List<String> = emptyList(),
+  val stopLossOrderId: String? = null,
+  val takeProfitOrderId: String? = null,
+  val stopLoss: Double? = null,
+  val takeProfit: Double? = null,
+  val warnings: List<String> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class UpdateFuturesProtectionResponse(
+  val environment: String = "",
+  val marketCategory: String = "FUTURES",
+  val protection: UpdatedProtectionDto = UpdatedProtectionDto()
+)
+
+@JsonClass(generateAdapter = true)
 data class AnalyzeMarketsRequest(
   val symbols: List<String> = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT"),
+  val scanAllMarkets: Boolean = true,
+  val openPositionSymbols: List<String> = emptyList(),
+  val strategyRules: List<StrategyRulePromptDto> = emptyList(),
   val allocatedCapitalUsdt: Double = 0.0,
   val minConfidence: Double = 0.7,
   val maxRiskPerTradePct: Double = 1.5,
@@ -455,7 +496,11 @@ data class AnalyzeMarketsResponse(
   val decision: AnalyzeMarketsDecisionDto = AnalyzeMarketsDecisionDto(),
   val approved: Boolean = false,
   val reason: String = "",
-  val modelUsed: String = ""
+  val modelUsed: String = "",
+  val computedNotionalUsdt: Double = 0.0,
+  val effectiveLeverage: Int = 5,
+  val scannedMarketsCount: Int = 0,
+  val deepAnalyzedCount: Int = 0
 )
 
 @JsonClass(generateAdapter = true)
@@ -565,6 +610,13 @@ interface NemotradeBackendApi {
     @Header("X-Firebase-AppCheck") appCheck: String?,
     @Body body: SetFuturesLeverageRequest
   ): SetFuturesLeverageResponse
+
+  @POST("api/binance/futures/update-protection")
+  suspend fun updateFuturesProtection(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: UpdateFuturesProtectionRequest
+  ): UpdateFuturesProtectionResponse
 
   @POST("api/binance/order")
   suspend fun placeBinanceOrder(

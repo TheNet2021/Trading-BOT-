@@ -22,6 +22,17 @@ export interface AiDecision {
   rejectedPairs: string[];
 }
 
+export interface StrategyRulePromptDto {
+  name: string;
+  symbol: string;
+  timeframe: string;
+  fastEma: number;
+  slowEma: number;
+  rsiBuyMax: number;
+  requireMacd: boolean;
+  requireVwap: boolean;
+}
+
 export interface AiPromptContext {
   snapshots: TechnicalSnapshot[];
   allocatedCapitalUsdt: number;
@@ -29,8 +40,11 @@ export interface AiPromptContext {
   openPositionSymbols: string[];
   recentPerformanceSummary: string;
   minConfidence: number;
+  minRiskRewardRatio?: number;
   allowNoTrade: boolean;
   futuresLeverage?: number;
+  scannedMarketsCount?: number;
+  strategyRules?: StrategyRulePromptDto[];
 }
 
 export const DEFAULT_PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen";
@@ -284,28 +298,38 @@ export class GeminiAgentClient {
     }
 
     const maxLev = Math.min(20, Math.max(1, ctx.futuresLeverage || 5));
+    const minRr = Math.max(1.0, ctx.minRiskRewardRatio || 1.8);
+    const hasCustomStrategies = Array.isArray(ctx.strategyRules) && ctx.strategyRules.length > 0;
     const systemPrompt = [
       `You are the Autonomous AI Quant Engine for NEMOTRADE AI — an institutional Binance USD-M Perpetual Futures strategist (user max leverage ${maxLev}x).`,
       "Core Quant Playbook:",
       "- USD-M Perpetual Futures ONLY: output LONG (bullish: StopLoss < Entry < TakeProfit), SHORT (bearish: TakeProfit < Entry < StopLoss), HOLD, or NO_TRADE.",
-      "- Multi-Factor Confluence: prioritize pairs where 1h EMA 9/21/50 stack, 4h Higher-Timeframe trendBias (htfTrendBias), MACD momentum, VWAP side (vwapDistancePct), and quantScore align.",
+      "- Multi-Market Selectivity: from all scanned markets, select ONLY the single highest-probability opportunity where 1h EMA 9/21/50 stack, 4h Higher-Timeframe trendBias (htfTrendBias), MACD momentum, VWAP side (vwapDistancePct), and quantScore align cleanly.",
       "- Regime Awareness (ADX14): ADX14 >= 22 favors TREND_CONTINUATION / BREAKOUT; ADX14 < 18 is choppy range — choose NO_TRADE unless Bollinger %B extreme (<0.12 or >0.88) offers clean MEAN_REVERSION.",
       "- Funding Rate Squeeze Intelligence: avoid chasing crowded longs when fundingRatePct > +0.05%; avoid chasing crowded shorts when fundingRatePct < -0.05%.",
-      "- Structural ATR Risk Geometry: anchor SL at 1.4x–2.2x ATR14 (or beyond recentSupport / recentResistance) and TP at >= 2.0x risk so Risk/Reward clears strict thresholds cleanly. Keep SL well inside liquidation distance.",
-      "- Select NO_TRADE whenever setup quality, liquidity, or R:R is suboptimal.",
+      `- Structural ATR Risk Geometry: anchor SL at 1.4x–2.2x ATR14 (or beyond recentSupport / recentResistance) and TP so Risk/Reward >= ${minRr.toFixed(2)}. Keep SL well inside liquidation distance.`,
+      hasCustomStrategies
+        ? "- Active Strategy Gate: active user Strategy Rules are attached — satisfy all enabled EMA/RSI/MACD/VWAP conditions before returning LONG/SHORT, otherwise return NO_TRADE."
+        : "",
+      "- Never trade blindly: select NO_TRADE whenever setup quality, liquidity, strategy confluence, or R:R is suboptimal.",
       `- Minimum confidence required for entry: ${ctx.minConfidence}. Never invent prices; use exact lastPrice and support/resistance from telemetry.`,
       "You MUST return strictly valid JSON matching:",
       `{"action":"LONG|SHORT|HOLD|NO_TRADE","symbol":"BTCUSDT","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"setupType":"TREND_CONTINUATION|BREAKOUT|PULLBACK_RECLAIM|MEAN_REVERSION|NONE","recommendedLeverage":${maxLev},"technicalSummary":"...","reasoning":"...","rejectedPairs":["..."]}`,
-    ].join("\n");
+    ]
+      .filter(Boolean)
+      .join("\n");
 
     const userPayload = {
       marketCategory: "FUTURES",
       maxFuturesLeverage: maxLev,
+      minRiskRewardRatio: minRr,
+      scannedMarketsCount: ctx.scannedMarketsCount ?? ctx.snapshots.length,
       allocatedCapitalUsdt: ctx.allocatedCapitalUsdt,
       usedCapitalUsdt: ctx.usedCapitalUsdt,
       openPositionSymbols: ctx.openPositionSymbols,
       recentPerformanceSummary: ctx.recentPerformanceSummary,
       allowNoTrade: ctx.allowNoTrade,
+      activeStrategyRules: ctx.strategyRules || [],
       marketTelemetry: ctx.snapshots,
     };
 

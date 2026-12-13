@@ -1,11 +1,11 @@
 import { runWalkForwardBacktest } from "./analyticsEngine";
 import { BinanceFuturesClient, BinanceGeoRestrictedError } from "./binanceClient";
 import { timingSafeEqual, verifyFirebaseAppCheckToken, verifyFirebaseIdToken } from "./cryptoWeb";
-import { GeminiAgentClient } from "./geminiAgent";
+import { GeminiAgentClient, StrategyRulePromptDto } from "./geminiAgent";
 import { IsolateRateLimiter } from "./rateLimit";
 import { DeterministicRiskEngine } from "./riskEngine";
 import { FreePlanStorageVault } from "./storageVault";
-import { buildTechnicalSnapshot } from "./technicalAnalysis";
+import { buildTechnicalSnapshot, computeEmaSeries, OHLCVCandle } from "./technicalAnalysis";
 import { BinanceEnvironment, ExecutionContextLike, ScheduledEventLike, WorkerEnv } from "./types";
 
 const rateLimiter = new IsolateRateLimiter();
@@ -385,6 +385,45 @@ export default {
         return jsonResponse(request, env, 200, updated);
       }
 
+      if (method === "POST" && path === "/api/binance/futures/update-protection") {
+        const creds = await vault.getCredentials(uid);
+        if (!creds) {
+          return jsonResponse(request, env, 404, { error: "No Binance API credentials configured." });
+        }
+        const body = await readJsonBody(request);
+        const symbol = validateSymbol(body.symbol);
+        const positionSide: "LONG" | "SHORT" =
+          String(body.positionSide || "").toUpperCase() === "SHORT" ? "SHORT" : "LONG";
+        const stopLoss = body.stopLoss !== undefined && Number(body.stopLoss) > 0 ? Number(body.stopLoss) : undefined;
+        const takeProfit =
+          body.takeProfit !== undefined && Number(body.takeProfit) > 0 ? Number(body.takeProfit) : undefined;
+        if (!stopLoss && !takeProfit) {
+          return jsonResponse(request, env, 400, { error: "Provide positive stopLoss or takeProfit to update." });
+        }
+        const check = await binanceClient.verifyFuturesAccountAndPermissions(
+          creds.apiKey,
+          creds.apiSecret,
+          creds.environment
+        );
+        if (!check.restrictions.withdrawalsDisabled) {
+          return jsonResponse(request, env, 403, { error: "Binance key failed no-withdrawal safety check." });
+        }
+        if (!check.restrictions.futuresEnabled) {
+          return jsonResponse(request, env, 403, { error: "Binance key does not have USD-M Futures enabled." });
+        }
+        const protection = await binanceClient.updateFuturesProtection(creds.apiKey, creds.apiSecret, creds.environment, {
+          symbol,
+          positionSide,
+          stopLoss,
+          takeProfit,
+        });
+        return jsonResponse(request, env, 200, {
+          environment: creds.environment,
+          marketCategory: "FUTURES",
+          protection,
+        });
+      }
+
       if (method === "GET" && path === "/api/binance/orders") {
         const creds = await vault.getCredentials(uid);
         if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });
@@ -572,11 +611,32 @@ export default {
 
       if (method === "POST" && path === "/api/v1/ai/analyze-now") {
         const body = await readJsonBody(request);
-        const symbols = Array.isArray(body.symbols)
-          ? body.symbols.map((s) => validateSymbol(s)).slice(0, 6)
+        const requestedSymbols: string[] = Array.isArray(body.symbols)
+          ? body.symbols.map((s) => validateSymbol(s)).slice(0, 12)
           : ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
+        const scanAllMarkets = body.scanAllMarkets !== false;
         const allocatedCapitalUsdt = Math.max(0, Number(body.allocatedCapitalUsdt || 0));
         const futuresLeverage = Math.min(20, Math.max(1, Math.round(Number(body.futuresLeverage || 5))));
+        const minRiskRewardRatio = Math.max(1.0, Number(body.minRiskRewardRatio || 1.5));
+        const minConfidence = Math.min(0.99, Math.max(0.5, Number(body.minConfidence || 0.7)));
+        const openPositionSymbols = Array.isArray(body.openPositionSymbols)
+          ? body.openPositionSymbols.map((s) => String(s).toUpperCase())
+          : [];
+        const strategyRules: StrategyRulePromptDto[] = Array.isArray(body.strategyRules)
+          ? body.strategyRules
+              .filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null)
+              .map((r) => ({
+                name: String(r.name || "Custom Strategy").slice(0, 60),
+                symbol: String(r.symbol || "ALL").toUpperCase(),
+                timeframe: String(r.timeframe || "1h"),
+                fastEma: Math.min(50, Math.max(2, Math.round(Number(r.fastEma || 9)))),
+                slowEma: Math.min(200, Math.max(5, Math.round(Number(r.slowEma || 21)))),
+                rsiBuyMax: Math.min(90, Math.max(20, Number(r.rsiBuyMax || 68))),
+                requireMacd: r.requireMacd !== false,
+                requireVwap: r.requireVwap === true,
+              }))
+          : [];
+
         const runtime = await vault.getEngineRuntime(uid);
         const requestedMode =
           body.tradingMode === "TESTNET" || body.tradingMode === "LIVE" || body.tradingMode === "PAPER"
@@ -590,29 +650,74 @@ export default {
             : "STOPPED";
         const envMode: BinanceEnvironment = requestedMode === "TESTNET" ? "TESTNET" : "MAINNET";
 
-        const [tickers, fundingList] = await Promise.all([
-          binanceClient.getFutures24hTickers(symbols, envMode),
-          binanceClient.getFuturesFundingRates(symbols, envMode).catch(() => []),
+        // Discover all active liquid USD-M Perpetual tickers (1 subrequest) + funding rates (1 subrequest)
+        const [allTickers, fundingList] = await Promise.all([
+          binanceClient.getFutures24hTickers(scanAllMarkets ? [] : requestedSymbols, envMode),
+          binanceClient.getFuturesFundingRates([], envMode).catch(() => []),
         ]);
         const fundingMap = new Map(fundingList.map((f) => [f.symbol, f.fundingRatePct]));
+        const tickerBySym = new Map(allTickers.map((t) => [t.symbol, t]));
+
+        const reqSet = new Set(requestedSymbols);
+        const rankedLiquid = [...allTickers]
+          .filter((t) => t.lastPrice > 0 && (reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET"))
+          .sort((a, b) => {
+            const aPin = reqSet.has(a.symbol) ? 1 : 0;
+            const bPin = reqSet.has(b.symbol) ? 1 : 0;
+            if (aPin !== bPin) return bPin - aPin;
+            const scoreA = Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10);
+            const scoreB = Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10);
+            return scoreB - scoreA;
+          });
+
+        // Stay well within Cloudflare Worker 50-subrequest limit: 14 x 1h klines + 6 x 4h klines
+        const stage1Pool = rankedLiquid.slice(0, 14);
+        const finalPool = stage1Pool.length > 0 ? stage1Pool : allTickers.slice(0, 6);
+
+        const klines1hMap = new Map<string, OHLCVCandle[]>();
+        const prelimSnapshots = (
+          await Promise.all(
+            finalPool.map(async (t) => {
+              try {
+                const klines1h = await binanceClient.getFuturesKlines(t.symbol, "1h", 80, envMode);
+                if (klines1h.length < 20) return null;
+                klines1hMap.set(t.symbol, klines1h);
+                return buildTechnicalSnapshot(
+                  t.symbol,
+                  klines1h,
+                  t.priceChangePercent,
+                  t.quoteVolume,
+                  "NEUTRAL",
+                  fundingMap.get(t.symbol) ?? 0
+                );
+              } catch {
+                return null;
+              }
+            })
+          )
+        ).filter((s): s is NonNullable<typeof s> => s !== null);
+
+        // Fetch 4h HTF confluence for the top 6 highest-conviction candidates
+        const topFinalists = [...prelimSnapshots]
+          .sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore))
+          .slice(0, 6);
 
         const snapshots = await Promise.all(
-          tickers.map(async (t) => {
-            const [klines1h, klines4h] = await Promise.all([
-              binanceClient.getFuturesKlines(t.symbol, "1h", 80, envMode),
-              binanceClient.getFuturesKlines(t.symbol, "4h", 60, envMode).catch(() => []),
-            ]);
+          topFinalists.map(async (s) => {
+            const t = tickerBySym.get(s.symbol);
+            const klines1h = klines1hMap.get(s.symbol) || [];
+            const klines4h = await binanceClient.getFuturesKlines(s.symbol, "4h", 60, envMode).catch(() => []);
             const htfBias =
               klines4h.length >= 25
-                ? buildTechnicalSnapshot(t.symbol, klines4h, t.priceChangePercent, t.quoteVolume).trendBias
+                ? buildTechnicalSnapshot(s.symbol, klines4h, s.change24hPct, s.quoteVolume24h).trendBias
                 : "NEUTRAL";
             return buildTechnicalSnapshot(
-              t.symbol,
+              s.symbol,
               klines1h,
-              t.priceChangePercent,
-              t.quoteVolume,
+              t?.priceChangePercent ?? s.change24hPct,
+              t?.quoteVolume ?? s.quoteVolume24h,
               htfBias,
-              fundingMap.get(t.symbol) ?? 0
+              fundingMap.get(s.symbol) ?? 0
             );
           })
         );
@@ -624,45 +729,93 @@ export default {
           model
         );
         const { decision, modelUsed } = await agent.analyzeMarkets({
-          snapshots,
+          snapshots: snapshots.length > 0 ? snapshots : prelimSnapshots,
           allocatedCapitalUsdt,
           usedCapitalUsdt: runtime.allocatedUsedUsdt,
-          openPositionSymbols: [],
+          openPositionSymbols,
           recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
-          minConfidence: Number(body.minConfidence || 0.7),
+          minConfidence,
+          minRiskRewardRatio,
           allowNoTrade: body.allowNoTrade !== false,
           futuresLeverage,
+          scannedMarketsCount: allTickers.length,
+          strategyRules,
         });
 
-        const validation = riskEngine.validateProposal(
-          decision,
-          {
-            allocatedCapitalUsdt,
-            tradingMode: requestedMode,
-            liveModeUnlocked: body.liveModeUnlocked === true,
-            marketCategory: "FUTURES",
-            futuresLeverage,
-            maxRiskPerTradePct: Number(body.maxRiskPerTradePct || 1.5),
-            maxDailyLossPct: Number(body.maxDailyLossPct || 5.0),
-            maxOpenPositions: Number(body.maxOpenPositions || 4),
-            maxExposurePct: Number(body.maxExposurePct || 80.0),
-            minRiskRewardRatio: Number(body.minRiskRewardRatio || 1.5),
-          },
-          {
-            status: effectiveStatus,
-            allocatedUsedUsdt: runtime.allocatedUsedUsdt,
-            dailyPnlUsdt: runtime.dailyPnlUsdt,
-            openPositionsCount: runtime.openPositionsCount,
-            openSymbols: [],
-            recentOrderTimestampsMs: {},
+        // Deterministic strategy condition verification when active strategy rules are supplied
+        let strategyGateFailure: string | null = null;
+        const isDirectional = decision.action === "LONG" || decision.action === "SHORT";
+        if (isDirectional && strategyRules.length > 0) {
+          const applicable = strategyRules.filter((r) => r.symbol === decision.symbol || r.symbol === "ALL");
+          const rulesToCheck = applicable.length > 0 ? applicable : strategyRules;
+          const candlesForSymbol = klines1hMap.get(decision.symbol) || [];
+          const snapForSymbol = snapshots.find((s) => s.symbol === decision.symbol) || prelimSnapshots.find((s) => s.symbol === decision.symbol);
+          if (candlesForSymbol.length >= 20 && snapForSymbol) {
+            const closes = candlesForSymbol.map((c) => c.close);
+            const anySatisfied = rulesToCheck.some((r) => {
+              const fast = computeEmaSeries(closes, r.fastEma);
+              const slow = computeEmaSeries(closes, r.slowEma);
+              const fastNow = fast[fast.length - 1] ?? snapForSymbol.lastPrice;
+              const slowNow = slow[slow.length - 1] ?? snapForSymbol.lastPrice;
+              if (decision.action === "LONG") {
+                const emaOk = fastNow > slowNow;
+                const rsiOk = snapForSymbol.rsi14 <= r.rsiBuyMax;
+                const macdOk = !r.requireMacd || snapForSymbol.macdLine >= snapForSymbol.macdSignal;
+                const vwapOk = !r.requireVwap || snapForSymbol.lastPrice >= snapForSymbol.vwap;
+                return emaOk && rsiOk && macdOk && vwapOk;
+              } else {
+                const emaOk = fastNow < slowNow;
+                const rsiShortFloor = Math.min(52, 100 - r.rsiBuyMax);
+                const rsiOk = snapForSymbol.rsi14 >= rsiShortFloor;
+                const macdOk = !r.requireMacd || snapForSymbol.macdLine <= snapForSymbol.macdSignal;
+                const vwapOk = !r.requireVwap || snapForSymbol.lastPrice <= snapForSymbol.vwap;
+                return emaOk && rsiOk && macdOk && vwapOk;
+              }
+            });
+            if (!anySatisfied) {
+              strategyGateFailure = `Active strategy rules (${rulesToCheck.map((r) => r.name).join(", ")}) not satisfied for ${decision.action} ${decision.symbol}.`;
+            }
           }
-        );
+        }
+
+        const validation = strategyGateFailure
+          ? {
+              approved: false,
+              reason: strategyGateFailure,
+              computedOrderNotionalUsdt: 0,
+              computedQuantity: 0,
+              riskRewardRatio: 0,
+              effectiveLeverage: futuresLeverage,
+            }
+          : riskEngine.validateProposal(
+              decision,
+              {
+                allocatedCapitalUsdt,
+                tradingMode: requestedMode,
+                liveModeUnlocked: body.liveModeUnlocked === true,
+                marketCategory: "FUTURES",
+                futuresLeverage,
+                maxRiskPerTradePct: Number(body.maxRiskPerTradePct || 1.5),
+                maxDailyLossPct: Number(body.maxDailyLossPct || 5.0),
+                maxOpenPositions: Number(body.maxOpenPositions || 4),
+                maxExposurePct: Number(body.maxExposurePct || 80.0),
+                minRiskRewardRatio,
+              },
+              {
+                status: effectiveStatus,
+                allocatedUsedUsdt: runtime.allocatedUsedUsdt,
+                dailyPnlUsdt: runtime.dailyPnlUsdt,
+                openPositionsCount: runtime.openPositionsCount,
+                openSymbols: openPositionSymbols,
+                recentOrderTimestampsMs: {},
+              }
+            );
 
         runtime.status = effectiveStatus;
         runtime.activeMode = requestedMode;
         runtime.cycleCount += 1;
         runtime.lastCycleTimestampMs = Date.now();
-        runtime.lastActionSummary = `${decision.action} ${decision.symbol} (${validation.effectiveLeverage}x) via ${modelUsed} (${validation.approved ? "APPROVED" : "BLOCKED"})`;
+        runtime.lastActionSummary = `${decision.action} ${decision.symbol} (${validation.effectiveLeverage}x, scanned ${allTickers.length}) via ${modelUsed} (${validation.approved ? "APPROVED" : "BLOCKED"})`;
         await vault.saveEngineRuntime(runtime);
 
         return jsonResponse(request, env, 200, {
@@ -672,6 +825,8 @@ export default {
           modelUsed,
           computedNotionalUsdt: validation.computedOrderNotionalUsdt,
           effectiveLeverage: validation.effectiveLeverage,
+          scannedMarketsCount: allTickers.length,
+          deepAnalyzedCount: finalPool.length,
         });
       }
 
@@ -756,9 +911,15 @@ export default {
       return jsonResponse(request, env, 404, { error: `Route not found: ${method} ${path}` });
     } catch (err) {
       const status = mapBinanceErrorStatus(err);
+      const errMsg = err instanceof Error ? err.message : "Worker request failed";
+      const wafBlocked =
+        errMsg.includes("Edge WAF") ||
+        errMsg.includes("Binance Futures API error (403)") ||
+        errMsg.includes("Binance HTTP 403");
       return jsonResponse(request, env, status, {
-        error: err instanceof Error ? err.message : "Worker request failed",
+        error: errMsg,
         geoRestricted: status === 451,
+        wafBlocked,
       });
     }
   },

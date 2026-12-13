@@ -222,10 +222,18 @@ object LocalPinTradingStore {
     }
   }
 
-  fun updatePositionStopLoss(positionId: String, newStopLoss: Double) {
+  fun updatePositionStopLoss(positionId: String, newStopLoss: Double, newTakeProfit: Double? = null) {
     val now = Timestamp.now()
     positions.update { list ->
-      list.map { p -> if (p.id == positionId) p.copy(stopLoss = newStopLoss, updatedAt = now) else p }
+      list.map { p ->
+        if (p.id == positionId) {
+          p.copy(
+            stopLoss = newStopLoss,
+            takeProfit = newTakeProfit?.takeIf { it > 0.0 } ?: p.takeProfit,
+            updatedAt = now
+          )
+        } else p
+      }
     }
   }
 

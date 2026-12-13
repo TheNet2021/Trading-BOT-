@@ -73,8 +73,12 @@ import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.model.UserProfile
 import com.example.domain.AppStrings
+import com.example.domain.LiveEngineEvent
 import com.example.domain.formatCryptoPrice
 import com.example.domain.formatSyncAgeLabel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GlowHeroCard
 import com.example.ui.components.LiveStreamPill
@@ -119,11 +123,18 @@ fun HomeDashboardScreen(
   hiddenWidgets: Set<String>,
   isBusy: Boolean,
   strings: AppStrings,
+  keepTrackingEnabled: Boolean = true,
+  scanAllMarkets: Boolean = true,
+  liveEnginePhase: String = "IDLE",
+  liveActivityFeed: List<LiveEngineEvent> = emptyList(),
+  lastScannedMarketsCount: Int = 0,
   onStartAi: () -> Unit,
   onStopAi: () -> Unit,
   onEmergencyStop: () -> Unit,
   onSelectMode: (String) -> Unit,
   onSelectLeverage: (Int) -> Unit = {},
+  onToggleKeepTracking: (Boolean) -> Unit = {},
+  onToggleScanAllMarkets: (Boolean) -> Unit = {},
   onAnalyzeNow: () -> Unit,
   onSyncRealCapital: () -> Unit,
   onResetCapital: () -> Unit,
@@ -237,11 +248,18 @@ fun HomeDashboardScreen(
             profile = profile,
             isBusy = isBusy,
             strings = strings,
+            keepTrackingEnabled = keepTrackingEnabled,
+            scanAllMarkets = scanAllMarkets,
+            liveEnginePhase = liveEnginePhase,
+            liveActivityFeed = liveActivityFeed,
+            lastScannedMarketsCount = lastScannedMarketsCount,
             onStartAi = onStartAi,
             onStopAi = onStopAi,
             onEmergencyStop = onEmergencyStop,
             onSelectMode = onSelectMode,
             onSelectLeverage = onSelectLeverage,
+            onToggleKeepTracking = onToggleKeepTracking,
+            onToggleScanAllMarkets = onToggleScanAllMarkets,
             onAnalyzeNow = onAnalyzeNow
           )
         }
@@ -429,11 +447,18 @@ private fun EngineControlWidget(
   profile: UserProfile,
   isBusy: Boolean,
   strings: AppStrings,
+  keepTrackingEnabled: Boolean,
+  scanAllMarkets: Boolean,
+  liveEnginePhase: String,
+  liveActivityFeed: List<LiveEngineEvent>,
+  lastScannedMarketsCount: Int,
   onStartAi: () -> Unit,
   onStopAi: () -> Unit,
   onEmergencyStop: () -> Unit,
   onSelectMode: (String) -> Unit,
   onSelectLeverage: (Int) -> Unit,
+  onToggleKeepTracking: (Boolean) -> Unit,
+  onToggleScanAllMarkets: (Boolean) -> Unit,
   onAnalyzeNow: () -> Unit
 ) {
   val running = engineState.status == "RUNNING"
@@ -449,9 +474,10 @@ private fun EngineControlWidget(
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically
     ) {
-      Column {
+      Column(modifier = Modifier.weight(1f)) {
         Text("Autonomous AI Engine", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-        Text("${aiConfig.modelId} • USD-M Futures ${tradingConfig.futuresLeverage}x • Cycle #${engineState.cycleCount}", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
+        val scanBadge = if (lastScannedMarketsCount > 0) " • $lastScannedMarketsCount mkts" else ""
+        Text("${aiConfig.modelId} • USD-M ${tradingConfig.futuresLeverage}x • Cycle #${engineState.cycleCount}$scanBadge", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
       }
       StatusPill(engineState.status, statusColor)
     }
@@ -486,6 +512,32 @@ private fun EngineControlWidget(
           label = { Text("${lev}x") },
           modifier = Modifier.testTag("home_lev_chip_${lev}x")
         )
+      }
+    }
+
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(12.dp))
+        .background(ObsidianSurface)
+        .padding(horizontal = 10.dp, vertical = 6.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      FilterChip(
+        selected = keepTrackingEnabled,
+        onClick = { onToggleKeepTracking(!keepTrackingEnabled) },
+        label = { Text(if (keepTrackingEnabled) "KEEP TRACKING: ON" else "KEEP TRACKING: OFF") },
+        modifier = Modifier.testTag("keep_tracking_chip")
+      )
+      FilterChip(
+        selected = scanAllMarkets,
+        onClick = { onToggleScanAllMarkets(!scanAllMarkets) },
+        label = { Text(if (scanAllMarkets) "All Markets" else "Watchlist") },
+        modifier = Modifier.testTag("scan_all_markets_chip")
+      )
+      if (liveEnginePhase != "IDLE") {
+        StatusPill(liveEnginePhase, ElectricPurple)
       }
     }
 
@@ -528,6 +580,36 @@ private fun EngineControlWidget(
           .background(LossCrimson.copy(alpha = 0.2f))
       ) {
         Icon(Icons.Default.Warning, contentDescription = strings.emergencyStop, tint = LossCrimson)
+      }
+    }
+
+    if (liveActivityFeed.isNotEmpty()) {
+      val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(10.dp))
+          .background(ObsidianSurface)
+          .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+      ) {
+        Text(strings.liveFeedTitle, style = MaterialTheme.typography.labelMedium, color = ElectricBlue, fontWeight = FontWeight.Bold)
+        liveActivityFeed.take(3).forEach { ev ->
+          val evColor = if (ev.isPositive) ProfitEmerald else WarningAmber
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(
+              text = "• ${ev.title}",
+              style = MaterialTheme.typography.labelSmall,
+              color = evColor,
+              modifier = Modifier.weight(1f),
+              maxLines = 1
+            )
+            Text(timeFmt.format(Date(ev.timestampMs)), style = MaterialTheme.typography.labelSmall, color = TextMuted)
+          }
+          if (ev.detail.isNotBlank()) {
+            Text(ev.detail, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1)
+          }
+        }
       }
     }
   }

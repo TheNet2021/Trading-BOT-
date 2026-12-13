@@ -138,6 +138,7 @@ fun BinanceConnectionScreen(
   binanceStatus: BinanceStatus,
   backendUrl: String,
   hasWorkerAuth: Boolean = true,
+  hasLocalFallback: Boolean = false,
   binanceBalances: List<BinanceBalanceDto>,
   diagnostics: BinanceDiagnosticsResponse? = null,
   isBusy: Boolean,
@@ -163,10 +164,10 @@ fun BinanceConnectionScreen(
 
     if (backendUrl.isBlank()) {
       item {
-        TerminalCard(borderColor = WarningAmber.copy(alpha = 0.65f)) {
-          Text("Cloudflare Worker Required for Authenticated Orders", style = MaterialTheme.typography.titleMedium, color = WarningAmber)
+        TerminalCard(borderColor = ElectricBlue.copy(alpha = 0.55f)) {
+          Text("Direct Keystore Mode Active (Cloudflare Worker Optional)", style = MaterialTheme.typography.titleMedium, color = ElectricBlue)
           Text(
-            "Public Binance USD-M Futures market streams work immediately without a backend. Authenticated Futures keys & orders require your free Cloudflare Worker endpoint so secrets stay strictly server-side.",
+            "You can connect Binance USD-M Futures keys directly from your phone using hardware-backed Android Keystore (AES-256-GCM), which also bypasses Cloudflare Edge WAF HTTP 403 blocks. Optionally configure your Cloudflare Worker URL in Settings for server-side key storage.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
           )
@@ -216,7 +217,19 @@ fun BinanceConnectionScreen(
           MetricKeyValueRow("Futures Wallet Balance", "$${"%.4f".format(binanceStatus.walletBalanceUsdt)} USDT", ElectricBlue)
           MetricKeyValueRow("Available Margin", "$${"%.4f".format(binanceStatus.availableMarginUsdt)} USDT", ProfitEmerald)
         }
+        MetricKeyValueRow(
+          "Edge-WAF Direct Bypass",
+          if (hasLocalFallback) "KEYSTORE READY (Device Direct)" else "NOT SAVED ON DEVICE",
+          if (hasLocalFallback) ProfitEmerald else WarningAmber
+        )
         Text(binanceStatus.lastSyncMessage, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        if (!hasLocalFallback && binanceStatus.connected) {
+          Text(
+            "Tip: If Cloudflare hits Binance Edge WAF (HTTP 403), re-enter your API Key & Secret below once to store an encrypted Android Keystore copy for direct device sync.",
+            style = MaterialTheme.typography.labelMedium,
+            color = WarningAmber
+          )
+        }
         if (diagnostics != null) {
           MetricKeyValueRow(
             "Cloudflare Edge PoP",
@@ -245,10 +258,10 @@ fun BinanceConnectionScreen(
         }
         OutlinedButton(
           onClick = onRunDiagnostics,
-          enabled = !isBusy && backendUrl.isNotBlank(),
+          enabled = !isBusy,
           modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_diagnostics_button")
         ) {
-          Text("Run Cloudflare -> Binance Diagnostics")
+          Text("Run Cloudflare + Device Diagnostics")
         }
       }
     }

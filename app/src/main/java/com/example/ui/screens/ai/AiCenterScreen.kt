@@ -52,13 +52,20 @@ import com.example.data.model.AiConfig
 import com.example.data.model.AiDecisionLog
 import com.example.data.model.EngineState
 import com.example.data.repository.FundingRateItem
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import com.example.domain.AgentChatMessage
 import com.example.domain.AppStrings
 import com.example.domain.IndicatorSnapshot
+import com.example.domain.LiveEngineEvent
+import com.example.domain.StrategyGateResult
 import com.example.domain.VolatilitySnapshot
 import com.example.domain.formatCryptoPrice
 import com.example.ui.AiStreamState
 import com.example.ui.ChartVisionUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.ui.components.GlowHeroCard
 import com.example.ui.components.MetricKeyValueRow
 import com.example.ui.components.SegmentedTabRow
@@ -87,6 +94,11 @@ fun AiCenterScreen(
   selectedChartBitmap: android.graphics.Bitmap?,
   isBusy: Boolean,
   strings: AppStrings,
+  lastScannedMarketsCount: Int = 0,
+  lastStrategyGate: StrategyGateResult? = null,
+  liveActivityFeed: List<LiveEngineEvent> = emptyList(),
+  keepTrackingEnabled: Boolean = true,
+  scanAllMarkets: Boolean = true,
   onAnalyzeNow: () -> Unit,
   onAskAgent: (String) -> Unit,
   onClearChat: () -> Unit,
@@ -166,6 +178,67 @@ fun AiCenterScreen(
 
     when (activeSubTab) {
       "ANALYSIS" -> {
+        item {
+          TerminalCard(borderColor = ElectricBlue.copy(alpha = 0.45f)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+              Text("Strategy Gate & Market Scan", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+              StatusPill(
+                text = if (scanAllMarkets) "ALL USD-M ($lastScannedMarketsCount)" else "WATCHLIST ($lastScannedMarketsCount)",
+                color = ElectricBlue
+              )
+            }
+            MetricKeyValueRow(
+              "KEEP TRACKING Guard",
+              if (keepTrackingEnabled) "ACTIVE (Breakeven + ATR Trail)" else "PAUSED",
+              if (keepTrackingEnabled) ProfitEmerald else WarningAmber
+            )
+            if (lastStrategyGate != null) {
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(lastStrategyGate.summaryReason, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f))
+                StatusPill(if (lastStrategyGate.passed) "PASSED" else "BLOCKED", if (lastStrategyGate.passed) ProfitEmerald else WarningAmber)
+              }
+              lastStrategyGate.checks.forEach { chk ->
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
+                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(
+                      imageVector = if (chk.passed) Icons.Default.CheckCircle else Icons.Default.Close,
+                      contentDescription = null,
+                      tint = if (chk.passed) ProfitEmerald else LossCrimson,
+                      modifier = Modifier.size(16.dp)
+                    )
+                    Text(chk.label, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                  }
+                  Text(chk.detail, style = MaterialTheme.typography.labelSmall, color = if (chk.passed) ProfitEmerald else WarningAmber)
+                }
+              }
+            } else {
+              Text("Run Scan or START AI to inspect multi-market scoring and Strategy Gate checks.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            }
+          }
+        }
+
+        if (liveActivityFeed.isNotEmpty()) {
+          item {
+            val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+            TerminalCard {
+              Text(strings.liveFeedTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+              liveActivityFeed.take(5).forEach { ev ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                  Text("[${ev.phase}] ${ev.title}", style = MaterialTheme.typography.labelMedium, color = if (ev.isPositive) ProfitEmerald else WarningAmber, modifier = Modifier.weight(1f))
+                  Text(timeFmt.format(Date(ev.timestampMs)), style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                }
+                if (ev.detail.isNotBlank()) {
+                  Text(ev.detail, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                }
+              }
+            }
+          }
+        }
+
         if (indicatorSnapshot != null) {
           item {
             TerminalCard {

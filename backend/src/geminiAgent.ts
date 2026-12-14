@@ -1,3 +1,4 @@
+import { linkAbortSignals } from "./rateLimit";
 import { TechnicalSnapshot } from "./technicalAnalysis";
 
 export type AiSetupType =
@@ -46,12 +47,23 @@ export interface AiPromptContext {
   scannedMarketsCount?: number;
   strategyRules?: StrategyRulePromptDto[];
   rejectedForEligibility?: string[];
+  deadlineMs?: number;
+  signal?: AbortSignal;
+}
+
+export class GeminiTimeoutError extends Error {
+  readonly httpStatus = 504;
+  readonly component = "GEMINI_AI_TIMEOUT";
+  constructor(message: string) {
+    super(message);
+    this.name = "GeminiTimeoutError";
+  }
 }
 
 export const DEFAULT_PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen";
 export const FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
-const PRIMARY_TIMEOUT_MS = 22_000;
-const FALLBACK_TIMEOUT_MS = 28_000;
+const PRIMARY_TIMEOUT_MS = 11_000;
+const FALLBACK_TIMEOUT_MS = 9_000;
 
 export class GeminiAgentClient {
   private readonly primaryModel: string;
@@ -73,7 +85,8 @@ export class GeminiAgentClient {
     return DEFAULT_PRIMARY_GEMINI_MODEL;
   }
 
-  private static thinkingLevelFor(modelName: string): "MINIMAL" | "LOW" {
+  private static thinkingLevelFor(modelName: string, preferMinimal = false): "MINIMAL" | "LOW" {
+    if (preferMinimal) return "MINIMAL";
     return modelName === "gemini-3.5-flash-lite" ? "MINIMAL" : "LOW";
   }
 
@@ -89,10 +102,11 @@ export class GeminiAgentClient {
     maxOutputTokens: number,
     timeoutMs: number,
     responseMimeType?: string,
-    historyContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = []
+    historyContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [],
+    externalSignal?: AbortSignal,
+    preferMinimalThinking = false
   ): Promise<{ text: string; status: number }> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const linked = linkAbortSignals(timeoutMs, externalSignal);
     try {
       const endpoint = `${this.baseUrl.replace(/\/+$/, "")}/models/${encodeURIComponent(
         modelName
@@ -102,7 +116,7 @@ export class GeminiAgentClient {
         temperature,
         maxOutputTokens,
         thinkingConfig: {
-          thinkingLevel: GeminiAgentClient.thinkingLevelFor(modelName),
+          thinkingLevel: GeminiAgentClient.thinkingLevelFor(modelName, preferMinimalThinking),
         },
       };
       if (responseMimeType) {
@@ -112,7 +126,7 @@ export class GeminiAgentClient {
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
+        signal: linked.signal,
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents: [...historyContents, { role: "user", parts }],
@@ -138,8 +152,13 @@ export class GeminiAgentClient {
           .join("")
           .trim() || "";
       return { text, status: res.status };
+    } catch (err) {
+      if (linked.didTimeout() || externalSignal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        throw new GeminiTimeoutError(`Gemini model ${modelName} timed out after ${timeoutMs}ms.`);
+      }
+      throw err;
     } finally {
-      clearTimeout(timer);
+      linked.cleanup();
     }
   }
 
@@ -149,10 +168,17 @@ export class GeminiAgentClient {
     temperature: number,
     maxOutputTokens: number,
     responseMimeType: string | undefined = "application/json",
-    historyContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = []
+    historyContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [],
+    budgetOpts: { deadlineMs?: number; signal?: AbortSignal; preferMinimalThinking?: boolean } = {}
   ): Promise<{ text: string; modelUsed: string; latencyMs: number }> {
     const parts = typeof userTextOrParts === "string" ? [{ text: userTextOrParts }] : userTextOrParts;
     const start = Date.now();
+    const totalBudget = Math.max(20, budgetOpts.deadlineMs ?? PRIMARY_TIMEOUT_MS + FALLBACK_TIMEOUT_MS);
+    const primaryBudget =
+      totalBudget <= 3_500
+        ? totalBudget
+        : Math.max(2_500, Math.min(PRIMARY_TIMEOUT_MS, Math.round(totalBudget * 0.65)));
+
     try {
       const primary = await this.callGenerateContent(
         this.primaryModel,
@@ -160,27 +186,39 @@ export class GeminiAgentClient {
         parts,
         temperature,
         maxOutputTokens,
-        PRIMARY_TIMEOUT_MS,
+        primaryBudget,
         responseMimeType,
-        historyContents
+        historyContents,
+        budgetOpts.signal,
+        budgetOpts.preferMinimalThinking ?? false
       );
       return { text: primary.text, modelUsed: this.primaryModel, latencyMs: Date.now() - start };
     } catch (err) {
+      if (budgetOpts.signal?.aborted) {
+        throw err instanceof GeminiTimeoutError
+          ? err
+          : new GeminiTimeoutError("Gemini AI request aborted by cycle deadline.");
+      }
       const status = (err as { status?: number })?.status;
-      const isAbort = err instanceof Error && err.name === "AbortError";
-      const transient = isAbort || (typeof status === "number" && GeminiAgentClient.isTransientHttpStatus(status));
-      if (!transient || this.primaryModel === FALLBACK_GEMINI_MODEL) {
+      const isTimeout = err instanceof GeminiTimeoutError || (err instanceof Error && err.name === "AbortError");
+      const transient = isTimeout || (typeof status === "number" && GeminiAgentClient.isTransientHttpStatus(status));
+      const elapsed = Date.now() - start;
+      const remaining = totalBudget - elapsed;
+      if (!transient || this.primaryModel === FALLBACK_GEMINI_MODEL || remaining < 3_000) {
         throw err;
       }
+      const fallbackBudget = Math.min(FALLBACK_TIMEOUT_MS, remaining);
       const fallback = await this.callGenerateContent(
         FALLBACK_GEMINI_MODEL,
         systemInstruction,
         parts,
         temperature,
         maxOutputTokens,
-        FALLBACK_TIMEOUT_MS,
+        fallbackBudget,
         responseMimeType,
-        historyContents
+        historyContents,
+        budgetOpts.signal,
+        true
       );
       return { text: fallback.text, modelUsed: FALLBACK_GEMINI_MODEL, latencyMs: Date.now() - start };
     }
@@ -320,6 +358,34 @@ export class GeminiAgentClient {
       .filter(Boolean)
       .join("\n");
 
+    const compactSnaps = [...ctx.snapshots]
+      .sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore))
+      .slice(0, 4)
+      .map((s) => ({
+        symbol: s.symbol,
+        lastPrice: s.lastPrice,
+        change24hPct: Number(s.change24hPct.toFixed(2)),
+        quoteVol24hM: Number((s.quoteVolume24h / 1_000_000).toFixed(1)),
+        rsi14: Number(s.rsi14.toFixed(1)),
+        ema9: s.ema9,
+        ema21: s.ema21,
+        ema50: s.ema50,
+        macdHist: Number((s.macdLine - s.macdSignal).toFixed(4)),
+        atr14: s.atr14,
+        atrPct: Number(s.atrPct.toFixed(2)),
+        adx14: Number(s.adx14.toFixed(1)),
+        vwapDistPct: Number(s.vwapDistancePct.toFixed(2)),
+        bbPctB: Number(s.bbPercentB.toFixed(2)),
+        emaAlign: s.emaAlignment,
+        support: s.recentSupport,
+        resistance: s.recentResistance,
+        volSurge: Number(s.volumeSurgeRatio.toFixed(2)),
+        bias1h: s.trendBias,
+        bias4h: s.htfTrendBias,
+        fundingPct: Number(s.fundingRatePct.toFixed(4)),
+        quantScore: s.quantScore,
+      }));
+
     const userPayload = {
       marketCategory: "FUTURES",
       maxFuturesLeverage: maxLev,
@@ -331,15 +397,22 @@ export class GeminiAgentClient {
       recentPerformanceSummary: ctx.recentPerformanceSummary,
       allowNoTrade: ctx.allowNoTrade,
       activeStrategyRules: ctx.strategyRules || [],
-      skippedIneligibleMarkets: ctx.rejectedForEligibility || [],
-      marketTelemetry: ctx.snapshots,
+      skippedIneligibleMarkets: (ctx.rejectedForEligibility || []).slice(0, 6),
+      marketTelemetry: compactSnaps,
     };
 
     const { text, modelUsed, latencyMs } = await this.runWithFailover(
       systemPrompt,
       JSON.stringify(userPayload),
       temperature,
-      2048
+      1024,
+      "application/json",
+      [],
+      {
+        deadlineMs: ctx.deadlineMs ?? 15_000,
+        signal: ctx.signal,
+        preferMinimalThinking: true,
+      }
     );
 
     const parsed = this.extractAndValidateJson(text, maxLev);

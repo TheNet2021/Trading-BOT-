@@ -51,9 +51,10 @@ class DirectBinanceFuturesClient {
 
   private val client = OkHttpClient.Builder()
     .dns(NetworkFactory.ipv4FirstDns)
-    .connectTimeout(6, TimeUnit.SECONDS)
-    .readTimeout(15, TimeUnit.SECONDS)
-    .callTimeout(20, TimeUnit.SECONDS)
+    .connectTimeout(5, TimeUnit.SECONDS)
+    .readTimeout(10, TimeUnit.SECONDS)
+    .writeTimeout(10, TimeUnit.SECONDS)
+    .callTimeout(14, TimeUnit.SECONDS)
     .build()
 
   private val serverOffsetMs = ConcurrentHashMap<String, Long>()
@@ -817,7 +818,7 @@ class DirectBinanceFuturesClient {
       if (fromCache.size >= 10) return fromCache
     }
 
-    val raw = requestAcrossHosts(hostsFor(normEnv), "/fapi/v1/exchangeInfo")
+    val raw = requestAcrossHosts(hostsFor(normEnv).take(2), "/fapi/v1/exchangeInfo")
     val obj = JSONObject(raw)
     val symbols = obj.optJSONArray("symbols") ?: JSONArray()
     val parsed = HashMap<String, PublicSymbolFilterSummary>(symbols.length())
@@ -1405,18 +1406,45 @@ class DirectBinanceFuturesClient {
         combined.contains("-2014")
     }
 
-    fun isWorkerEdgeBlocked(t: Throwable): Boolean {
-      if (t is retrofit2.HttpException) {
-        val code = t.code()
-        if (code == 502 || code == 503 || code == 504 || code == 451 || code == 403) {
-          if (isBinanceCredentialRejection(t)) {
-            return false
-          }
+    fun isTimeoutError(t: Throwable): Boolean {
+      var cur: Throwable? = t
+      while (cur != null) {
+        if (cur is java.net.SocketTimeoutException || cur is kotlinx.coroutines.TimeoutCancellationException) {
           return true
         }
+        if (cur is retrofit2.HttpException && cur.code() == 504) {
+          return true
+        }
+        val rawBody = if (cur is retrofit2.HttpException) {
+          runCatching {
+            cur.response()?.errorBody()?.source()?.let { src ->
+              src.peek().readUtf8()
+            }.orEmpty()
+          }.getOrDefault("")
+        } else ""
+        val combined = "${cur.message.orEmpty()} $rawBody"
+        if (combined.contains("GEMINI_AI_TIMEOUT", ignoreCase = true) ||
+          combined.contains("WORKER_CYCLE_TIMEOUT", ignoreCase = true) ||
+          combined.contains("timed out", ignoreCase = true) ||
+          combined.contains("deadline exceeded", ignoreCase = true) ||
+          combined.trim().equals("timeout", ignoreCase = true)
+        ) {
+          return true
+        }
+        cur = cur.cause
       }
-      if (isBinanceCredentialRejection(t)) {
+      return false
+    }
+
+    fun isWorkerEdgeBlocked(t: Throwable): Boolean {
+      if (isBinanceCredentialRejection(t) || isTimeoutError(t)) {
         return false
+      }
+      if (t is retrofit2.HttpException) {
+        val code = t.code()
+        if (code == 403 || code == 451 || code == 502 || code == 503) {
+          return true
+        }
       }
       val msg = t.message.orEmpty()
       return msg.contains("Edge WAF", ignoreCase = true) ||

@@ -851,6 +851,35 @@ class ExampleUnitTest {
     assertFalse(liqUnsafe.liquidationSafe)
     assertEquals("LIQUIDATION_SAFETY", liqUnsafe.rejectionCode)
   }
+
+  @Test
+  fun `timeout errors are never misclassified as Edge WAF and never produce bare timeout text`() {
+    val socketTimeout = java.net.SocketTimeoutException("timeout")
+    assertTrue(DirectBinanceFuturesClient.isTimeoutError(socketTimeout))
+    assertFalse(DirectBinanceFuturesClient.isWorkerEdgeBlocked(socketTimeout))
+    val formattedSocket = com.example.ui.formatNetworkThrowable(socketTimeout)
+    assertFalse(formattedSocket.equals("timeout", ignoreCase = true))
+    assertTrue(formattedSocket.contains("timed out", ignoreCase = true))
+
+    val http504 = retrofit2.HttpException(
+      retrofit2.Response.error<String>(
+        504,
+        okhttp3.ResponseBody.create(
+          null,
+          """{"error":"Gemini AI request timed out","component":"GEMINI_AI_TIMEOUT","httpStatus":504,"wafBlocked":false,"recommendedAction":"Retry Scan"}"""
+        )
+      )
+    )
+    assertTrue(DirectBinanceFuturesClient.isTimeoutError(http504))
+    assertFalse(DirectBinanceFuturesClient.isWorkerEdgeBlocked(http504))
+    val formatted504 = com.example.ui.formatNetworkThrowable(http504)
+    assertTrue(formatted504.contains("HTTP 504 Timeout"))
+    assertTrue(formatted504.contains("Gemini AI request timed out"))
+
+    val connectEx = java.net.ConnectException("Failed to connect")
+    assertFalse(DirectBinanceFuturesClient.isTimeoutError(connectEx))
+    assertTrue(com.example.ui.formatNetworkThrowable(connectEx).contains("Network unreachable"))
+  }
 }
 
 

@@ -221,6 +221,13 @@ function parseNumeric(val: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+export interface RequestBudgetOptions {
+  timeoutMs?: number;
+  maxRetries?: number;
+  maxHosts?: number;
+  signal?: AbortSignal;
+}
+
 export class BinanceFuturesClient {
   private usedWeight1m = 0;
   private serverOffsetMs: Record<BinanceEnvironment, number> = {
@@ -233,9 +240,40 @@ export class BinanceFuturesClient {
   };
   private positionModeCache = new Map<string, { dualSidePosition: boolean; cachedAtMs: number }>();
   private bracketCache = new Map<string, { maxLeverage: number; cachedAtMs: number }>();
+  private preferredHostByEnv = new Map<BinanceEnvironment, string>();
+  private tickers24hCache = new Map<
+    BinanceEnvironment,
+    {
+      data: Array<{
+        symbol: string;
+        lastPrice: number;
+        priceChangePercent: number;
+        quoteVolume: number;
+        highPrice: number;
+        lowPrice: number;
+      }>;
+      cachedAtMs: number;
+    }
+  >();
+  private fundingCache = new Map<BinanceEnvironment, { data: BinanceFundingRateDto[]; cachedAtMs: number }>();
+  private klinesCache = new Map<string, { data: OHLCVCandle[]; cachedAtMs: number }>();
+  private inflightKlines = new Map<string, Promise<OHLCVCandle[]>>();
+
+  clearPublicCaches(): void {
+    this.tickers24hCache.clear();
+    this.fundingCache.clear();
+    this.klinesCache.clear();
+    this.exchangeInfoCache.clear();
+    this.preferredHostByEnv.clear();
+  }
 
   getFuturesHosts(env: BinanceEnvironment): string[] {
-    return env === "TESTNET" ? FUTURES_TESTNET_HOSTS : FUTURES_MAINNET_HOSTS;
+    const base = env === "TESTNET" ? FUTURES_TESTNET_HOSTS : FUTURES_MAINNET_HOSTS;
+    const preferred = this.preferredHostByEnv.get(env);
+    if (!preferred || !base.includes(preferred) || base[0] === preferred) {
+      return base;
+    }
+    return [preferred, ...base.filter((h) => h !== preferred)];
   }
 
   getSapiHosts(env: BinanceEnvironment): string[] {
@@ -257,23 +295,63 @@ export class BinanceFuturesClient {
   private async requestAcrossHosts(
     hosts: string[],
     pathAndQuery: string,
-    init: RequestInit = {}
+    init: RequestInit = {},
+    budget: RequestBudgetOptions = {},
+    envForPref?: BinanceEnvironment
   ): Promise<unknown> {
     let lastError: Error | null = null;
     let saw451 = false;
     let saw451Host = "";
-    for (const base of hosts) {
+    const hostLimit = budget.maxHosts ? Math.max(1, budget.maxHosts) : hosts.length;
+    const candidateHosts = hosts.slice(0, hostLimit);
+
+    for (const base of candidateHosts) {
+      if (budget.signal?.aborted) {
+        throw new BinanceApiError({
+          message: `Cycle deadline exceeded while requesting ${pathAndQuery.split("?")[0]}.`,
+          component: this.classifyComponentFromPath(pathAndQuery),
+          httpStatus: 504,
+          host: base,
+          recommendedAction: "Reduce scan workload or retry market scan.",
+        });
+      }
       try {
-        return await this.requestWithBackoff(`${base}${pathAndQuery}`, init, 0, base, pathAndQuery);
+        const result = await this.requestWithBackoff(
+          `${base}${pathAndQuery}`,
+          init,
+          0,
+          base,
+          pathAndQuery,
+          budget
+        );
+        if (envForPref) {
+          this.preferredHostByEnv.set(envForPref, base);
+        }
+        return result;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         lastError = err instanceof Error ? err : new Error(msg);
+        if (budget.signal?.aborted) {
+          throw new BinanceApiError({
+            message: `Cycle deadline exceeded during ${pathAndQuery.split("?")[0]}.`,
+            component: this.classifyComponentFromPath(pathAndQuery),
+            httpStatus: 504,
+            host: base,
+          });
+        }
         if (err instanceof BinanceGeoRestrictedError || msg.includes("(451)")) {
           saw451 = true;
           saw451Host = base;
+          if (envForPref && this.preferredHostByEnv.get(envForPref) === base) {
+            this.preferredHostByEnv.delete(envForPref);
+          }
           continue;
         }
+        const isTimeoutErr =
+          (err instanceof Error && err.name === "TimeoutError") ||
+          msg.toLowerCase().includes("timed out");
         if (
+          isTimeoutErr ||
           (err instanceof BinanceApiError && (err.wafBlocked || err.httpStatus >= 500 || err.httpStatus === 429 || err.httpStatus === 418)) ||
           msg.includes("Edge WAF HTTP 403") ||
           msg.includes("Binance HTTP 403") ||
@@ -284,6 +362,9 @@ export class BinanceFuturesClient {
           msg.includes("(429)") ||
           msg.includes("AbortError")
         ) {
+          if (envForPref && this.preferredHostByEnv.get(envForPref) === base) {
+            this.preferredHostByEnv.delete(envForPref);
+          }
           continue;
         }
         throw lastError;
@@ -295,6 +376,14 @@ export class BinanceFuturesClient {
           "Testnet and non-restricted Cloudflare PoPs remain available.",
         saw451Host
       );
+    }
+    if (lastError && (lastError.name === "TimeoutError" || lastError.message.toLowerCase().includes("timed out"))) {
+      throw new BinanceApiError({
+        message: `Binance USD-M Futures request timed out (${pathAndQuery.split("?")[0]}).`,
+        component: this.classifyComponentFromPath(pathAndQuery),
+        httpStatus: 504,
+        recommendedAction: "Binance Futures upstream responded slowly; retrying or using partial scan results.",
+      });
     }
     throw (
       lastError ||
@@ -311,10 +400,11 @@ export class BinanceFuturesClient {
     init: RequestInit = {},
     attempt = 0,
     host = "",
-    pathAndQuery = ""
+    pathAndQuery = "",
+    budget: RequestBudgetOptions = {}
   ): Promise<unknown> {
-    if (this.usedWeight1m > 1050) {
-      await new Promise((r) => setTimeout(r, 1200));
+    if (this.usedWeight1m > 1050 && !budget.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 800));
     }
 
     const mergedHeaders = new Headers(init.headers);
@@ -322,16 +412,18 @@ export class BinanceFuturesClient {
       mergedHeaders.set("Accept", "application/json");
     }
 
-    const res = await fetchWithTimeout(url, { ...init, headers: mergedHeaders }, 12_000);
+    const timeoutMs = budget.timeoutMs ?? 6_500;
+    const maxRetries = budget.maxRetries ?? 1;
+    const res = await fetchWithTimeout(url, { ...init, headers: mergedHeaders }, timeoutMs, budget.signal);
     const weightHeader = res.headers.get("x-mbx-used-weight-1m");
     if (weightHeader) {
       this.usedWeight1m = Number(weightHeader) || 0;
     }
 
-    if ((res.status === 429 || res.status === 418 || res.status >= 502) && attempt < 2) {
-      const retryAfterSec = Math.min(3, Math.max(1, Number(res.headers.get("retry-after") || "1")));
-      await new Promise((r) => setTimeout(r, retryAfterSec * 400 * (attempt + 1)));
-      return this.requestWithBackoff(url, init, attempt + 1, host, pathAndQuery);
+    if ((res.status === 429 || res.status === 418 || res.status >= 502) && attempt < maxRetries && !budget.signal?.aborted) {
+      const retryAfterSec = Math.min(2, Math.max(1, Number(res.headers.get("retry-after") || "1")));
+      await new Promise((r) => setTimeout(r, retryAfterSec * 300 * (attempt + 1)));
+      return this.requestWithBackoff(url, init, attempt + 1, host, pathAndQuery, budget);
     }
 
     const text = await res.text();
@@ -406,7 +498,8 @@ export class BinanceFuturesClient {
   async syncFuturesServerTime(
     env: BinanceEnvironment,
     force = false,
-    extraBiasMs = 0
+    extraBiasMs = 0,
+    budget: RequestBudgetOptions = {}
   ): Promise<number> {
     const now = Date.now();
     if (!force && extraBiasMs === 0 && now - this.lastTimeSyncMs[env] < 30_000) {
@@ -419,7 +512,13 @@ export class BinanceFuturesClient {
       let bestT1 = now;
       for (let sample = 0; sample < 2; sample++) {
         const t0 = Date.now();
-        const res = (await this.requestAcrossHosts(this.getFuturesHosts(env), "/fapi/v1/time")) as {
+        const res = (await this.requestAcrossHosts(
+          this.getFuturesHosts(env),
+          "/fapi/v1/time",
+          {},
+          { timeoutMs: 3_500, maxRetries: 0, maxHosts: 2, ...budget },
+          env
+        )) as {
           serverTime?: number;
         };
         const t1 = Date.now();
@@ -453,9 +552,10 @@ export class BinanceFuturesClient {
   private async buildSignedParams(
     params: Record<string, string | number>,
     apiSecret: string,
-    env: BinanceEnvironment
+    env: BinanceEnvironment,
+    budget: RequestBudgetOptions = {}
   ): Promise<string> {
-    const offset = await this.syncFuturesServerTime(env);
+    const offset = await this.syncFuturesServerTime(env, false, 0, budget);
     const entries = Object.entries({
       ...params,
       recvWindow: 15000,
@@ -473,31 +573,44 @@ export class BinanceFuturesClient {
     apiKey: string,
     apiSecret: string,
     env: BinanceEnvironment,
-    params: Record<string, string | number> = {}
+    params: Record<string, string | number> = {},
+    budget: RequestBudgetOptions = {}
   ): Promise<unknown> {
     for (let retry = 0; retry < 2; retry++) {
-      const signedPayload = await this.buildSignedParams(params, apiSecret, env);
+      const signedPayload = await this.buildSignedParams(params, apiSecret, env, budget);
       try {
         if (method === "POST") {
-          return await this.requestAcrossHosts(hosts, path, {
-            method: "POST",
-            headers: {
-              "X-MBX-APIKEY": apiKey,
-              "Content-Type": "application/x-www-form-urlencoded",
+          return await this.requestAcrossHosts(
+            hosts,
+            path,
+            {
+              method: "POST",
+              headers: {
+                "X-MBX-APIKEY": apiKey,
+                "Content-Type": "application/x-www-form-urlencoded",
+              },
+              body: signedPayload,
             },
-            body: signedPayload,
-          });
+            budget,
+            env
+          );
         }
         const sep = path.includes("?") ? "&" : "?";
-        return await this.requestAcrossHosts(hosts, `${path}${sep}${signedPayload}`, {
-          method,
-          headers: { "X-MBX-APIKEY": apiKey },
-        });
+        return await this.requestAcrossHosts(
+          hosts,
+          `${path}${sep}${signedPayload}`,
+          {
+            method,
+            headers: { "X-MBX-APIKEY": apiKey },
+          },
+          budget,
+          env
+        );
       } catch (err) {
-        if (retry === 0 && this.isTimestampError(err)) {
+        if (retry === 0 && !budget.signal?.aborted && this.isTimestampError(err)) {
           const msg = err instanceof Error ? err.message : String(err);
           const extraBiasMs = msg.toLowerCase().includes("ahead") ? -800 : 0;
-          await this.syncFuturesServerTime(env, true, extraBiasMs);
+          await this.syncFuturesServerTime(env, true, extraBiasMs, budget);
           continue;
         }
         throw err;
@@ -672,7 +785,8 @@ export class BinanceFuturesClient {
 
   async getFutures24hTickers(
     symbols: string[] = [],
-    env: BinanceEnvironment = "MAINNET"
+    env: BinanceEnvironment = "MAINNET",
+    budget: RequestBudgetOptions = {}
   ): Promise<
     Array<{
       symbol: string;
@@ -683,50 +797,110 @@ export class BinanceFuturesClient {
       lowPrice: number;
     }>
   > {
-    const hosts = this.getFuturesHosts(env);
-    const raw = (await this.requestAcrossHosts(hosts, `/fapi/v1/ticker/24hr`)) as Array<Record<string, string>>;
-    const set = new Set(symbols.map((s) => s.toUpperCase()));
-    const mapped = raw
-      .filter((row) => {
-        const sym = String(row.symbol || "").toUpperCase();
-        if (set.size > 0) return set.has(sym);
-        return sym.endsWith("USDT") && Number(row.quoteVolume || 0) > 100_000;
-      })
-      .map((row) => ({
-        symbol: String(row.symbol),
-        lastPrice: Number(row.lastPrice || 0),
-        priceChangePercent: Number(row.priceChangePercent || 0),
-        quoteVolume: Number(row.quoteVolume || 0),
-        highPrice: Number(row.highPrice || 0),
-        lowPrice: Number(row.lowPrice || 0),
-      }));
+    const now = Date.now();
+    const cached = this.tickers24hCache.get(env);
+    let allUsdtTickers: Array<{
+      symbol: string;
+      lastPrice: number;
+      priceChangePercent: number;
+      quoteVolume: number;
+      highPrice: number;
+      lowPrice: number;
+    }>;
 
-    if (set.size === 0) {
-      mapped.sort((a, b) => b.quoteVolume - a.quoteVolume);
-      return mapped.slice(0, 60);
+    if (cached && now - cached.cachedAtMs < 10_000) {
+      allUsdtTickers = cached.data;
+    } else {
+      const hosts = this.getFuturesHosts(env);
+      const raw = (await this.requestAcrossHosts(
+        hosts,
+        `/fapi/v1/ticker/24hr`,
+        {},
+        { timeoutMs: 5_500, maxRetries: 0, maxHosts: 2, ...budget },
+        env
+      )) as Array<Record<string, string>>;
+      allUsdtTickers = raw
+        .filter((row) => String(row.symbol || "").toUpperCase().endsWith("USDT"))
+        .map((row) => ({
+          symbol: String(row.symbol).toUpperCase(),
+          lastPrice: Number(row.lastPrice || 0),
+          priceChangePercent: Number(row.priceChangePercent || 0),
+          quoteVolume: Number(row.quoteVolume || 0),
+          highPrice: Number(row.highPrice || 0),
+          lowPrice: Number(row.lowPrice || 0),
+        }))
+        .sort((a, b) => b.quoteVolume - a.quoteVolume);
+      if (allUsdtTickers.length >= 20) {
+        this.tickers24hCache.set(env, { data: allUsdtTickers, cachedAtMs: now });
+      }
     }
-    return mapped;
+
+    const set = new Set(symbols.map((s) => s.toUpperCase()));
+    if (set.size > 0) {
+      return allUsdtTickers.filter((t) => set.has(t.symbol));
+    }
+    return allUsdtTickers.filter((t) => t.quoteVolume > 100_000).slice(0, 60);
   }
 
   async getFuturesKlines(
     symbol: string,
     interval = "1h",
     limit = 100,
-    env: BinanceEnvironment = "MAINNET"
+    env: BinanceEnvironment = "MAINNET",
+    budget: RequestBudgetOptions = {}
   ): Promise<OHLCVCandle[]> {
-    const raw = (await this.requestAcrossHosts(
-      this.getFuturesHosts(env),
-      `/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`
-    )) as Array<Array<string | number>>;
-    return raw.map((k) => ({
-      openTime: Number(k[0]),
-      open: Number(k[1]),
-      high: Number(k[2]),
-      low: Number(k[3]),
-      close: Number(k[4]),
-      volume: Number(k[5]),
-      closeTime: Number(k[6]),
-    }));
+    const cleanSym = symbol.toUpperCase();
+    const cacheKey = `${env}:${cleanSym}:${interval}:${limit}`;
+    const now = Date.now();
+    const cached = this.klinesCache.get(cacheKey);
+    if (cached && now - cached.cachedAtMs < 15_000) {
+      return cached.data;
+    }
+    const existingInflight = this.inflightKlines.get(cacheKey);
+    if (existingInflight && !budget.signal) {
+      return existingInflight;
+    }
+
+    const loadPromise = (async () => {
+      const raw = (await this.requestAcrossHosts(
+        this.getFuturesHosts(env),
+        `/fapi/v1/klines?symbol=${encodeURIComponent(cleanSym)}&interval=${encodeURIComponent(interval)}&limit=${limit}`,
+        {},
+        { timeoutMs: 4_500, maxRetries: 0, maxHosts: 2, ...budget },
+        env
+      )) as Array<Array<string | number>>;
+      const parsed = raw.map((k) => ({
+        openTime: Number(k[0]),
+        open: Number(k[1]),
+        high: Number(k[2]),
+        low: Number(k[3]),
+        close: Number(k[4]),
+        volume: Number(k[5]),
+        closeTime: Number(k[6]),
+      }));
+      const latestOpenTime = parsed.length > 0 ? parsed[parsed.length - 1].openTime : 0;
+      const isLiveCandleWindow = latestOpenTime > 0 && Date.now() - latestOpenTime < 7 * 86_400_000;
+      if (parsed.length > 0 && isLiveCandleWindow) {
+        if (this.klinesCache.size > 120) {
+          for (const [k, v] of this.klinesCache.entries()) {
+            if (Date.now() - v.cachedAtMs >= 15_000) this.klinesCache.delete(k);
+          }
+        }
+        this.klinesCache.set(cacheKey, { data: parsed, cachedAtMs: Date.now() });
+      }
+      return parsed;
+    })();
+
+    if (!budget.signal) {
+      this.inflightKlines.set(cacheKey, loadPromise);
+    }
+    try {
+      return await loadPromise;
+    } finally {
+      if (this.inflightKlines.get(cacheKey) === loadPromise) {
+        this.inflightKlines.delete(cacheKey);
+      }
+    }
   }
 
   async getFuturesOrderBook(
@@ -776,42 +950,55 @@ export class BinanceFuturesClient {
 
   async getFuturesFundingRates(
     symbols: string[] = [],
-    env: BinanceEnvironment = "MAINNET"
+    env: BinanceEnvironment = "MAINNET",
+    budget: RequestBudgetOptions = {}
   ): Promise<BinanceFundingRateDto[]> {
-    const raw = (await this.requestAcrossHosts(
-      this.getFuturesHosts(env),
-      `/fapi/v1/premiumIndex`
-    )) as Array<{
-      symbol: string;
-      markPrice?: string;
-      indexPrice?: string;
-      lastFundingRate?: string;
-      nextFundingTime?: number;
-    }>;
+    const now = Date.now();
+    const cached = this.fundingCache.get(env);
+    let allRates: BinanceFundingRateDto[];
+    if (cached && now - cached.cachedAtMs < 30_000) {
+      allRates = cached.data;
+    } else {
+      const raw = (await this.requestAcrossHosts(
+        this.getFuturesHosts(env),
+        `/fapi/v1/premiumIndex`,
+        {},
+        { timeoutMs: 4_500, maxRetries: 0, maxHosts: 2, ...budget },
+        env
+      )) as Array<{
+        symbol: string;
+        markPrice?: string;
+        indexPrice?: string;
+        lastFundingRate?: string;
+        nextFundingTime?: number;
+      }>;
+      allRates = raw
+        .filter((r) => String(r.symbol || "").toUpperCase().endsWith("USDT"))
+        .map((r) => {
+          const rate = Number(r.lastFundingRate || 0);
+          return {
+            symbol: String(r.symbol).toUpperCase(),
+            markPrice: Number(r.markPrice || 0),
+            indexPrice: Number(r.indexPrice || 0),
+            lastFundingRate: rate,
+            fundingRatePct: Number((rate * 100).toFixed(4)),
+            nextFundingTime: Number(r.nextFundingTime || 0),
+          };
+        });
+      if (allRates.length >= 20) {
+        this.fundingCache.set(env, { data: allRates, cachedAtMs: now });
+      }
+    }
     const set = new Set(symbols.map((s) => s.toUpperCase()));
-    return raw
-      .filter((r) => {
-        const sym = String(r.symbol || "").toUpperCase();
-        return set.size === 0 ? sym.endsWith("USDT") : set.has(sym);
-      })
-      .map((r) => {
-        const rate = Number(r.lastFundingRate || 0);
-        return {
-          symbol: r.symbol,
-          markPrice: Number(r.markPrice || 0),
-          indexPrice: Number(r.indexPrice || 0),
-          lastFundingRate: rate,
-          fundingRatePct: Number((rate * 100).toFixed(4)),
-          nextFundingTime: Number(r.nextFundingTime || 0),
-        };
-      });
+    return set.size === 0 ? allRates : allRates.filter((r) => set.has(r.symbol));
   }
 
   private exchangeInfoCache = new Map<BinanceEnvironment, { map: Map<string, SymbolFilters>; cachedAtMs: number }>();
 
   async getAllFuturesSymbolFiltersMap(
     env: BinanceEnvironment = "MAINNET",
-    forceRefresh = false
+    forceRefresh = false,
+    budget: RequestBudgetOptions = {}
   ): Promise<Map<string, SymbolFilters>> {
     const now = Date.now();
     const cached = !forceRefresh ? this.exchangeInfoCache.get(env) : undefined;
@@ -820,7 +1007,10 @@ export class BinanceFuturesClient {
     }
     const info = (await this.requestAcrossHosts(
       this.getFuturesHosts(env),
-      `/fapi/v1/exchangeInfo`
+      `/fapi/v1/exchangeInfo`,
+      {},
+      { timeoutMs: 6_000, maxRetries: 0, maxHosts: 2, ...budget },
+      env
     )) as {
       symbols?: Array<{
         symbol: string;
@@ -881,7 +1071,8 @@ export class BinanceFuturesClient {
   async getFuturesAccount(
     apiKey: string,
     apiSecret: string,
-    env: BinanceEnvironment
+    env: BinanceEnvironment,
+    budget: RequestBudgetOptions = {}
   ): Promise<BinanceFuturesAccountSummary> {
     const hosts = this.getFuturesHosts(env);
     let raw: {
@@ -920,7 +1111,9 @@ export class BinanceFuturesClient {
         "GET",
         apiKey,
         apiSecret,
-        env
+        env,
+        {},
+        { timeoutMs: 5_500, maxRetries: 0, maxHosts: 2, ...budget }
       )) as typeof raw;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1057,14 +1250,15 @@ export class BinanceFuturesClient {
   async verifyFuturesAccountAndPermissions(
     apiKey: string,
     apiSecret: string,
-    env: BinanceEnvironment
+    env: BinanceEnvironment,
+    budget: RequestBudgetOptions = {}
   ): Promise<{
     canTrade: boolean;
     balances: BinanceBalance[];
     futuresAccount: BinanceFuturesAccountSummary;
     restrictions: ApiRestrictionCheck;
   }> {
-    const futuresAccount = await this.getFuturesAccount(apiKey, apiSecret, env);
+    const futuresAccount = await this.getFuturesAccount(apiKey, apiSecret, env, budget);
 
     let withdrawalsDisabled = true;
     let sapiFuturesEnabled: boolean | undefined;
@@ -1077,7 +1271,9 @@ export class BinanceFuturesClient {
           "GET",
           apiKey,
           apiSecret,
-          env
+          env,
+          {},
+          { timeoutMs: 3_500, maxRetries: 0, maxHosts: 1, ...budget }
         )) as {
           enableWithdrawals?: boolean;
           enableFutures?: boolean;

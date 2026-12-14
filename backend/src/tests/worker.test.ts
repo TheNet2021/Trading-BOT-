@@ -1675,4 +1675,254 @@ test("Minimum Order Eligibility Checker skips high-minimum BTCUSDT, passes only 
   }
 });
 
+test("Controlled parallel scan isolates timed-out symbol, preserves eligible markets, and emits stageTimingsMs", async () => {
+  const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key-1234" });
+  const originalFetch = globalThis.fetch;
+  let maxConcurrentKlines = 0;
+  let currentKlinesInFlight = 0;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/fapi/v1/exchangeInfo")) {
+      return new Response(
+        JSON.stringify({
+          symbols: [
+            { symbol: "BTCUSDT", status: "TRADING", filters: [{ filterType: "LOT_SIZE", stepSize: "0.001", minQty: "0.001" }, { filterType: "MIN_NOTIONAL", notional: "100" }] },
+            { symbol: "ETHUSDT", status: "TRADING", filters: [{ filterType: "LOT_SIZE", stepSize: "0.001", minQty: "0.001" }, { filterType: "MIN_NOTIONAL", notional: "80" }] },
+            { symbol: "BNBUSDT", status: "TRADING", filters: [{ filterType: "LOT_SIZE", stepSize: "0.01", minQty: "0.01" }, { filterType: "MIN_NOTIONAL", notional: "5" }] },
+            { symbol: "SOLUSDT", status: "TRADING", filters: [{ filterType: "LOT_SIZE", stepSize: "0.1", minQty: "0.1" }, { filterType: "MIN_NOTIONAL", notional: "5" }] },
+            { symbol: "XRPUSDT", status: "TRADING", filters: [{ filterType: "LOT_SIZE", stepSize: "1", minQty: "1" }, { filterType: "MIN_NOTIONAL", notional: "5" }] },
+            { symbol: "DOGEUSDT", status: "TRADING", filters: [{ filterType: "LOT_SIZE", stepSize: "1", minQty: "1" }, { filterType: "MIN_NOTIONAL", notional: "5" }] },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/ticker/24hr")) {
+      return new Response(
+        JSON.stringify([
+          { symbol: "BTCUSDT", lastPrice: "95000", priceChangePercent: "2.1", quoteVolume: "3000000000", highPrice: "96000", lowPrice: "94000" },
+          { symbol: "ETHUSDT", lastPrice: "3200", priceChangePercent: "1.9", quoteVolume: "2000000000", highPrice: "3250", lowPrice: "3150" },
+          { symbol: "BNBUSDT", lastPrice: "445", priceChangePercent: "2.8", quoteVolume: "800000000", highPrice: "455", lowPrice: "435" },
+          { symbol: "SOLUSDT", lastPrice: "150", priceChangePercent: "4.1", quoteVolume: "1500000000", highPrice: "156", lowPrice: "144" },
+          { symbol: "XRPUSDT", lastPrice: "2.1", priceChangePercent: "3.4", quoteVolume: "900000000", highPrice: "2.2", lowPrice: "2.0" },
+          { symbol: "DOGEUSDT", lastPrice: "0.25", priceChangePercent: "5.2", quoteVolume: "950000000", highPrice: "0.27", lowPrice: "0.23" },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/premiumIndex")) {
+      return new Response(
+        JSON.stringify([{ symbol: "BNBUSDT", markPrice: "445", lastFundingRate: "0.0001", nextFundingTime: Date.now() + 3600000 }]),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/klines")) {
+      currentKlinesInFlight += 1;
+      if (currentKlinesInFlight > maxConcurrentKlines) maxConcurrentKlines = currentKlinesInFlight;
+      try {
+        // Simulate 1 slow/failing market without blocking others
+        if (url.includes("DOGEUSDT")) {
+          const err = new Error("Simulated symbol timeout");
+          err.name = "TimeoutError";
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, 12));
+        const base = url.includes("BNB") ? 440 : url.includes("SOL") ? 145 : 2.0;
+        const bars = makeCandles(80, base).map((c) => [
+          c.openTime, String(c.open), String(c.high), String(c.low), String(c.close), String(c.volume), c.closeTime,
+        ]);
+        return new Response(JSON.stringify(bars), { status: 200 });
+      } finally {
+        currentKlinesInFlight -= 1;
+      }
+    }
+    if (url.includes(":generateContent")) {
+      const aiPayload = JSON.stringify({
+        action: "LONG",
+        symbol: "BNBUSDT",
+        confidence: 0.85,
+        entryPrice: 445,
+        stopLoss: 438,
+        takeProfit: 462,
+        positionFraction: 0.8,
+        setupType: "BREAKOUT",
+        recommendedLeverage: 5,
+        technicalSummary: "BNBUSDT breakout confirmed",
+        reasoning: "Eligible capital and clean trend",
+        rejectedPairs: ["BTCUSDT", "ETHUSDT"],
+      });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: aiPayload }] } }] }), { status: 200 });
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const headers = {
+      Authorization: "Bearer test-worker-secret-token",
+      "Content-Type": "application/json",
+    };
+    const res = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          symbols: ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT"],
+          scanAllMarkets: true,
+          allocatedCapitalUsdt: 18.0,
+          maxRiskPerTradePct: 5.0,
+          maxExposurePct: 80.0,
+          tradingMode: "PAPER",
+          futuresLeverage: 5,
+          engineRunning: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as {
+      approved: boolean;
+      decision: { symbol: string; action: string };
+      cycleDurationMs: number;
+      stageTimingsMs: Record<string, number>;
+    };
+    assert.equal(json.decision.symbol, "BNBUSDT");
+    assert.equal(json.approved, true);
+    assert.ok(maxConcurrentKlines <= 4, `Expected concurrency <= 4, got ${maxConcurrentKlines}`);
+    assert.ok(json.cycleDurationMs >= 0);
+    assert.ok(typeof json.stageTimingsMs.geminiMs === "number");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Gemini AI timeout emits HTTP 504 GEMINI_AI_TIMEOUT (never WAF 502) and does not increment cycleCount", async () => {
+  const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key-1234" });
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes(":generateContent")) {
+      return await new Promise<Response>((_, reject) => {
+        const sig = init?.signal;
+        if (sig?.aborted) {
+          const e = new Error("Aborted");
+          e.name = "AbortError";
+          reject(e);
+          return;
+        }
+        sig?.addEventListener("abort", () => {
+          const e = new Error("Aborted by Gemini deadline");
+          e.name = "AbortError";
+          reject(e);
+        });
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    // 1. Direct GeminiAgentClient deadline cancellation
+    const agent = new GeminiAgentClient("test-gemini-key-1234", "https://generativelanguage.googleapis.com/v1beta", "gemini-4-hydrogen");
+    const snap = buildTechnicalSnapshot("BNBUSDT", makeCandles(80, 440), 2.1, 800_000_000);
+    const started = Date.now();
+    await assert.rejects(
+      () =>
+        agent.analyzeMarkets({
+          snapshots: [snap],
+          allocatedCapitalUsdt: 10,
+          usedCapitalUsdt: 0,
+          openPositionSymbols: [],
+          recentPerformanceSummary: "",
+          minConfidence: 0.7,
+          minRiskRewardRatio: 1.5,
+          allowNoTrade: true,
+          futuresLeverage: 5,
+          deadlineMs: 60,
+        }),
+      (err: Error) => err.name === "GeminiTimeoutError"
+    );
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 1000, `Expected quick deadline abort (<1000ms), got ${elapsed}ms`);
+
+    // 2. Worker /api/v1/ai/analyze-now maps Gemini timeout to HTTP 504 and keeps cycleCount unchanged
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes(":generateContent")) {
+        const e = new Error("Gemini deadline aborted");
+        e.name = "AbortError";
+        throw e;
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const headers = {
+      Authorization: "Bearer test-worker-secret-token",
+      "Content-Type": "application/json",
+    };
+    const res = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          marketSnapshots: [snap],
+          scannedMarketsCount: 1,
+          allocatedCapitalUsdt: 20,
+          maxRiskPerTradePct: 5,
+          futuresLeverage: 5,
+          tradingMode: "PAPER",
+          symbolFilters: [{ symbol: "BNBUSDT", minNotional: 5, minQty: 0.01, stepSize: 0.01 }],
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(res.status, 504);
+    const errJson = (await res.json()) as { component: string; wafBlocked: boolean; httpStatus: number };
+    assert.equal(errJson.component, "GEMINI_AI_TIMEOUT");
+    assert.equal(errJson.wafBlocked, false);
+    assert.equal(errJson.httpStatus, 504);
+
+    const statusRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/engine/status", { headers }),
+      env,
+      dummyCtx
+    );
+    const statusJson = (await statusRes.json()) as { runtime: { cycleCount: number } };
+    assert.equal(statusJson.runtime.cycleCount, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("IsolateRateLimiter & mapWithConcurrency bound fanout cleanly", async () => {
+  const { mapWithConcurrency, linkAbortSignals } = await import("../rateLimit");
+  let active = 0;
+  let peak = 0;
+  const linked = linkAbortSignals(2000);
+  try {
+    const res = await mapWithConcurrency(
+      [1, 2, 3, 4, 5, 6, 7, 8],
+      3,
+      async (n) => {
+        active += 1;
+        if (active > peak) peak = active;
+        await new Promise((r) => setTimeout(r, 10));
+        active -= 1;
+        if (n === 4) throw new Error("isolated error");
+        return n * 10;
+      },
+      linked.signal
+    );
+    assert.ok(peak <= 3, `Expected peak <= 3, got ${peak}`);
+    assert.equal(res[3].status, "rejected");
+    assert.equal(res[0].status, "fulfilled");
+    if (res[0].status === "fulfilled") assert.equal(res[0].value, 10);
+  } finally {
+    linked.cleanup();
+  }
+});
+
+
 

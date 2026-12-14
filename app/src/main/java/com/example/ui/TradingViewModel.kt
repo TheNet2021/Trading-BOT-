@@ -106,8 +106,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -328,6 +333,9 @@ class TradingViewModel(
   private var autonomousLoopJob: Job? = null
   private var keepTrackingJob: Job? = null
   private var walletSyncJob: Job? = null
+  private var activeCycleJob: Job? = null
+  private val analysisCycleMutex = Mutex()
+  @Volatile private var isStartingEngine = false
   private val trackedLivePositions = mutableMapOf<String, TrackedLivePositionMeta>()
   private val recentlyClosedLiveKeys = mutableMapOf<String, Long>()
   private val lastKeepTrackingAdjustMs = mutableMapOf<String, Long>()
@@ -477,7 +485,9 @@ class TradingViewModel(
           autonomousLoopJob = viewModelScope.launch {
             while (isActive) {
               delay(intervalSec * 1000L)
-              if (!_isBusy.value) runAnalysisCycleInternal(false)
+              if (!_isBusy.value && !analysisCycleMutex.isLocked && !isStartingEngine) {
+                runAnalysisCycleInternal(false)
+              }
             }
           }
         }
@@ -888,11 +898,23 @@ class TradingViewModel(
     }
   }
 
+  private fun resolveMarketDataEnv(cfg: TradingConfig): String =
+    when (cfg.tradingMode) {
+      "TESTNET" -> "TESTNET"
+      "LIVE", "PAPER" -> "MAINNET"
+      else -> "MAINNET"
+    }
+
   private suspend fun resolveSymbolFiltersForEnv(env: String): Map<String, DirectBinanceFuturesClient.PublicSymbolFilterSummary> {
-    return runCatching { directBinanceClient.getAllSymbolFilters(env) }.getOrDefault(emptyMap())
+    return withTimeoutOrNull(5_000L) {
+      runCatching { directBinanceClient.getAllSymbolFilters(env) }.getOrDefault(emptyMap())
+    } ?: emptyMap()
   }
 
   private suspend fun refreshEligibilityInternal(): EligibilityReportDto? {
+    if (analysisCycleMutex.isLocked && _eligibilityReport.value != null) {
+      return _eligibilityReport.value
+    }
     val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
     val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
     val openPos = ((positionsState.value as? UiState.Success)?.data ?: emptyList()).filter { it.status == "OPEN" }
@@ -900,13 +922,9 @@ class TradingViewModel(
       openPos.map { it.symbol } +
         _futuresAccount.value?.positions?.filter { abs(it.positionAmt) > 0.0 }?.map { it.symbol }.orEmpty()
       ).distinct()
-    val binEnv = when {
-      cfg.tradingMode == "TESTNET" -> "TESTNET"
-      cfg.tradingMode == "LIVE" -> "MAINNET"
-      else -> (binanceStatusState.value as? UiState.Success)?.data?.environment?.ifBlank { "TESTNET" } ?: "TESTNET"
-    }
+    val binEnv = resolveMarketDataEnv(cfg)
     val tickerPool = (tickersState.value + explorerTickersState.value).associateBy { it.symbol.uppercase() }
-    val scanList = (listOf(_selectedSymbol.value) + cfg.watchlistPairs + explorerTickersState.value.take(6).map { it.symbol })
+    val scanList = (listOf(_selectedSymbol.value) + cfg.watchlistPairs + explorerTickersState.value.take(8).map { it.symbol })
       .map { it.uppercase() }
       .distinct()
       .take(12)
@@ -1069,7 +1087,7 @@ class TradingViewModel(
       val binEnv = when {
         requestedEnv.equals("MAINNET", ignoreCase = true) -> "MAINNET"
         requestedEnv.equals("TESTNET", ignoreCase = true) -> "TESTNET"
-        !localCreds?.environment.isNullOrBlank() -> localCreds!!.environment
+        !localCreds?.environment.isNullOrBlank() -> localCreds.environment
         !statusEnv.isNullOrBlank() -> statusEnv
         cfg?.tradingMode == "LIVE" -> "MAINNET"
         else -> "TESTNET"
@@ -1853,6 +1871,11 @@ class TradingViewModel(
   }
 
   fun startAiEngine() = viewModelScope.launch {
+    if (isStartingEngine) {
+      _actionBanner.value = "Starting AI engine, please wait..."
+      return@launch
+    }
+    isStartingEngine = true
     _isBusy.value = true
     val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
     val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
@@ -1862,13 +1885,16 @@ class TradingViewModel(
       if (cfg.tradingMode == "LIVE" && prof?.liveModeUnlocked != true) {
         throw IllegalStateException("Unlock Live Mode in Capital Management first.")
       }
+      emitLiveEvent("STARTING", "Activating Autonomous Engine", "${cfg.tradingMode} • ${cfg.futuresLeverage}x • Initializing...", "", true)
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
       val localCreds = localCredsOrNull()
       if (api != null) {
         try {
           val (b, ac) = authTokens()
           val syncDto = buildEngineConfigSyncDto(cfgOverride = cfg)
-          val startRes = api.startEngine(b, ac, StartEngineRequest(cfg.tradingMode, syncDto))
+          val startRes = withTimeout(10_000L) {
+            api.startEngine(b, ac, StartEngineRequest(cfg.tradingMode, syncDto))
+          }
           if (!startRes.started) {
             throw IllegalStateException(startRes.message.ifBlank { "Unable to start Cloudflare Worker engine." })
           }
@@ -1885,12 +1911,19 @@ class TradingViewModel(
             activeMsg
           )
           _actionBanner.value = activeMsg
-          fetchBalancesInternal(false)
-          runAnalysisCycleInternal(showBanner = true, overrideStatus = "RUNNING")
+          isStartingEngine = false
+          _isBusy.value = false
+          activeCycleJob?.cancel()
+          activeCycleJob = viewModelScope.launch {
+            withTimeoutOrNull(8_000L) { fetchBalancesInternal(false) }
+            runAnalysisCycleInternal(showBanner = true, overrideStatus = "RUNNING")
+          }
           return@launch
         } catch (workerErr: Exception) {
+          if (workerErr is CancellationException) throw workerErr
           val canFallbackDirect = (cfg.tradingMode == "PAPER" || localCreds != null) &&
-            !DirectBinanceFuturesClient.isBinanceCredentialRejection(workerErr)
+            !DirectBinanceFuturesClient.isBinanceCredentialRejection(workerErr) &&
+            !(workerErr is retrofit2.HttpException && workerErr.code() == 401)
           if (!canFallbackDirect) {
             throw workerErr
           }
@@ -1907,8 +1940,10 @@ class TradingViewModel(
         if (cfg.tradingMode == "TESTNET" && !creds.environment.equals("TESTNET", ignoreCase = true)) {
           throw IllegalStateException("Device Binance key is MAINNET. Unlock & switch to LIVE mode (or PAPER) to trade.")
         }
-        directBinanceClient.verifyAndGetAccount(creds.apiKey, creds.apiSecret, creds.environment)
-        fetchBalancesInternal(false)
+        withTimeout(10_000L) {
+          directBinanceClient.verifyAndGetAccount(creds.apiKey, creds.apiSecret, creds.environment)
+          fetchBalancesInternal(false)
+        }
       }
       val refreshedCfg = (tradingConfigState.value as? UiState.Success)?.data ?: cfg
       if (refreshedCfg.allocatedCapitalUsdt <= 0.0) {
@@ -1924,20 +1959,22 @@ class TradingViewModel(
       if (!hasFirebaseAi && !hasWorkerPath) {
         throw IllegalStateException("Configure Cloudflare Worker URL + Worker Access Token in Settings (with GEMINI_API_KEY in Cloudflare), OR bundle google-services.json.")
       }
-      val refreshRes = marketRepo.refreshTickers(refreshedCfg.watchlistPairs, false) {
-        backendFallbackPair() ?: throw IllegalStateException("No proxy")
-      }
+      val refreshRes = withTimeoutOrNull(8_000L) {
+        marketRepo.refreshTickers(refreshedCfg.watchlistPairs, false) {
+          backendFallbackPair() ?: throw IllegalStateException("No proxy")
+        }
+      } ?: Result.failure(java.net.SocketTimeoutException("Binance ticker refresh timed out"))
       if (refreshRes.isFailure && tickersState.value.isEmpty()) {
         throw refreshRes.exceptionOrNull() ?: IllegalStateException("Unable to reach Binance market feed.")
       }
       val aiModelLabel: String
       if (hasFirebaseAi) {
-        val aiHealth = aiAgent.verifyConnectivity(aiCfg.modelId)
+        val aiHealth = withTimeout(10_000L) { aiAgent.verifyConnectivity(aiCfg.modelId) }
         tradingRepo.updateAiConfig(currentUserId, aiCfg.copy(modelId = AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId), connectionStatus = if (aiHealth.ok) "CONNECTED" else "ERROR", lastLatencyMs = aiHealth.latencyMs))
         aiModelLabel = aiHealth.modelUsed
       } else {
         val (b, ac) = authTokens()
-        val wHealth = api!!.testAiAgent(b, ac)
+        val wHealth = withTimeout(10_000L) { api!!.testAiAgent(b, ac) }
         if (!wHealth.ok) {
           throw IllegalStateException(wHealth.message.ifBlank { "Cloudflare Worker Gemini AI check failed. Verify GEMINI_API_KEY in Worker Secrets." })
         }
@@ -1948,7 +1985,12 @@ class TradingViewModel(
       val activeMsg = "Direct Device + ${if (hasFirebaseAi) "Firebase" else "Worker"} AI Engine active in ${refreshedCfg.tradingMode} ($aiModelLabel)."
       tradingRepo.updateEngineState(currentUserId, "RUNNING", refreshedCfg.tradingMode, eng.allocatedUsedUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount, eng.cycleCount, activeMsg)
       _actionBanner.value = activeMsg
-      runAnalysisCycleInternal(showBanner = true, overrideStatus = "RUNNING")
+      isStartingEngine = false
+      _isBusy.value = false
+      activeCycleJob?.cancel()
+      activeCycleJob = viewModelScope.launch {
+        runAnalysisCycleInternal(showBanner = true, overrideStatus = "RUNNING")
+      }
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -1966,21 +2008,28 @@ class TradingViewModel(
         "START AI blocked: $msg".take(280)
       )
       _actionBanner.value = msg
-    } finally { _isBusy.value = false }
+    } finally {
+      isStartingEngine = false
+      _isBusy.value = false
+    }
   }
 
   fun stopAiEngine(emergency: Boolean = false) = viewModelScope.launch {
     _isBusy.value = true
     try {
+      activeCycleJob?.cancel()
+      activeCycleJob = null
       val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
       val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
       val openPos = ((positionsState.value as? UiState.Success)?.data ?: emptyList()).filter { it.status == "OPEN" }
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
       val workerMsg = if (api != null) {
-        runCatching {
-          val (b, ac) = authTokens()
-          (if (emergency) api.emergencyStop(b, ac) else api.stopEngine(b, ac)).message
-        }.getOrNull()
+        withTimeoutOrNull(8_000L) {
+          runCatching {
+            val (b, ac) = authTokens()
+            (if (emergency) api.emergencyStop(b, ac) else api.stopEngine(b, ac)).message
+          }.getOrNull()
+        }
       } else null
 
       var realized = 0.0; var remOpen = openPos.size.toLong(); var remUsed = eng.allocatedUsedUsdt
@@ -2018,8 +2067,20 @@ class TradingViewModel(
     } catch (e: Exception) { _actionBanner.value = formatNetworkThrowable(e) } finally { _isBusy.value = false }
   }
 
-  fun analyzeMarketsNow() = viewModelScope.launch { _isBusy.value = true; try { runAnalysisCycleInternal(true) } finally { _isBusy.value = false } }
+  fun analyzeMarketsNow() = viewModelScope.launch {
+    if (analysisCycleMutex.isLocked) {
+      _actionBanner.value = "Market scan already in progress..."
+      return@launch
+    }
+    _isBusy.value = true
+    try { runAnalysisCycleInternal(true) } finally { _isBusy.value = false }
+  }
+
   private suspend fun runAnalysisCycleInternal(showBanner: Boolean, overrideStatus: String? = null) {
+    if (!analysisCycleMutex.tryLock()) {
+      if (showBanner) _actionBanner.value = "Market scan already in progress..."
+      return
+    }
     try {
       val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
       val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
@@ -2037,11 +2098,7 @@ class TradingViewModel(
         true
       )
 
-      val binEnvForFilters = when {
-        cfg.tradingMode == "TESTNET" -> "TESTNET"
-        cfg.tradingMode == "LIVE" -> "MAINNET"
-        else -> (binanceStatusState.value as? UiState.Success)?.data?.environment?.ifBlank { "TESTNET" } ?: "TESTNET"
-      }
+      val binEnvForFilters = resolveMarketDataEnv(cfg)
       val liveAvailBalance = _futuresAccount.value?.availableBalance
         ?: _binanceBalances.value.find { it.asset.equals("USDT", ignoreCase = true) }?.free
       val deviceFiltersMap = resolveSymbolFiltersForEnv(binEnvForFilters)
@@ -2092,27 +2149,35 @@ class TradingViewModel(
           symbolFilters = deviceFilterDtos
         )
         runCatching {
-          val res = api.analyzeMarketsNow(b, ac, baseReq)
+          val res = withTimeout(28_000L) { api.analyzeMarketsNow(b, ac, baseReq) }
           Triple(b to ac, aiCfgReq, liveOpenSyms to res)
         }.recoverCatching { err ->
+          if (err is CancellationException && err !is TimeoutCancellationException) throw err
           if (DirectBinanceFuturesClient.isBinanceCredentialRejection(err)) throw err
           val isTokenError = err is retrofit2.HttpException && err.code() == 401
           if (isTokenError) throw err
+          // Only fall back to device snapshots when Worker hit Binance Edge WAF/geo-restriction (403/451/502/503) — NEVER on timeouts!
+          if (!DirectBinanceFuturesClient.isWorkerEdgeBlocked(err)) throw err
 
-          // Fallback: Worker Edge PoP couldn't fetch Binance market data (403/451) — collect snapshots on device and send to Worker Gemini AI!
           val (deviceSnaps, totalScanned) = buildDeviceMarketSnapshotsForWorker(cfg.watchlistPairs, scanAll)
           if (deviceSnaps.isEmpty()) throw err
-          val res = api.analyzeMarketsNow(
-            b,
-            ac,
-            baseReq.copy(
-              marketSnapshots = deviceSnaps,
-              scannedMarketsCount = totalScanned
+          val res = withTimeout(20_000L) {
+            api.analyzeMarketsNow(
+              b,
+              ac,
+              baseReq.copy(
+                marketSnapshots = deviceSnaps,
+                scannedMarketsCount = totalScanned
+              )
             )
-          )
+          }
           Triple(b to ac, aiCfgReq, liveOpenSyms to res)
         }.onFailure { err ->
-          if (!(AutonomousAiAgent.isFirebaseAiAvailable() && !DirectBinanceFuturesClient.isBinanceCredentialRejection(err))) {
+          val allowFirebaseFallback = AutonomousAiAgent.isFirebaseAiAvailable() &&
+            !DirectBinanceFuturesClient.isBinanceCredentialRejection(err) &&
+            !DirectBinanceFuturesClient.isTimeoutError(err) &&
+            !(err is retrofit2.HttpException && err.code() == 401)
+          if (!allowFirebaseFallback) {
             throw err
           }
         }.getOrNull()
@@ -2727,9 +2792,21 @@ class TradingViewModel(
         emitLiveEvent("BLOCKED", "${prop.action} ${cand.symbol} Not Executed", statusMsg, cand.symbol, false)
       }
       if (showBanner) _actionBanner.value = "${prop.action} ${cand.symbol} (${lev}x) — ${if (finalApproved) risk.reason else rejectionMsg}"
-    } catch (e: CancellationException) { throw e } catch (e: Exception) {
-      emitLiveEvent("BLOCKED", "Cycle Warning", formatNetworkThrowable(e), "", false)
-      if (showBanner) _actionBanner.value = formatNetworkThrowable(e)
+    } catch (e: CancellationException) {
+      if (e is TimeoutCancellationException) {
+        val msg = formatNetworkThrowable(e)
+        emitLiveEvent("BLOCKED", "Cycle Timeout", msg, "", false)
+        if (showBanner) _actionBanner.value = msg
+      } else {
+        throw e
+      }
+    } catch (e: Exception) {
+      val msg = formatNetworkThrowable(e)
+      val title = if (DirectBinanceFuturesClient.isTimeoutError(e)) "Cycle Timeout" else "Cycle Warning"
+      emitLiveEvent("BLOCKED", title, msg, "", false)
+      if (showBanner) _actionBanner.value = msg
+    } finally {
+      if (analysisCycleMutex.isLocked) analysisCycleMutex.unlock()
     }
   }
 
@@ -2738,7 +2815,9 @@ class TradingViewModel(
     scanAll: Boolean
   ): Pair<List<BackendTechnicalSnapshotDto>, Int> {
     val allTickers = if (scanAll) {
-      explorerTickersState.value.ifEmpty { marketRepo.fetchExplorerMarkets().getOrElse { emptyList() } }
+      explorerTickersState.value.ifEmpty {
+        withTimeoutOrNull(5_000L) { marketRepo.fetchExplorerMarkets().getOrNull() } ?: emptyList()
+      }
     } else emptyList()
     val scannedTotal = if (allTickers.isNotEmpty()) allTickers.size else watchlist.size
     val symbolsPool = if (scanAll && allTickers.isNotEmpty()) {
@@ -2746,58 +2825,99 @@ class TradingViewModel(
         .filter { it.quoteVolume >= 10_000_000.0 && (it.symbol.endsWith("USDT") || it.symbol.endsWith("USDC")) }
         .sortedByDescending { abs(it.priceChangePercent) * kotlin.math.ln(it.quoteVolume.coerceAtLeast(1.0)) }
         .map { it.symbol }
-      (listOf(_selectedSymbol.value) + watchlist + liquid).distinct().take(12)
+      (listOf(_selectedSymbol.value) + watchlist + liquid).distinct().take(8)
     } else {
       (listOf(_selectedSymbol.value) + watchlist).distinct().take(6)
     }
     val tickerBySym = (allTickers + tickersState.value).associateBy { it.symbol }
     val fundingBySym = fundingRatesState.value.associate { it.symbol to it.fundingRatePct }
+    val sem = Semaphore(4)
 
-    val initial = coroutineScope {
-      symbolsPool.map { sym ->
-        async {
-          val bars = marketRepo.fetchKlines(sym, "1h", 80, false).getOrNull()?.takeIf { it.size >= 25 }
-            ?: return@async null
-          sym to TechnicalIndicators.analyze(sym, bars)
-        }
-      }.awaitAll().filterNotNull()
-    }
-    val top6 = initial.sortedByDescending { abs(it.second.quantScore) }.take(6)
-    val snapshots = coroutineScope {
-      top6.map { (sym, snap) ->
-        async {
-          val htfBias = marketRepo.fetchKlines(sym, "4h", 60, false).getOrNull()
-            ?.takeIf { it.size >= 25 }
-            ?.let { TechnicalIndicators.analyze(sym, it).trendBias } ?: "NEUTRAL"
-          val t = tickerBySym[sym]
-          BackendTechnicalSnapshotDto(
-            symbol = sym,
-            lastPrice = t?.lastPrice ?: snap.lastPrice,
-            change24hPct = t?.priceChangePercent ?: 0.0,
-            quoteVolume24h = t?.quoteVolume ?: 0.0,
-            rsi14 = snap.rsi14,
-            ema9 = snap.ema9,
-            ema21 = snap.ema21,
-            ema50 = snap.ema50,
-            macdLine = snap.macdLine,
-            macdSignal = snap.macdSignal,
-            atr14 = snap.atr14,
-            atrPct = snap.atrPct,
-            adx14 = snap.adx14,
-            vwap = snap.vwap,
-            vwapDistancePct = snap.vwapDistancePct,
-            bbPercentB = snap.bbPercentB,
-            emaAlignment = snap.emaAlignment,
-            recentSupport = snap.recentSupport,
-            recentResistance = snap.recentResistance,
-            volumeSurgeRatio = snap.volumeRatio,
-            trendBias = snap.trendBias,
-            htfTrendBias = htfBias,
-            fundingRatePct = fundingBySym[sym] ?: 0.0,
-            quantScore = snap.quantScore
-          )
-        }
-      }.awaitAll()
+    val initial = withTimeoutOrNull(8_000L) {
+      coroutineScope {
+        symbolsPool.map { sym ->
+          async {
+            sem.withPermit {
+              val bars = withTimeoutOrNull(4_000L) {
+                marketRepo.fetchKlines(sym, "1h", 80, false).getOrNull()
+              }?.takeIf { it.size >= 25 } ?: return@async null
+              sym to TechnicalIndicators.analyze(sym, bars)
+            }
+          }
+        }.awaitAll().filterNotNull()
+      }
+    } ?: emptyList()
+    if (initial.isEmpty()) return emptyList<BackendTechnicalSnapshotDto>() to scannedTotal
+
+    val topFinalists = initial.sortedByDescending { abs(it.second.quantScore) }.take(4)
+    val snapshots = withTimeoutOrNull(5_000L) {
+      coroutineScope {
+        topFinalists.map { (sym, snap) ->
+          async {
+            sem.withPermit {
+              val htfBias = withTimeoutOrNull(3_000L) {
+                marketRepo.fetchKlines(sym, "4h", 60, false).getOrNull()
+              }?.takeIf { it.size >= 25 }
+                ?.let { TechnicalIndicators.analyze(sym, it).trendBias } ?: "NEUTRAL"
+              val t = tickerBySym[sym]
+              BackendTechnicalSnapshotDto(
+                symbol = sym,
+                lastPrice = t?.lastPrice ?: snap.lastPrice,
+                change24hPct = t?.priceChangePercent ?: 0.0,
+                quoteVolume24h = t?.quoteVolume ?: 0.0,
+                rsi14 = snap.rsi14,
+                ema9 = snap.ema9,
+                ema21 = snap.ema21,
+                ema50 = snap.ema50,
+                macdLine = snap.macdLine,
+                macdSignal = snap.macdSignal,
+                atr14 = snap.atr14,
+                atrPct = snap.atrPct,
+                adx14 = snap.adx14,
+                vwap = snap.vwap,
+                vwapDistancePct = snap.vwapDistancePct,
+                bbPercentB = snap.bbPercentB,
+                emaAlignment = snap.emaAlignment,
+                recentSupport = snap.recentSupport,
+                recentResistance = snap.recentResistance,
+                volumeSurgeRatio = snap.volumeRatio,
+                trendBias = snap.trendBias,
+                htfTrendBias = htfBias,
+                fundingRatePct = fundingBySym[sym] ?: 0.0,
+                quantScore = snap.quantScore
+              )
+            }
+          }
+        }.awaitAll()
+      }
+    } ?: topFinalists.map { (sym, snap) ->
+      val t = tickerBySym[sym]
+      BackendTechnicalSnapshotDto(
+        symbol = sym,
+        lastPrice = t?.lastPrice ?: snap.lastPrice,
+        change24hPct = t?.priceChangePercent ?: 0.0,
+        quoteVolume24h = t?.quoteVolume ?: 0.0,
+        rsi14 = snap.rsi14,
+        ema9 = snap.ema9,
+        ema21 = snap.ema21,
+        ema50 = snap.ema50,
+        macdLine = snap.macdLine,
+        macdSignal = snap.macdSignal,
+        atr14 = snap.atr14,
+        atrPct = snap.atrPct,
+        adx14 = snap.adx14,
+        vwap = snap.vwap,
+        vwapDistancePct = snap.vwapDistancePct,
+        bbPercentB = snap.bbPercentB,
+        emaAlignment = snap.emaAlignment,
+        recentSupport = snap.recentSupport,
+        recentResistance = snap.recentResistance,
+        volumeSurgeRatio = snap.volumeRatio,
+        trendBias = snap.trendBias,
+        htfTrendBias = "NEUTRAL",
+        fundingRatePct = fundingBySym[sym] ?: 0.0,
+        quantScore = snap.quantScore
+      )
     }
     return snapshots to scannedTotal
   }

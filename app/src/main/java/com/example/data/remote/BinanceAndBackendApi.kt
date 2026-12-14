@@ -4,6 +4,7 @@ import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.Dns
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -710,7 +711,8 @@ data class AnalyzeMarketsResponse(
   val effectiveLeverage: Int = 5,
   val scannedMarketsCount: Int = 0,
   val deepAnalyzedCount: Int = 0,
-  val eligibilityReport: EligibilityReportDto? = null
+  val eligibilityReport: EligibilityReportDto? = null,
+  val cycleDurationMs: Long = 0L
 )
 
 @JsonClass(generateAdapter = true)
@@ -1037,9 +1039,43 @@ object NetworkFactory {
 
   private val okHttp: OkHttpClient = OkHttpClient.Builder()
     .dns(ipv4FirstDns)
-    .connectTimeout(6, TimeUnit.SECONDS)
-    .readTimeout(20, TimeUnit.SECONDS)
+    .connectTimeout(5, TimeUnit.SECONDS)
+    .readTimeout(10, TimeUnit.SECONDS)
+    .writeTimeout(10, TimeUnit.SECONDS)
+    .callTimeout(14, TimeUnit.SECONDS)
     .pingInterval(20, TimeUnit.SECONDS)
+    .addInterceptor(
+      HttpLoggingInterceptor().apply {
+        level = HttpLoggingInterceptor.Level.BASIC
+      }
+    )
+    .build()
+
+  private val endpointTimeoutInterceptor = Interceptor { chain ->
+    val req = chain.request()
+    val path = req.url.encodedPath
+    val isSlowAiEndpoint =
+      path.endsWith("/api/v1/ai/analyze-now") ||
+        path.endsWith("/api/v1/ai/vision") ||
+        path.endsWith("/api/v1/ai/chat") ||
+        path.endsWith("/api/v1/analytics/walk-forward")
+    val readMs = if (isSlowAiEndpoint) 28_000 else 12_000
+    val writeMs = if (isSlowAiEndpoint) 15_000 else 10_000
+    val callSec = if (isSlowAiEndpoint) 32L else 16L
+    runCatching { chain.call().timeout().timeout(callSec, TimeUnit.SECONDS) }
+    chain
+      .withConnectTimeout(5_000, TimeUnit.MILLISECONDS)
+      .withReadTimeout(readMs, TimeUnit.MILLISECONDS)
+      .withWriteTimeout(writeMs, TimeUnit.MILLISECONDS)
+      .proceed(req)
+  }
+
+  private val backendOkHttp: OkHttpClient = OkHttpClient.Builder()
+    .dns(ipv4FirstDns)
+    .connectTimeout(5, TimeUnit.SECONDS)
+    .readTimeout(12, TimeUnit.SECONDS)
+    .writeTimeout(10, TimeUnit.SECONDS)
+    .addInterceptor(endpointTimeoutInterceptor)
     .addInterceptor(
       HttpLoggingInterceptor().apply {
         level = HttpLoggingInterceptor.Level.BASIC
@@ -1071,7 +1107,7 @@ object NetworkFactory {
     if (!clean.startsWith("https://") && !clean.startsWith("http://10.0.2.2")) return null
     return Retrofit.Builder()
       .baseUrl(clean)
-      .client(okHttp)
+      .client(backendOkHttp)
       .addConverterFactory(MoshiConverterFactory.create(moshi))
       .build()
       .create(NemotradeBackendApi::class.java)

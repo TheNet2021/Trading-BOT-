@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -195,6 +196,13 @@ class MarketDataRepository(
   private val _lastFeedError = MutableStateFlow<String?>(null)
   val lastFeedError = _lastFeedError.asStateFlow()
 
+  private data class CachedKlinesEntry(
+    val candles: List<CandleBar>,
+    val cachedAtMs: Long
+  )
+
+  private val klinesCache = ConcurrentHashMap<String, CachedKlinesEntry>()
+
   @Volatile
   private var lastRoomFlushMs = 0L
 
@@ -302,7 +310,8 @@ class MarketDataRepository(
     var lastException: Exception? = null
     for ((host, api) in NetworkFactory.publicFuturesApis(testnet = testnet)) {
       try {
-        val dtos = api.getAllTickers24h()
+        val dtos = withTimeoutOrNull(4_500L) { api.getAllTickers24h() }
+          ?: throw java.net.SocketTimeoutException("Binance ticker request timed out on $host")
         val now = System.currentTimeMillis()
         val entities = dtos
           .filter { wantedSet.contains(it.symbol.uppercase()) }
@@ -380,10 +389,12 @@ class MarketDataRepository(
     backendFallback: (suspend () -> Pair<NemotradeBackendApi, Pair<String, String?>>)? = null
   ): Result<List<CachedTickerEntity>> {
     var lastException: Exception? = null
-    for ((_, api) in NetworkFactory.publicFuturesApis(testnet = false)) {
+    for ((host, api) in NetworkFactory.publicFuturesApis(testnet = false)) {
       try {
         val now = System.currentTimeMillis()
-        val topUsdt = api.getAllTickers24h()
+        val rawTickers = withTimeoutOrNull(5_000L) { api.getAllTickers24h() }
+          ?: throw java.net.SocketTimeoutException("Binance explorer request timed out on $host")
+        val topUsdt = rawTickers
           .asSequence()
           .filter { it.symbol.endsWith("USDT") && !it.symbol.contains("_") }
           .mapNotNull { dto ->
@@ -577,10 +588,17 @@ class MarketDataRepository(
     testnet: Boolean = false,
     backendFallback: (suspend () -> Pair<NemotradeBackendApi, Pair<String, String?>>)? = null
   ): Result<List<CandleBar>> {
+    val cleanSymbol = symbol.trim().uppercase()
+    val cacheKey = "$cleanSymbol:$interval:$limit:$testnet"
+    val cached = klinesCache[cacheKey]
+    if (cached != null && System.currentTimeMillis() - cached.cachedAtMs < 15_000L && cached.candles.isNotEmpty()) {
+      return Result.success(cached.candles)
+    }
     var lastException: Exception? = null
     for ((host, api) in NetworkFactory.publicFuturesApis(testnet = testnet)) {
       try {
-        val raw = api.getKlines(symbol, interval, limit)
+        val raw = withTimeoutOrNull(4_000L) { api.getKlines(cleanSymbol, interval, limit) }
+          ?: throw java.net.SocketTimeoutException("Klines timed out for $cleanSymbol on $host")
         val candles = raw.mapNotNull { row ->
           if (row.size < 6) return@mapNotNull null
           val openTime = (row[0] as? Number)?.toLong() ?: row[0].toString().toLongOrNull() ?: 0L
@@ -590,6 +608,9 @@ class MarketDataRepository(
           val close = row[4].toString().toDoubleOrNull() ?: 0.0
           val volume = row[5].toString().toDoubleOrNull() ?: 0.0
           CandleBar(openTime, open, high, low, close, volume)
+        }
+        if (candles.isNotEmpty()) {
+          klinesCache[cacheKey] = CachedKlinesEntry(candles, System.currentTimeMillis())
         }
         if (!_isWebSocketConnected.value) {
           _activeFeedHost.value = host.removePrefix("https://").trimEnd('/')
@@ -608,17 +629,22 @@ class MarketDataRepository(
     if (backendFallback != null) {
       try {
         val (backendApi, tokens) = backendFallback()
-        val res = backendApi.getMarketKlines(
-          bearer = tokens.first,
-          appCheck = tokens.second,
-          symbol = symbol,
-          interval = interval,
-          limit = limit,
-          env = if (testnet) "TESTNET" else "MAINNET",
-          market = "FUTURES"
-        )
+        val res = withTimeoutOrNull(5_000L) {
+          backendApi.getMarketKlines(
+            bearer = tokens.first,
+            appCheck = tokens.second,
+            symbol = cleanSymbol,
+            interval = interval,
+            limit = limit,
+            env = if (testnet) "TESTNET" else "MAINNET",
+            market = "FUTURES"
+          )
+        } ?: throw java.net.SocketTimeoutException("Worker proxy klines timed out for $cleanSymbol")
         val candles = res.candles.map { c ->
           CandleBar(c.openTime, c.open, c.high, c.low, c.close, c.volume)
+        }
+        if (candles.isNotEmpty()) {
+          klinesCache[cacheKey] = CachedKlinesEntry(candles, System.currentTimeMillis())
         }
         _activeFeedHost.value = "cloud-futures-proxy"
         _lastFeedError.value = null

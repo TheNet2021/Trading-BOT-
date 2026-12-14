@@ -66,6 +66,14 @@ fun <T> Flow<T>.toUiState(scope: CoroutineScope, tag: String): StateFlow<UiState
 }
 
 fun formatNetworkThrowable(t: Throwable): String {
+  if (t is java.net.SocketTimeoutException || t is kotlinx.coroutines.TimeoutCancellationException) {
+    val detail = t.message?.takeIf { it.isNotBlank() && !it.equals("timeout", ignoreCase = true) }
+      ?: "deadline exceeded"
+    return "Request timed out ($detail). Check connection or retry Scan."
+  }
+  if (t is java.net.UnknownHostException || t is java.net.ConnectException) {
+    return "Network unreachable (${t.javaClass.simpleName}): check internet connection."
+  }
   if (t is HttpException) {
     val code = t.code()
     var component = ""
@@ -106,6 +114,13 @@ fun formatNetworkThrowable(t: Throwable): String {
     } catch (_: Exception) {
       ""
     }
+    if (code == 504 || component.contains("TIMEOUT", ignoreCase = true)) {
+      val timeoutDetail = errText.ifBlank { "Worker or Gemini AI scan exceeded deadline" }
+      val actionNote = recommendedAction.takeIf { it.isNotBlank() && !timeoutDetail.contains(it, ignoreCase = true) }
+        ?.let { " — $it" }
+        .orEmpty()
+      return "HTTP 504 Timeout: $timeoutDetail$actionNote"
+    }
     if (code == 451 || errText.contains("451") || errText.contains("restricted location", ignoreCase = true)) {
       return "Binance HTTP 451: Your Cloudflare Worker edge PoP is in a geo-restricted location. Reconnect your Binance key in Binance Connection to enable direct device bypass."
     }
@@ -128,6 +143,9 @@ fun formatNetworkThrowable(t: Throwable): String {
     return if (errText.isNotBlank()) "HTTP $code: $errText$metaSuffix" else "HTTP $code error from server$metaSuffix"
   }
   val msg = t.localizedMessage ?: t.message ?: "Unexpected error"
+  if (msg.equals("timeout", ignoreCase = true)) {
+    return "Request timed out waiting for server response. Retry Scan."
+  }
   if (msg.contains("451")) {
     return "Binance HTTP 451: Geo-restricted edge region. Use Futures Testnet or inspect Binance Diagnostics in Settings."
   }

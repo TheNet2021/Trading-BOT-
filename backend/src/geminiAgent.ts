@@ -172,11 +172,12 @@ export class GeminiAgentClient {
     return Array.from(new Set(ordered));
   }
 
-  private static thinkingConfigFor(modelName: string, preferMinimal = false): Record<string, unknown> {
+  private static thinkingConfigFor(modelName: string): Record<string, unknown> {
     if (modelName.startsWith("gemini-2.5")) {
       return { thinkingBudget: 0 };
     }
-    const level = preferMinimal || modelName === "gemini-3.5-flash-lite" ? "MINIMAL" : "LOW";
+    // Only gemini-3.5-flash-lite supports MINIMAL; gemini-3.8-flash, gemini-4-hydrogen, and gemini-4-argon require LOW+.
+    const level = modelName === "gemini-3.5-flash-lite" ? "MINIMAL" : "LOW";
     return { thinkingLevel: level };
   }
 
@@ -194,7 +195,7 @@ export class GeminiAgentClient {
     responseMimeType?: string,
     historyContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [],
     externalSignal?: AbortSignal,
-    preferMinimalThinking = false
+    omitThinkingConfig = false
   ): Promise<{ text: string; status: number }> {
     const linked = linkAbortSignals(timeoutMs, externalSignal);
     try {
@@ -205,8 +206,10 @@ export class GeminiAgentClient {
       const generationConfig: Record<string, unknown> = {
         temperature,
         maxOutputTokens,
-        thinkingConfig: GeminiAgentClient.thinkingConfigFor(modelName, preferMinimalThinking),
       };
+      if (!omitThinkingConfig) {
+        generationConfig.thinkingConfig = GeminiAgentClient.thinkingConfigFor(modelName);
+      }
       if (responseMimeType) {
         generationConfig.responseMimeType = responseMimeType;
       }
@@ -225,7 +228,30 @@ export class GeminiAgentClient {
       if (!res.ok) {
         const errText = await res.text();
         const summary = parseGeminiApiErrorSummary(res.status, errText);
-        const transient = GeminiAgentClient.isTransientHttpStatus(res.status) || res.status === 404;
+        if (
+          res.status === 400 &&
+          !omitThinkingConfig &&
+          summary.toLowerCase().includes("thinking") &&
+          !externalSignal?.aborted &&
+          !linked.didTimeout()
+        ) {
+          linked.cleanup();
+          return await this.callGenerateContent(
+            modelName,
+            systemInstruction,
+            parts,
+            temperature,
+            maxOutputTokens,
+            Math.max(1_500, timeoutMs),
+            responseMimeType,
+            historyContents,
+            externalSignal,
+            true
+          );
+        }
+        const isRecoverableThinking400 = res.status === 400 && summary.toLowerCase().includes("thinking");
+        const transient =
+          GeminiAgentClient.isTransientHttpStatus(res.status) || res.status === 404 || isRecoverableThinking400;
         throw new GeminiUpstreamError(
           `Gemini API HTTP ${res.status} (${modelName}): ${summary}`,
           res.status,
@@ -300,7 +326,7 @@ export class GeminiAgentClient {
           responseMimeType,
           historyContents,
           budgetOpts.signal,
-          (budgetOpts.preferMinimalThinking ?? false) || i > 0
+          false
         );
         return { text: res.text, modelUsed: modelName, latencyMs: Date.now() - start };
       } catch (err) {
@@ -317,7 +343,7 @@ export class GeminiAgentClient {
           } else if (!lastUpstreamError) {
             lastUpstreamError = err;
           }
-          if (!err.transient || err.upstreamStatus === 401 || err.upstreamStatus === 403 || err.upstreamStatus === 400) {
+          if (!err.transient || err.upstreamStatus === 401 || err.upstreamStatus === 403) {
             throw err;
           }
         } else if (!(err instanceof GeminiTimeoutError) && !(err instanceof Error && err.name === "AbortError")) {
@@ -358,7 +384,7 @@ export class GeminiAgentClient {
             responseMimeType,
             historyContents,
             budgetOpts.signal,
-            true
+            false
           );
           return { text: retryRes.text, modelUsed: retryModel, latencyMs: Date.now() - start };
         } catch (retryErr) {

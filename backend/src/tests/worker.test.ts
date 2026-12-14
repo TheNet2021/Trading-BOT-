@@ -2063,6 +2063,107 @@ test("Worker /api/v1/ai/analyze-now returns HTTP 503 GEMINI_AI_UNAVAILABLE (neve
   }
 });
 
+test("GeminiAgentClient uses LOW thinkingLevel for gemini-3.8-flash and recovers cleanly from thinking-level 400", async () => {
+  const originalFetch = globalThis.fetch;
+  const seenThinkingConfigs: Array<{ model: string; thinkingConfig: unknown }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const match = url.match(/\/models\/([^:]+):generateContent/);
+    const modelName = match?.[1] || "unknown";
+    const parsedBody = init?.body ? (JSON.parse(String(init.body)) as { generationConfig?: { thinkingConfig?: unknown } }) : {};
+    const thinkingConfig = parsedBody.generationConfig?.thinkingConfig;
+    seenThinkingConfigs.push({ model: modelName, thinkingConfig });
+
+    if (modelName === "gemini-4-hydrogen") {
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 503,
+            message: "This model is currently experiencing high demand.",
+            status: "UNAVAILABLE",
+          },
+        }),
+        { status: 503, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    if (modelName === "gemini-3.8-flash" && thinkingConfig !== undefined) {
+      assert.deepEqual(thinkingConfig, { thinkingLevel: "LOW" });
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 400,
+            message: "Thinking level LOW is not supported for this model.",
+            status: "INVALID_ARGUMENT",
+          },
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    action: "NO_TRADE",
+                    symbol: "BNBUSDT",
+                    confidence: 0.4,
+                    entryPrice: 445.0,
+                    stopLoss: 438.0,
+                    takeProfit: 460.0,
+                    positionFraction: 0.0,
+                    setupType: "NONE",
+                    recommendedLeverage: 5,
+                    technicalSummary: "Range",
+                    reasoning: "Wait.",
+                    rejectedPairs: ["BNBUSDT"],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const agent = new GeminiAgentClient(
+      "test-gemini-key-1234",
+      "https://generativelanguage.googleapis.com/v1beta",
+      "gemini-4-hydrogen"
+    );
+    const snap = buildTechnicalSnapshot("BNBUSDT", makeCandles(80, 445), 1.4, 700_000_000);
+    const res = await agent.analyzeMarkets({
+      snapshots: [snap],
+      allocatedCapitalUsdt: 10,
+      usedCapitalUsdt: 0,
+      openPositionSymbols: [],
+      recentPerformanceSummary: "",
+      minConfidence: 0.7,
+      minRiskRewardRatio: 1.5,
+      allowNoTrade: true,
+      futuresLeverage: 5,
+      deadlineMs: 12_000,
+    });
+    assert.equal(res.modelUsed, "gemini-3.8-flash");
+    assert.deepEqual(seenThinkingConfigs, [
+      { model: "gemini-4-hydrogen", thinkingConfig: { thinkingLevel: "LOW" } },
+      { model: "gemini-3.8-flash", thinkingConfig: { thinkingLevel: "LOW" } },
+      { model: "gemini-3.8-flash", thinkingConfig: undefined },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
 
 
 

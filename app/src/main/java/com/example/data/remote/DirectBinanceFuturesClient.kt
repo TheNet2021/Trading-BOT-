@@ -1436,8 +1436,33 @@ class DirectBinanceFuturesClient {
       return false
     }
 
+    fun isGeminiAiError(t: Throwable): Boolean {
+      var cur: Throwable? = t
+      while (cur != null) {
+        val rawBody = if (cur is retrofit2.HttpException) {
+          runCatching {
+            cur.response()?.errorBody()?.source()?.let { src ->
+              src.peek().readUtf8()
+            }.orEmpty()
+          }.getOrDefault("")
+        } else ""
+        val combined = "${cur.message.orEmpty()} $rawBody"
+        if (combined.contains("GEMINI_AI_", ignoreCase = true) ||
+          combined.contains("GEMINI_API_KEY", ignoreCase = true) ||
+          combined.contains("Gemini API HTTP", ignoreCase = true) ||
+          combined.contains("Gemini AI", ignoreCase = true) ||
+          combined.contains("experiencing high demand", ignoreCase = true) ||
+          combined.contains("generativelanguage.googleapis.com", ignoreCase = true)
+        ) {
+          return true
+        }
+        cur = cur.cause
+      }
+      return false
+    }
+
     fun isWorkerEdgeBlocked(t: Throwable): Boolean {
-      if (isBinanceCredentialRejection(t) || isTimeoutError(t)) {
+      if (isBinanceCredentialRejection(t) || isTimeoutError(t) || isGeminiAiError(t)) {
         return false
       }
       if (t is retrofit2.HttpException) {

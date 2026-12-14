@@ -121,6 +121,18 @@ fun formatNetworkThrowable(t: Throwable): String {
         .orEmpty()
       return "HTTP 504 Timeout: $timeoutDetail$actionNote"
     }
+    if (component == "GEMINI_AI_UNAVAILABLE" ||
+      code == 503 && errText.contains("Gemini", ignoreCase = true) ||
+      errText.contains("Gemini API HTTP 503", ignoreCase = true) ||
+      errText.contains("experiencing high demand", ignoreCase = true)
+    ) {
+      return "Gemini AI temporarily overloaded (HTTP 503 high demand). Retrying across backup models failed — please retry in a few seconds or switch preferred model in AI Agent Config."
+    }
+    if (component == "GEMINI_AI_RATE_LIMITED" ||
+      (code == 429 && errText.contains("Gemini", ignoreCase = true))
+    ) {
+      return "Gemini AI rate limit reached (HTTP 429). Wait a few seconds before retrying."
+    }
     if (code == 451 || errText.contains("451") || errText.contains("restricted location", ignoreCase = true)) {
       return "Binance HTTP 451: Your Cloudflare Worker edge PoP is in a geo-restricted location. Reconnect your Binance key in Binance Connection to enable direct device bypass."
     }

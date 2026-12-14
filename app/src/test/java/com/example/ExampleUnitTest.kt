@@ -880,6 +880,42 @@ class ExampleUnitTest {
     assertFalse(DirectBinanceFuturesClient.isTimeoutError(connectEx))
     assertTrue(com.example.ui.formatNetworkThrowable(connectEx).contains("Network unreachable"))
   }
+
+  @Test
+  fun `gemini 503 high demand wrapped as 502 or 503 is never treated as Binance Edge WAF`() {
+    val wrapped502 = retrofit2.HttpException(
+      retrofit2.Response.error<String>(
+        502,
+        okhttp3.ResponseBody.create(
+          null,
+          """{"error":"Gemini API HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary.","component":"WORKER_RUNTIME","httpStatus":502,"wafBlocked":false}"""
+        )
+      )
+    )
+    assertTrue(DirectBinanceFuturesClient.isGeminiAiError(wrapped502))
+    assertFalse(DirectBinanceFuturesClient.isWorkerEdgeBlocked(wrapped502))
+    val formatted502 = com.example.ui.formatNetworkThrowable(wrapped502)
+    assertTrue(formatted502.contains("HTTP 503 high demand"))
+    assertFalse(formatted502.contains("Edge WAF", ignoreCase = true))
+
+    val clean503 = retrofit2.HttpException(
+      retrofit2.Response.error<String>(
+        503,
+        okhttp3.ResponseBody.create(
+          null,
+          """{"error":"Gemini AI temporarily overloaded (HTTP 503 across gemini-4-hydrogen, gemini-3.8-flash)","component":"GEMINI_AI_UNAVAILABLE","httpStatus":503,"wafBlocked":false}"""
+        )
+      )
+    )
+    assertTrue(DirectBinanceFuturesClient.isGeminiAiError(clean503))
+    assertFalse(DirectBinanceFuturesClient.isWorkerEdgeBlocked(clean503))
+    assertTrue(com.example.ui.formatNetworkThrowable(clean503).contains("HTTP 503 high demand"))
+
+    val chain = AutonomousAiAgent.buildFailoverChain("gemini-3.5-flash-lite")
+    assertEquals("gemini-3.5-flash-lite", chain.first())
+    assertTrue(chain.containsAll(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon")))
+  }
 }
+
 
 

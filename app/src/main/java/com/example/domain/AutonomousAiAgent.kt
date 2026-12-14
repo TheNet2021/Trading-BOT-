@@ -137,6 +137,16 @@ class AutonomousAiAgent {
       }
     }
 
+    fun buildFailoverChain(primaryModel: String): List<String> {
+      return listOf(
+        sanitizeSupportedModel(primaryModel),
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-4-argon",
+        "gemini-4-hydrogen"
+      ).distinct()
+    }
+
     private fun thinkingLevelFor(modelName: String): ThinkingLevel {
       return when (modelName) {
         "gemini-3.5-flash-lite" -> ThinkingLevel.MINIMAL
@@ -339,35 +349,45 @@ class AutonomousAiAgent {
   }
 
   private suspend fun <T> runWithFallback(
-    primary: GenerativeModel,
-    fallback: GenerativeModel,
     primaryName: String,
+    modelForName: (String) -> GenerativeModel,
     block: suspend (GenerativeModel, String) -> T
   ): T {
-    if (primaryName == FALLBACK_MODEL) {
-      return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, FALLBACK_MODEL) }
+    val chain = buildFailoverChain(primaryName)
+    var lastTransient: Exception? = null
+    for ((idx, modelName) in chain.withIndex()) {
+      val timeoutMs = if (idx == 0) PRIMARY_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
+      try {
+        return withTimeout(timeoutMs) { block(modelForName(modelName), modelName) }
+      } catch (e: TimeoutCancellationException) {
+        currentCoroutineContext().ensureActive()
+        lastTransient = e
+        Log.w(TAG, "Model $modelName timed out after ${timeoutMs}ms; trying next fallback", e)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        if (!isTransientAiFailure(e)) throw e
+        lastTransient = e
+        Log.w(TAG, "Model $modelName hit transient error (${e.message}); trying next fallback", e)
+      }
     }
-    try {
-      return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary, primaryName) }
-    } catch (e: TimeoutCancellationException) {
-      currentCoroutineContext().ensureActive()
-      Log.w(TAG, "Primary model $primaryName timed out after ${PRIMARY_TIMEOUT_MS}ms; failing over to $FALLBACK_MODEL", e)
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Exception) {
-      if (!isTransientAiFailure(e)) throw e
-      Log.w(TAG, "Primary model $primaryName hit transient error; failing over to $FALLBACK_MODEL", e)
-    }
-    return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, FALLBACK_MODEL) }
+    throw lastTransient ?: IllegalStateException("All Gemini models failed temporarily.")
   }
 
   suspend fun verifyConnectivity(configuredModel: String): AiConnectivityResult {
     val primaryName = sanitizeSupportedModel(configuredModel)
     val start = System.currentTimeMillis()
-    val pingPrimary = if (primaryName == DEFAULT_PRIMARY_MODEL) primaryPingModel else createPingModel(primaryName)
-    val pingFallback = fallbackPingModel
 
-    val (modelUsed, raw) = runWithFallback(pingPrimary, pingFallback, primaryName) { model, name ->
+    val (modelUsed, raw) = runWithFallback(
+      primaryName = primaryName,
+      modelForName = { name ->
+        when (name) {
+          DEFAULT_PRIMARY_MODEL -> primaryPingModel
+          FALLBACK_MODEL -> fallbackPingModel
+          else -> createPingModel(name)
+        }
+      }
+    ) { model, name ->
       val buf = StringBuilder()
       model.generateContentStream("Confirm readiness for autonomous Binance USD-M Futures analysis.").collect { chunk ->
         buf.append(chunk.text.orEmpty())
@@ -418,7 +438,16 @@ class AutonomousAiAgent {
     }
 
     val start = System.currentTimeMillis()
-    val (modelUsed, jsonText) = runWithFallback(primary, fallbackChartModel, primaryName) { model, usedName ->
+    val (modelUsed, jsonText) = runWithFallback(
+      primaryName = primaryName,
+      modelForName = { name ->
+        when (name) {
+          DEFAULT_PRIMARY_MODEL -> primaryChartModel
+          FALLBACK_MODEL -> fallbackChartModel
+          else -> createChartVisionModel(name)
+        }
+      }
+    ) { model, usedName ->
       val buf = StringBuilder()
       model.generateContentStream(prompt).collect { chunk ->
         buf.append(chunk.text.orEmpty())
@@ -630,7 +659,17 @@ class AutonomousAiAgent {
     val prompt = "Analyze the multi-timeframe Binance USD-M Perpetual Futures telemetry below (max ${safeLev}x isolated). Propose LONG (SL < Entry < TP), SHORT (TP < Entry < SL), or NO_TRADE. Weigh higherTimeframeBias, EMA alignment, ADX(14), VWAP distance %, MACD histogram, RSI, Bollinger %B, Quant Score (-100..+100), and Funding Rate.\n$payload"
 
     val start = System.currentTimeMillis()
-    val (modelUsed, jsonText) = runWithFallback(primary, fallback, primaryName) { model, usedName ->
+    val (modelUsed, jsonText) = runWithFallback(
+      primaryName = primaryName,
+      modelForName = { name ->
+        when {
+          name == DEFAULT_PRIMARY_MODEL && temperature == 0.2 -> primaryStructuredModel
+          name == FALLBACK_MODEL && temperature == 0.2 -> fallbackStructuredModel
+          name == primaryName -> primary
+          else -> createStructuredModel(name, temperature.toFloat())
+        }
+      }
+    ) { model, usedName ->
       val buffer = StringBuilder()
       model.generateContentStream(prompt).collect { chunk ->
         buffer.append(chunk.text.orEmpty())
@@ -699,47 +738,45 @@ class AutonomousAiAgent {
     configuredModel: String
   ): Flow<Pair<String, String>> = flow {
     val primaryName = sanitizeSupportedModel(configuredModel)
-    val primary = if (primaryName == DEFAULT_PRIMARY_MODEL) primaryAnalystModel else createAnalystModel(primaryName)
     val chatHistory = history.takeLast(8).map { msg ->
       content(if (msg.isUser) "user" else "model") { text(msg.text) }
     }
     val turnMessage = "Live Portfolio & Binance USD-M Futures Telemetry:\n$contextSummary\n\nTrader Question:\n$question\n\nProvide a concise, actionable, institutional USD-M Futures analysis referencing exact prices, EMA/ADX/VWAP/MACD/RSI/Bollinger/ATR values, funding rate, liquidation safety, and strict R:R constraints above."
 
-    if (primaryName != FALLBACK_MODEL) {
+    val chain = buildFailoverChain(primaryName)
+    var lastTransient: Exception? = null
+    for ((idx, modelName) in chain.withIndex()) {
+      val model = when (modelName) {
+        DEFAULT_PRIMARY_MODEL -> primaryAnalystModel
+        FALLBACK_MODEL -> fallbackAnalystModel
+        else -> createAnalystModel(modelName)
+      }
+      val timeoutMs = if (idx == 0) PRIMARY_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
       try {
-        withTimeout(PRIMARY_TIMEOUT_MS) {
-          val chat = primary.startChat(history = chatHistory)
+        withTimeout(timeoutMs) {
+          val chat = model.startChat(history = chatHistory)
           val acc = StringBuilder()
           chat.sendMessageStream(turnMessage).collect { chunk ->
             val delta = chunk.text
             if (!delta.isNullOrEmpty()) {
               acc.append(delta)
-              emit(primaryName to acc.toString())
+              emit(modelName to acc.toString())
             }
           }
         }
         return@flow
       } catch (e: TimeoutCancellationException) {
         currentCoroutineContext().ensureActive()
-        Log.w(TAG, "Analyst stream primary timed out; falling back to $FALLBACK_MODEL", e)
+        lastTransient = e
+        Log.w(TAG, "Analyst stream $modelName timed out; trying next fallback", e)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
         if (!isTransientAiFailure(e)) throw e
-        Log.w(TAG, "Analyst stream hit transient failure; falling back to $FALLBACK_MODEL", e)
+        lastTransient = e
+        Log.w(TAG, "Analyst stream $modelName hit transient failure; trying next fallback", e)
       }
     }
-
-    withTimeout(FALLBACK_TIMEOUT_MS) {
-      val chat = fallbackAnalystModel.startChat(history = chatHistory)
-      val acc = StringBuilder()
-      chat.sendMessageStream(turnMessage).collect { chunk ->
-        val delta = chunk.text
-        if (!delta.isNullOrEmpty()) {
-          acc.append(delta)
-          emit(FALLBACK_MODEL to acc.toString())
-        }
-      }
-    }
+    throw lastTransient ?: IllegalStateException("All Gemini models temporarily unavailable.")
   }
 }

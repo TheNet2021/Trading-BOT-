@@ -1924,5 +1924,145 @@ test("IsolateRateLimiter & mapWithConcurrency bound fanout cleanly", async () =>
   }
 });
 
+test("GeminiAgentClient fails over across multiple models on HTTP 503 high demand", async () => {
+  const originalFetch = globalThis.fetch;
+  const attempted: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const match = url.match(/\/models\/([^:]+):generateContent/);
+    const modelName = match?.[1] || "unknown";
+    attempted.push(modelName);
+    if (modelName === "gemini-4-hydrogen" || modelName === "gemini-3.8-flash") {
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 503,
+            message: "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+            status: "UNAVAILABLE",
+          },
+        }),
+        { status: 503, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    action: "NO_TRADE",
+                    symbol: "BNBUSDT",
+                    confidence: 0.45,
+                    entryPrice: 445.0,
+                    stopLoss: 438.0,
+                    takeProfit: 460.0,
+                    positionFraction: 0.0,
+                    setupType: "NONE",
+                    recommendedLeverage: 5,
+                    technicalSummary: "Low ADX range",
+                    reasoning: "Wait for trend confirmation.",
+                    rejectedPairs: ["BNBUSDT"],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const agent = new GeminiAgentClient(
+      "test-gemini-key-1234",
+      "https://generativelanguage.googleapis.com/v1beta",
+      "gemini-4-hydrogen"
+    );
+    const snap = buildTechnicalSnapshot("BNBUSDT", makeCandles(80, 445), 1.4, 700_000_000);
+    const res = await agent.analyzeMarkets({
+      snapshots: [snap],
+      allocatedCapitalUsdt: 10,
+      usedCapitalUsdt: 0,
+      openPositionSymbols: [],
+      recentPerformanceSummary: "",
+      minConfidence: 0.7,
+      minRiskRewardRatio: 1.5,
+      allowNoTrade: true,
+      futuresLeverage: 5,
+      deadlineMs: 12_000,
+    });
+    assert.equal(res.modelUsed, "gemini-3.5-flash-lite");
+    assert.deepEqual(attempted, ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]);
+    assert.equal(res.decision.action, "NO_TRADE");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Worker /api/v1/ai/analyze-now returns HTTP 503 GEMINI_AI_UNAVAILABLE (never HTTP 502) when all models 503", async () => {
+  const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key-1234" });
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes(":generateContent")) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 503,
+            message: "This model is currently experiencing high demand. Spikes in demand are usually temporary.",
+            status: "UNAVAILABLE",
+          },
+        }),
+        { status: 503, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const snap = buildTechnicalSnapshot("BNBUSDT", makeCandles(80, 445), 1.4, 700_000_000);
+    const headers = {
+      Authorization: "Bearer test-worker-secret-token",
+      "Content-Type": "application/json",
+    };
+    const res = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          marketSnapshots: [snap],
+          scannedMarketsCount: 1,
+          allocatedCapitalUsdt: 20,
+          maxRiskPerTradePct: 5,
+          futuresLeverage: 5,
+          tradingMode: "PAPER",
+          symbolFilters: [{ symbol: "BNBUSDT", minNotional: 5, minQty: 0.01, stepSize: 0.01 }],
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(res.status, 503);
+    const json = (await res.json()) as {
+      error: string;
+      component: string;
+      httpStatus: number;
+      wafBlocked: boolean;
+    };
+    assert.equal(json.component, "GEMINI_AI_UNAVAILABLE");
+    assert.equal(json.httpStatus, 503);
+    assert.equal(json.wafBlocked, false);
+    assert.match(json.error, /503|overloaded|high demand/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
 
 

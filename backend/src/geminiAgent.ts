@@ -60,10 +60,85 @@ export class GeminiTimeoutError extends Error {
   }
 }
 
+export class GeminiUpstreamError extends Error {
+  readonly httpStatus: number;
+  readonly upstreamStatus: number;
+  readonly component: string;
+  readonly transient: boolean;
+  readonly modelAttempted: string;
+
+  constructor(
+    message: string,
+    upstreamStatus: number,
+    modelAttempted: string,
+    transient = true
+  ) {
+    super(message);
+    this.name = "GeminiUpstreamError";
+    this.upstreamStatus = upstreamStatus;
+    this.httpStatus = upstreamStatus === 503 || upstreamStatus === 429 ? upstreamStatus : 502;
+    this.component =
+      upstreamStatus === 503
+        ? "GEMINI_AI_UNAVAILABLE"
+        : upstreamStatus === 429
+        ? "GEMINI_AI_RATE_LIMITED"
+        : "GEMINI_AI_ERROR";
+    this.transient = transient;
+    this.modelAttempted = modelAttempted;
+  }
+}
+
 export const DEFAULT_PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen";
 export const FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
-const PRIMARY_TIMEOUT_MS = 11_000;
-const FALLBACK_TIMEOUT_MS = 9_000;
+export const SUPPORTED_GEMINI_MODELS = [
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-4-argon",
+] as const;
+const GA_EMERGENCY_FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"] as const;
+const PRIMARY_TIMEOUT_MS = 10_000;
+const FALLBACK_TIMEOUT_MS = 8_000;
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const e = new Error("Aborted");
+      e.name = "AbortError";
+      reject(e);
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const e = new Error("Aborted");
+      e.name = "AbortError";
+      reject(e);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function parseGeminiApiErrorSummary(status: number, rawBody: string): string {
+  const trimmed = (rawBody || "").trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: { message?: string; status?: string } };
+      const msg = String(parsed?.error?.message || "").replace(/\s+/g, " ").trim();
+      const errStatus = String(parsed?.error?.status || "").trim();
+      if (msg) {
+        return errStatus ? `${errStatus}: ${msg.slice(0, 180)}` : msg.slice(0, 180);
+      }
+    } catch {
+      // Fall back to sanitized raw slice
+    }
+  }
+  return trimmed.replace(/\s+/g, " ").slice(0, 180) || `HTTP ${status}`;
+}
 
 export class GeminiAgentClient {
   private readonly primaryModel: string;
@@ -85,9 +160,24 @@ export class GeminiAgentClient {
     return DEFAULT_PRIMARY_GEMINI_MODEL;
   }
 
-  private static thinkingLevelFor(modelName: string, preferMinimal = false): "MINIMAL" | "LOW" {
-    if (preferMinimal) return "MINIMAL";
-    return modelName === "gemini-3.5-flash-lite" ? "MINIMAL" : "LOW";
+  static buildFailoverChain(primaryModel: string): string[] {
+    const ordered = [
+      GeminiAgentClient.sanitizeSupportedModel(primaryModel),
+      "gemini-3.8-flash",
+      "gemini-3.5-flash-lite",
+      "gemini-4-argon",
+      "gemini-4-hydrogen",
+      ...GA_EMERGENCY_FALLBACK_MODELS,
+    ];
+    return Array.from(new Set(ordered));
+  }
+
+  private static thinkingConfigFor(modelName: string, preferMinimal = false): Record<string, unknown> {
+    if (modelName.startsWith("gemini-2.5")) {
+      return { thinkingBudget: 0 };
+    }
+    const level = preferMinimal || modelName === "gemini-3.5-flash-lite" ? "MINIMAL" : "LOW";
+    return { thinkingLevel: level };
   }
 
   private static isTransientHttpStatus(status: number): boolean {
@@ -115,9 +205,7 @@ export class GeminiAgentClient {
       const generationConfig: Record<string, unknown> = {
         temperature,
         maxOutputTokens,
-        thinkingConfig: {
-          thinkingLevel: GeminiAgentClient.thinkingLevelFor(modelName, preferMinimalThinking),
-        },
+        thinkingConfig: GeminiAgentClient.thinkingConfigFor(modelName, preferMinimalThinking),
       };
       if (responseMimeType) {
         generationConfig.responseMimeType = responseMimeType;
@@ -136,11 +224,14 @@ export class GeminiAgentClient {
 
       if (!res.ok) {
         const errText = await res.text();
-        const err = new Error(`Gemini API HTTP ${res.status}: ${errText.slice(0, 200)}`) as Error & {
-          status?: number;
-        };
-        err.status = res.status;
-        throw err;
+        const summary = parseGeminiApiErrorSummary(res.status, errText);
+        const transient = GeminiAgentClient.isTransientHttpStatus(res.status) || res.status === 404;
+        throw new GeminiUpstreamError(
+          `Gemini API HTTP ${res.status} (${modelName}): ${summary}`,
+          res.status,
+          modelName,
+          transient
+        );
       }
 
       const json = (await res.json()) as {
@@ -174,62 +265,138 @@ export class GeminiAgentClient {
     const parts = typeof userTextOrParts === "string" ? [{ text: userTextOrParts }] : userTextOrParts;
     const start = Date.now();
     const totalBudget = Math.max(20, budgetOpts.deadlineMs ?? PRIMARY_TIMEOUT_MS + FALLBACK_TIMEOUT_MS);
-    const primaryBudget =
-      totalBudget <= 3_500
-        ? totalBudget
-        : Math.max(2_500, Math.min(PRIMARY_TIMEOUT_MS, Math.round(totalBudget * 0.65)));
+    const tightDeadline = totalBudget <= 3_500;
+    const candidates = tightDeadline ? [this.primaryModel] : GeminiAgentClient.buildFailoverChain(this.primaryModel);
 
-    try {
-      const primary = await this.callGenerateContent(
-        this.primaryModel,
-        systemInstruction,
-        parts,
-        temperature,
-        maxOutputTokens,
-        primaryBudget,
-        responseMimeType,
-        historyContents,
-        budgetOpts.signal,
-        budgetOpts.preferMinimalThinking ?? false
-      );
-      return { text: primary.text, modelUsed: this.primaryModel, latencyMs: Date.now() - start };
-    } catch (err) {
-      if (budgetOpts.signal?.aborted) {
-        throw err instanceof GeminiTimeoutError
-          ? err
-          : new GeminiTimeoutError("Gemini AI request aborted by cycle deadline.");
-      }
-      const status = (err as { status?: number })?.status;
-      const isTimeout = err instanceof GeminiTimeoutError || (err instanceof Error && err.name === "AbortError");
-      const transient = isTimeout || (typeof status === "number" && GeminiAgentClient.isTransientHttpStatus(status));
+    const attemptedModels: string[] = [];
+    let lastError: unknown = null;
+    let lastUpstreamError: GeminiUpstreamError | null = null;
+    let sawTransient503Or429 = false;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const modelName = candidates[i];
       const elapsed = Date.now() - start;
       const remaining = totalBudget - elapsed;
-      if (!transient || this.primaryModel === FALLBACK_GEMINI_MODEL || remaining < 3_000) {
-        throw err;
+      if (i > 0 && (remaining < 2_500 || budgetOpts.signal?.aborted)) {
+        break;
       }
-      const fallbackBudget = Math.min(FALLBACK_TIMEOUT_MS, remaining);
-      const fallback = await this.callGenerateContent(
-        FALLBACK_GEMINI_MODEL,
-        systemInstruction,
-        parts,
-        temperature,
-        maxOutputTokens,
-        fallbackBudget,
-        responseMimeType,
-        historyContents,
-        budgetOpts.signal,
+
+      const attemptBudget = tightDeadline
+        ? totalBudget
+        : Math.min(
+            i === 0 ? PRIMARY_TIMEOUT_MS : FALLBACK_TIMEOUT_MS,
+            i === candidates.length - 1 ? remaining : Math.max(2_500, Math.round(remaining * 0.55))
+          );
+
+      attemptedModels.push(modelName);
+      try {
+        const res = await this.callGenerateContent(
+          modelName,
+          systemInstruction,
+          parts,
+          temperature,
+          maxOutputTokens,
+          attemptBudget,
+          responseMimeType,
+          historyContents,
+          budgetOpts.signal,
+          (budgetOpts.preferMinimalThinking ?? false) || i > 0
+        );
+        return { text: res.text, modelUsed: modelName, latencyMs: Date.now() - start };
+      } catch (err) {
+        if (budgetOpts.signal?.aborted) {
+          throw err instanceof GeminiTimeoutError
+            ? err
+            : new GeminiTimeoutError("Gemini AI request aborted by cycle deadline.");
+        }
+        lastError = err;
+        if (err instanceof GeminiUpstreamError) {
+          if (err.upstreamStatus === 503 || err.upstreamStatus === 429) {
+            sawTransient503Or429 = true;
+            lastUpstreamError = err;
+          } else if (!lastUpstreamError) {
+            lastUpstreamError = err;
+          }
+          if (!err.transient || err.upstreamStatus === 401 || err.upstreamStatus === 403 || err.upstreamStatus === 400) {
+            throw err;
+          }
+        } else if (!(err instanceof GeminiTimeoutError) && !(err instanceof Error && err.name === "AbortError")) {
+          // Non-timeout, non-HTTP error (e.g., network/TLS failure) - allow failover across remaining models
+        }
+
+        if (tightDeadline) {
+          throw err;
+        }
+
+        const postElapsed = Date.now() - start;
+        const postRemaining = totalBudget - postElapsed;
+        if (i < candidates.length - 1 && postRemaining >= 4_500 && sawTransient503Or429) {
+          await sleepWithSignal(120 + Math.floor(Math.random() * 100), budgetOpts.signal);
+        }
+      }
+    }
+
+    // One quick jittered retry on the fastest flash model if all models hit 503/429 quickly and budget remains
+    const remainingForRetry = totalBudget - (Date.now() - start);
+    if (!tightDeadline && sawTransient503Or429 && remainingForRetry >= 4_500 && !budgetOpts.signal?.aborted) {
+      const retryModel = candidates.includes("gemini-3.8-flash")
+        ? "gemini-3.8-flash"
+        : candidates.includes("gemini-3.5-flash-lite")
+        ? "gemini-3.5-flash-lite"
+        : this.primaryModel;
+      await sleepWithSignal(350 + Math.floor(Math.random() * 150), budgetOpts.signal);
+      const retryBudget = Math.max(2_500, totalBudget - (Date.now() - start));
+      if (retryBudget >= 2_500) {
+        try {
+          const retryRes = await this.callGenerateContent(
+            retryModel,
+            systemInstruction,
+            parts,
+            temperature,
+            maxOutputTokens,
+            Math.min(FALLBACK_TIMEOUT_MS, retryBudget),
+            responseMimeType,
+            historyContents,
+            budgetOpts.signal,
+            true
+          );
+          return { text: retryRes.text, modelUsed: retryModel, latencyMs: Date.now() - start };
+        } catch (retryErr) {
+          lastError = retryErr;
+          if (retryErr instanceof GeminiUpstreamError) {
+            lastUpstreamError = retryErr;
+          }
+        }
+      }
+    }
+
+    if (lastUpstreamError && (lastUpstreamError.upstreamStatus === 503 || lastUpstreamError.upstreamStatus === 429)) {
+      throw new GeminiUpstreamError(
+        `Gemini AI temporarily overloaded (HTTP ${lastUpstreamError.upstreamStatus} across ${attemptedModels.join(", ")}): ${lastUpstreamError.message.replace(/^Gemini API HTTP \d+ \([^)]+\):\s*/, "")}`,
+        lastUpstreamError.upstreamStatus,
+        attemptedModels.join(","),
         true
       );
-      return { text: fallback.text, modelUsed: FALLBACK_GEMINI_MODEL, latencyMs: Date.now() - start };
     }
+
+    throw lastError instanceof Error ? lastError : new Error("Gemini AI request failed across all fallback models.");
   }
 
-  async testConnectivity(): Promise<{ ok: boolean; latencyMs: number; modelUsed?: string; message: string }> {
+  async testConnectivity(): Promise<{
+    ok: boolean;
+    latencyMs: number;
+    modelUsed?: string;
+    message: string;
+    httpStatus?: number;
+    component?: string;
+  }> {
     if (!this.apiKey) {
       return {
         ok: false,
         latencyMs: 0,
         modelUsed: this.primaryModel,
+        httpStatus: 500,
+        component: "GEMINI_API_KEY_MISSING",
         message: "Server GEMINI_API_KEY secret is not configured. Configure GEMINI_API_KEY in Cloudflare Worker Secrets.",
       };
     }
@@ -241,12 +408,33 @@ export class GeminiAgentClient {
         0.0,
         256
       );
-      return { ok: true, latencyMs: result.latencyMs, modelUsed: result.modelUsed, message: `Connected to ${result.modelUsed}` };
+      return {
+        ok: true,
+        latencyMs: result.latencyMs,
+        modelUsed: result.modelUsed,
+        httpStatus: 200,
+        component: "GEMINI_AI_ENGINE",
+        message: `Connected to ${result.modelUsed}`,
+      };
     } catch (err) {
+      const httpStatus =
+        err instanceof GeminiTimeoutError
+          ? 504
+          : err instanceof GeminiUpstreamError
+          ? err.httpStatus
+          : 502;
+      const component =
+        err instanceof GeminiTimeoutError
+          ? err.component
+          : err instanceof GeminiUpstreamError
+          ? err.component
+          : "GEMINI_AI_ERROR";
       return {
         ok: false,
         latencyMs: Date.now() - start,
         modelUsed: this.primaryModel,
+        httpStatus,
+        component,
         message: err instanceof Error ? err.message : "Network error contacting Gemini AI Agent",
       };
     }

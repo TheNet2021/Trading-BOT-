@@ -5,7 +5,13 @@ import {
   evaluateMarketEligibilityBatch,
   snapshotsToEligibilityInputs,
 } from "./eligibilityChecker";
-import { AiDecision, GeminiAgentClient, GeminiTimeoutError, StrategyRulePromptDto } from "./geminiAgent";
+import {
+  AiDecision,
+  GeminiAgentClient,
+  GeminiTimeoutError,
+  GeminiUpstreamError,
+  StrategyRulePromptDto,
+} from "./geminiAgent";
 import { IsolateRateLimiter, linkAbortSignals, mapWithConcurrency } from "./rateLimit";
 import { DeterministicRiskEngine } from "./riskEngine";
 import { FreePlanStorageVault } from "./storageVault";
@@ -160,6 +166,21 @@ function extractBinanceErrorDetails(err: unknown): StructuredErrorInfo {
       wafBlocked: false,
       geoRestricted: false,
       recommendedAction: "Gemini AI took too long to respond. Retry Scan or check AI Agent Config.",
+    };
+  }
+  if (err instanceof GeminiUpstreamError) {
+    return {
+      responseStatus: err.httpStatus,
+      message,
+      component: err.component,
+      httpStatus: err.httpStatus,
+      binanceCode: null,
+      wafBlocked: false,
+      geoRestricted: false,
+      recommendedAction:
+        err.upstreamStatus === 503 || err.upstreamStatus === 429
+          ? "Gemini AI models are temporarily experiencing high demand. Retry in a few seconds or switch preferred model in AI Agent Config."
+          : "Check GEMINI_API_KEY and GEMINI_MODEL in Cloudflare Worker Secrets.",
     };
   }
   if (err instanceof BinanceGeoRestrictedError) {
@@ -1911,14 +1932,17 @@ export default {
 
       // --- Autonomous AI & Engine Endpoints (USD-M Futures Only) ---
       if (method === "POST" && path === "/api/v1/ai/test-connection") {
-        const model = GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen");
+        const body = await readJsonBody(request).catch(() => ({} as Record<string, unknown>));
+        const model = GeminiAgentClient.sanitizeSupportedModel(
+          String(body.modelId || env.GEMINI_MODEL || "gemini-4-hydrogen")
+        );
         const agent = new GeminiAgentClient(
           (env.GEMINI_API_KEY || "").trim(),
           (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
           model
         );
         const status = await agent.testConnectivity();
-        return jsonResponse(request, env, status.ok ? 200 : 502, status);
+        return jsonResponse(request, env, status.ok ? 200 : status.httpStatus || 503, status);
       }
 
       if (method === "POST" && path === "/api/v1/ai/chat") {
@@ -2349,7 +2373,9 @@ export default {
             .map((r) => r.rejectionReason);
 
           const geminiStart = Date.now();
-          const model = GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen");
+          const model = GeminiAgentClient.sanitizeSupportedModel(
+            String(body.modelId || env.GEMINI_MODEL || "gemini-4-hydrogen")
+          );
           const agent = new GeminiAgentClient(
             (env.GEMINI_API_KEY || "").trim(),
             (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),

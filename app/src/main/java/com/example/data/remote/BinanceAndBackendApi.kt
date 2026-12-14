@@ -492,7 +492,8 @@ data class AnalyzeMarketsRequest(
   val marketSnapshots: List<BackendTechnicalSnapshotDto>? = null,
   val scannedMarketsCount: Int? = null,
   val availableUsdt: Double? = null,
-  val symbolFilters: List<SymbolFilterSyncDto>? = null
+  val symbolFilters: List<SymbolFilterSyncDto>? = null,
+  val modelId: String = "gemini-4-hydrogen"
 )
 
 @JsonClass(generateAdapter = true)

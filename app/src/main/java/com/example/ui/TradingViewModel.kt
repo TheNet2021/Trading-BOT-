@@ -2146,7 +2146,8 @@ class TradingViewModel(
           marketCategory = "FUTURES",
           futuresLeverage = cfg.futuresLeverage.toInt().coerceIn(1, 20),
           availableUsdt = if (cfg.tradingMode != "PAPER") liveAvailBalance else cfg.allocatedCapitalUsdt,
-          symbolFilters = deviceFilterDtos
+          symbolFilters = deviceFilterDtos,
+          modelId = aiCfgReq.modelId
         )
         runCatching {
           val res = withTimeout(28_000L) { api.analyzeMarketsNow(b, ac, baseReq) }

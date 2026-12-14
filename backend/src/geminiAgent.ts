@@ -45,6 +45,7 @@ export interface AiPromptContext {
   futuresLeverage?: number;
   scannedMarketsCount?: number;
   strategyRules?: StrategyRulePromptDto[];
+  rejectedForEligibility?: string[];
 }
 
 export const DEFAULT_PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen";
@@ -330,6 +331,7 @@ export class GeminiAgentClient {
       recentPerformanceSummary: ctx.recentPerformanceSummary,
       allowNoTrade: ctx.allowNoTrade,
       activeStrategyRules: ctx.strategyRules || [],
+      skippedIneligibleMarkets: ctx.rejectedForEligibility || [],
       marketTelemetry: ctx.snapshots,
     };
 

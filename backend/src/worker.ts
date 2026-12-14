@@ -1,6 +1,10 @@
 import { runWalkForwardBacktest } from "./analyticsEngine";
 import { BinanceApiError, BinanceFuturesClient, BinanceGeoRestrictedError } from "./binanceClient";
 import { timingSafeEqual, verifyFirebaseAppCheckToken, verifyFirebaseIdToken } from "./cryptoWeb";
+import {
+  evaluateMarketEligibilityBatch,
+  snapshotsToEligibilityInputs,
+} from "./eligibilityChecker";
 import { AiDecision, GeminiAgentClient, StrategyRulePromptDto } from "./geminiAgent";
 import { IsolateRateLimiter } from "./rateLimit";
 import { DeterministicRiskEngine } from "./riskEngine";
@@ -246,6 +250,25 @@ function parseClientSnapshots(raw: unknown): TechnicalSnapshot[] {
     });
   }
   return out;
+}
+
+function parseClientSymbolFilters(
+  raw: unknown
+): Map<string, { minNotional: number; minQty: number; stepSize: number }> {
+  const map = new Map<string, { minNotional: number; minQty: number; stepSize: number }>();
+  if (!Array.isArray(raw)) return map;
+  for (const item of raw.slice(0, 40)) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const sym = String(r.symbol || "").trim().toUpperCase();
+    if (!/^[A-Z0-9]{4,16}$/.test(sym)) continue;
+    map.set(sym, {
+      minNotional: Math.max(1, Number(r.minNotional || 5)),
+      minQty: Math.max(0, Number(r.minQty || 0)),
+      stepSize: Math.max(0, Number(r.stepSize || 0.001)),
+    });
+  }
+  return map;
 }
 
 function parseStrategyRules(raw: unknown): StoredStrategyRule[] {
@@ -685,6 +708,50 @@ export async function runScheduledUserCycle(
       }
     }
 
+    const candidateSnaps = snapshots.length > 0 ? snapshots : prelimSnapshots;
+    const filtersMap = await binanceClient.getAllFuturesSymbolFiltersMap(envMode).catch(() => new Map());
+    const effectiveAvailForCheck =
+      liveAvailBalance !== undefined && liveAvailBalance >= 0
+        ? config.allocatedCapitalUsdt > 0
+          ? Math.min(config.allocatedCapitalUsdt, liveAvailBalance)
+          : liveAvailBalance
+        : config.allocatedCapitalUsdt;
+    const eligibilityReport = evaluateMarketEligibilityBatch(
+      snapshotsToEligibilityInputs(candidateSnaps, filtersMap),
+      {
+        availableUsdt: effectiveAvailForCheck,
+        usedMarginUsdt: runtime.allocatedUsedUsdt,
+        configuredLeverage: config.futuresLeverage,
+        maxRiskPerTradePct: config.maxRiskPerTradePct,
+        maxExposurePct: config.maxExposurePct,
+        openSymbols,
+      },
+      now
+    );
+    runtime.lastEligibilityReport = eligibilityReport as unknown as Record<string, unknown>;
+    const eligibleSet = new Set(eligibilityReport.results.filter((r) => r.eligible).map((r) => r.symbol));
+    const eligibleSnaps = candidateSnaps.filter((s) => eligibleSet.has(s.symbol.toUpperCase()));
+
+    if (eligibleSnaps.length === 0) {
+      runtime.cycleCount += 1;
+      runtime.lastCycleTimestampMs = now;
+      runtime.lastActionSummary = eligibilityReport.summaryReason.slice(0, 260);
+      await vault.pushNotification(uid, {
+        id: `elig-skip-${now}`,
+        category: "ORDER",
+        title: "INSUFFICIENT BALANCE — TRADE SKIPPED",
+        body: eligibilityReport.summaryReason,
+        symbol: eligibilityReport.cheapestOverallSymbol || candidateSnaps[0]?.symbol || "USDT",
+        createdAtMs: now,
+      });
+      await vault.saveEngineRuntime(runtime);
+      return;
+    }
+
+    const rejectedForEligibility = eligibilityReport.results
+      .filter((r) => !r.eligible)
+      .map((r) => r.rejectionReason);
+
     const model = GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen");
     const agent = new GeminiAgentClient(
       env.GEMINI_API_KEY,
@@ -692,8 +759,8 @@ export async function runScheduledUserCycle(
       model
     );
     const { decision, modelUsed } = await agent.analyzeMarkets({
-      snapshots: snapshots.length > 0 ? snapshots : prelimSnapshots,
-      allocatedCapitalUsdt: config.allocatedCapitalUsdt,
+      snapshots: eligibleSnaps,
+      allocatedCapitalUsdt: effectiveAvailForCheck,
       usedCapitalUsdt: runtime.allocatedUsedUsdt,
       openPositionSymbols: openSymbols,
       recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
@@ -703,13 +770,20 @@ export async function runScheduledUserCycle(
       futuresLeverage: config.futuresLeverage,
       scannedMarketsCount: allTickers.length,
       strategyRules: config.strategyRules,
+      rejectedForEligibility,
     });
 
     if (decision.action === "LONG" || decision.action === "SHORT") {
-      const filters = await binanceClient.getFuturesSymbolFilters(decision.symbol, envMode).catch(() => null);
-      if (filters) {
-        symbolMinNotional = filters.minNotional;
-        symbolMinQty = filters.minQty;
+      const f = filtersMap.get(decision.symbol.toUpperCase());
+      if (f) {
+        symbolMinNotional = f.minNotional;
+        symbolMinQty = f.minQty;
+      } else {
+        const filters = await binanceClient.getFuturesSymbolFilters(decision.symbol, envMode).catch(() => null);
+        if (filters) {
+          symbolMinNotional = filters.minNotional;
+          symbolMinQty = filters.minQty;
+        }
       }
     }
 
@@ -1821,6 +1895,101 @@ export default {
           );
         }
 
+        const candidateSnaps = finalSnapshots.length > 0 ? finalSnapshots : prelimSnapshots;
+        const maxRiskPerTradePct = Number(body.maxRiskPerTradePct || 1.5);
+        const maxExposurePct = Number(body.maxExposurePct || 80.0);
+
+        let liveAvailBalance: number | undefined =
+          body.availableUsdt !== undefined && Number(body.availableUsdt) >= 0
+            ? Number(body.availableUsdt)
+            : undefined;
+        if (requestedMode !== "PAPER" && liveAvailBalance === undefined) {
+          const creds = await vault.getCredentials(uid);
+          if (creds && creds.environment === envMode) {
+            const acct = await binanceClient
+              .getFuturesAccount(creds.apiKey, creds.apiSecret, creds.environment)
+              .catch(() => null);
+            if (acct) {
+              liveAvailBalance = acct.availableBalance;
+              for (const p of acct.positions) {
+                if (!openPositionSymbols.includes(p.symbol)) openPositionSymbols.push(p.symbol);
+              }
+            }
+          }
+        }
+
+        const clientFiltersMap = parseClientSymbolFilters(body.symbolFilters);
+        const filtersMap =
+          clientFiltersMap.size > 0
+            ? clientFiltersMap
+            : clientSnapshots.length === 0
+            ? await binanceClient.getAllFuturesSymbolFiltersMap(envMode).catch(() => new Map())
+            : new Map();
+
+        const effectiveAvailForCheck =
+          liveAvailBalance !== undefined && liveAvailBalance >= 0
+            ? allocatedCapitalUsdt > 0
+              ? Math.min(allocatedCapitalUsdt, liveAvailBalance)
+              : liveAvailBalance
+            : allocatedCapitalUsdt;
+
+        const eligibilityReport = evaluateMarketEligibilityBatch(
+          snapshotsToEligibilityInputs(candidateSnaps, filtersMap),
+          {
+            availableUsdt: effectiveAvailForCheck,
+            usedMarginUsdt: runtime.allocatedUsedUsdt,
+            configuredLeverage: futuresLeverage,
+            maxRiskPerTradePct,
+            maxExposurePct,
+            openSymbols: openPositionSymbols,
+          }
+        );
+        runtime.lastEligibilityReport = eligibilityReport as unknown as Record<string, unknown>;
+
+        const eligibleSet = new Set(eligibilityReport.results.filter((r) => r.eligible).map((r) => r.symbol));
+        const eligibleSnaps = candidateSnaps.filter((s) => eligibleSet.has(s.symbol.toUpperCase()));
+
+        // Short-circuit BEFORE calling AI if zero markets pass exchange min notional + risk + fees + liquidation safety.
+        if (eligibleSnaps.length === 0) {
+          const fallbackSymbol =
+            eligibilityReport.cheapestOverallSymbol || candidateSnaps[0]?.symbol || requestedSymbols[0] || "BTCUSDT";
+          runtime.status = effectiveStatus;
+          runtime.activeMode = requestedMode;
+          runtime.cycleCount += 1;
+          runtime.lastCycleTimestampMs = Date.now();
+          runtime.lastActionSummary = eligibilityReport.summaryReason.slice(0, 260);
+          await vault.saveEngineRuntime(runtime);
+
+          return jsonResponse(request, env, 200, {
+            decision: {
+              action: "NO_TRADE",
+              symbol: fallbackSymbol,
+              confidence: 0,
+              entryPrice: 0,
+              stopLoss: 0,
+              takeProfit: 0,
+              positionFraction: 0,
+              setupType: "NONE",
+              recommendedLeverage: futuresLeverage,
+              technicalSummary: "Minimum Order Eligibility Checker blocked all markets.",
+              reasoning: eligibilityReport.summaryReason,
+              rejectedPairs: eligibilityReport.results.map((r) => r.rejectionReason),
+            },
+            approved: false,
+            reason: eligibilityReport.summaryReason,
+            modelUsed: "eligibility-guard",
+            computedNotionalUsdt: 0,
+            effectiveLeverage: futuresLeverage,
+            scannedMarketsCount: scannedCount,
+            deepAnalyzedCount: deepCount,
+            eligibilityReport,
+          });
+        }
+
+        const rejectedReasons = eligibilityReport.results
+          .filter((r) => !r.eligible)
+          .map((r) => r.rejectionReason);
+
         const model = GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen");
         const agent = new GeminiAgentClient(
           (env.GEMINI_API_KEY || "").trim(),
@@ -1828,8 +1997,8 @@ export default {
           model
         );
         const { decision, modelUsed } = await agent.analyzeMarkets({
-          snapshots: finalSnapshots.length > 0 ? finalSnapshots : prelimSnapshots,
-          allocatedCapitalUsdt,
+          snapshots: eligibleSnaps,
+          allocatedCapitalUsdt: effectiveAvailForCheck,
           usedCapitalUsdt: runtime.allocatedUsedUsdt,
           openPositionSymbols,
           recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
@@ -1839,6 +2008,7 @@ export default {
           futuresLeverage,
           scannedMarketsCount: scannedCount,
           strategyRules,
+          rejectedForEligibility: rejectedReasons,
         });
 
         const snapForSymbol =
@@ -1853,11 +2023,17 @@ export default {
 
         let symbolMinNotional = 5.0;
         let symbolMinQty = 0.0;
-        if (clientSnapshots.length === 0 && (decision.action === "LONG" || decision.action === "SHORT")) {
-          const filters = await binanceClient.getFuturesSymbolFilters(decision.symbol, envMode).catch(() => null);
-          if (filters) {
-            symbolMinNotional = filters.minNotional;
-            symbolMinQty = filters.minQty;
+        if (decision.action === "LONG" || decision.action === "SHORT") {
+          const f = filtersMap.get(decision.symbol.toUpperCase());
+          if (f) {
+            symbolMinNotional = f.minNotional;
+            symbolMinQty = f.minQty;
+          } else if (clientSnapshots.length === 0) {
+            const filters = await binanceClient.getFuturesSymbolFilters(decision.symbol, envMode).catch(() => null);
+            if (filters) {
+              symbolMinNotional = filters.minNotional;
+              symbolMinQty = filters.minQty;
+            }
           }
         }
 
@@ -1878,13 +2054,14 @@ export default {
                 liveModeUnlocked: body.liveModeUnlocked === true,
                 marketCategory: "FUTURES",
                 futuresLeverage,
-                maxRiskPerTradePct: Number(body.maxRiskPerTradePct || 1.5),
+                maxRiskPerTradePct,
                 maxDailyLossPct: Number(body.maxDailyLossPct || 5.0),
                 maxOpenPositions: Number(body.maxOpenPositions || 4),
-                maxExposurePct: Number(body.maxExposurePct || 80.0),
+                maxExposurePct,
                 minRiskRewardRatio,
                 minNotionalUsdt: symbolMinNotional,
                 minQty: symbolMinQty,
+                liveAvailableBalanceUsdt: liveAvailBalance,
               },
               {
                 status: effectiveStatus,
@@ -1912,7 +2089,101 @@ export default {
           effectiveLeverage: validation.effectiveLeverage,
           scannedMarketsCount: scannedCount,
           deepAnalyzedCount: deepCount,
+          eligibilityReport,
         });
+      }
+
+      if (method === "POST" && path === "/api/v1/markets/eligibility") {
+        const body = await readJsonBody(request, 256 * 1024);
+        const runtime = await vault.getEngineRuntime(uid);
+        const cfg = await vault.getEngineConfig(uid);
+        const requestedSymbols: string[] = Array.isArray(body.symbols)
+          ? body.symbols.map((s) => validateSymbol(s)).slice(0, 15)
+          : cfg.watchlistPairs;
+        const requestedMode =
+          body.tradingMode === "TESTNET" || body.tradingMode === "LIVE" || body.tradingMode === "PAPER"
+            ? body.tradingMode
+            : cfg.tradingMode;
+        const envMode: BinanceEnvironment = requestedMode === "TESTNET" ? "TESTNET" : "MAINNET";
+        const futuresLeverage = Math.min(20, Math.max(1, Math.round(Number(body.futuresLeverage || cfg.futuresLeverage || 5))));
+        const maxRiskPerTradePct = Math.max(0.1, Number(body.maxRiskPerTradePct || cfg.maxRiskPerTradePct || 1.5));
+        const maxExposurePct = Math.max(5, Number(body.maxExposurePct || cfg.maxExposurePct || 80.0));
+        const allocatedCapitalUsdt = Math.max(0, Number(body.allocatedCapitalUsdt ?? cfg.allocatedCapitalUsdt ?? 0));
+        const openSymbols = Array.isArray(body.openPositionSymbols)
+          ? body.openPositionSymbols.map((s) => String(s).toUpperCase())
+          : (await vault.getTrackedPositions(uid)).map((p) => p.symbol);
+
+        let liveAvailBalance: number | undefined =
+          body.availableUsdt !== undefined && Number(body.availableUsdt) >= 0
+            ? Number(body.availableUsdt)
+            : undefined;
+        if (requestedMode !== "PAPER" && liveAvailBalance === undefined) {
+          const creds = await vault.getCredentials(uid);
+          if (creds && creds.environment === envMode) {
+            const acct = await binanceClient
+              .getFuturesAccount(creds.apiKey, creds.apiSecret, creds.environment)
+              .catch(() => null);
+            if (acct) liveAvailBalance = acct.availableBalance;
+          }
+        }
+
+        const effectiveAvail =
+          liveAvailBalance !== undefined && liveAvailBalance >= 0
+            ? allocatedCapitalUsdt > 0
+              ? Math.min(allocatedCapitalUsdt, liveAvailBalance)
+              : liveAvailBalance
+            : allocatedCapitalUsdt;
+
+        const clientSnaps = parseClientSnapshots(body.marketSnapshots);
+        const clientFiltersMap = parseClientSymbolFilters(body.symbolFilters);
+        const filtersMap =
+          clientFiltersMap.size > 0
+            ? clientFiltersMap
+            : await binanceClient.getAllFuturesSymbolFiltersMap(envMode).catch(() => new Map());
+
+        let snapshots = clientSnaps;
+        if (snapshots.length === 0) {
+          const tickers = await binanceClient.getFutures24hTickers(requestedSymbols, envMode).catch(() => []);
+          snapshots = tickers.map((t) => ({
+            symbol: t.symbol,
+            lastPrice: t.lastPrice,
+            change24hPct: t.priceChangePercent,
+            quoteVolume24h: t.quoteVolume,
+            rsi14: 50,
+            ema9: t.lastPrice,
+            ema21: t.lastPrice,
+            ema50: t.lastPrice,
+            macdLine: 0,
+            macdSignal: 0,
+            atr14: t.lastPrice * 0.012,
+            atrPct: 1.2,
+            adx14: 20,
+            vwap: t.lastPrice,
+            vwapDistancePct: 0,
+            bbPercentB: 0.5,
+            emaAlignment: "MIXED" as const,
+            recentSupport: t.lastPrice * 0.98,
+            recentResistance: t.lastPrice * 1.02,
+            volumeSurgeRatio: 1,
+            trendBias: "NEUTRAL" as const,
+            htfTrendBias: "NEUTRAL" as const,
+            fundingRatePct: 0,
+            quantScore: 0,
+          }));
+        }
+
+        const report = evaluateMarketEligibilityBatch(
+          snapshotsToEligibilityInputs(snapshots, filtersMap),
+          {
+            availableUsdt: effectiveAvail,
+            usedMarginUsdt: runtime.allocatedUsedUsdt,
+            configuredLeverage: futuresLeverage,
+            maxRiskPerTradePct,
+            maxExposurePct,
+            openSymbols,
+          }
+        );
+        return jsonResponse(request, env, 200, report);
       }
 
       if (method === "POST" && path === "/api/v1/engine/config") {

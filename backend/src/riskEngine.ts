@@ -153,7 +153,7 @@ export class DeterministicRiskEngine {
     const riskSizedNotional = maxRiskUsdt / Math.max(stopDistancePct, 0.002);
 
     const remainingMargin = Math.max(0, effectiveCapital - runtime.allocatedUsedUsdt);
-    const remainingMarginNotional = remainingMargin * leverage;
+    const remainingMarginNotional = remainingMargin / (1 / leverage + 0.001);
     const maxExposureMargin = effectiveCapital * (config.maxExposurePct / 100);
     const remainingExposureNotional = Math.max(0, maxExposureMargin - runtime.allocatedUsedUsdt) * leverage;
 

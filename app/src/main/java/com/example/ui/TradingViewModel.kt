@@ -51,6 +51,9 @@ import com.example.data.remote.PlaceBinanceOrderResponse
 import com.example.data.remote.SetFuturesLeverageRequest
 import com.example.data.remote.StartEngineRequest
 import com.example.data.remote.StrategyRulePromptDto
+import com.example.data.remote.SymbolFilterSyncDto
+import com.example.data.remote.EligibilityCheckRequest
+import com.example.data.remote.EligibilityReportDto
 import com.example.data.remote.UpdateFuturesProtectionRequest
 import com.example.data.remote.WalkForwardRequest
 import java.io.ByteArrayOutputStream
@@ -64,12 +67,15 @@ import com.example.domain.AiMarketCandidate
 import com.example.domain.AutonomousAiAgent
 import com.example.domain.CandleBar
 import com.example.domain.DeterministicRiskValidator
+import com.example.domain.EligibilityAccountConfig
 import com.example.domain.IndicatorSnapshot
 import com.example.domain.KeepTrackingAction
 import com.example.domain.LiveEngineEvent
+import com.example.domain.MinimumOrderEligibilityChecker
 import com.example.domain.RiskEvaluationInput
 import com.example.domain.StrategyGateEvaluator
 import com.example.domain.StrategyGateResult
+import com.example.domain.SymbolEligibilityInput
 import com.example.domain.TechnicalIndicators
 import com.example.domain.formatCryptoPrice
 import com.example.ui.notifications.TradeCloseSummary
@@ -225,6 +231,9 @@ class TradingViewModel(
 
   private val _lastScannedMarketsCount = MutableStateFlow(0)
   val lastScannedMarketsCount = _lastScannedMarketsCount.asStateFlow()
+
+  private val _eligibilityReport = MutableStateFlow<EligibilityReportDto?>(null)
+  val eligibilityReport = _eligibilityReport.asStateFlow()
 
   private val _workerHealthSummary = MutableStateFlow<String?>(null)
   val workerHealthSummary = _workerHealthSummary.asStateFlow()
@@ -694,6 +703,7 @@ class TradingViewModel(
     val pair = backendFallbackPair() ?: return
     val (api, tokens) = pair
     val statusRes = runCatching { api.getEngineStatus(tokens.first, tokens.second) }.getOrNull() ?: return
+    statusRes.runtime.lastEligibilityReport?.let { _eligibilityReport.value = it }
     val newIds = mutableListOf<String>()
     for (notif in statusRes.pendingNotifications) {
       if (notif.id.isBlank() || !ackedWorkerNotificationIds.add(notif.id)) continue
@@ -850,7 +860,88 @@ class TradingViewModel(
         .onFailure { _actionBanner.value = formatNetworkThrowable(it) }
       toolsCoordinator.refreshExplorerAndTerminalBook(_selectedSymbol.value)
       loadChartForSymbol(_selectedSymbol.value, _selectedInterval.value)
+      refreshEligibilityInternal()
     }
+  }
+
+  fun checkOrderEligibilityNow() = viewModelScope.launch {
+    _isBusy.value = true
+    try {
+      val report = refreshEligibilityInternal()
+      if (report != null) {
+        _actionBanner.value = report.summaryReason
+      } else {
+        _actionBanner.value = "Unable to evaluate market eligibility yet (waiting for live Futures prices)."
+      }
+    } finally {
+      _isBusy.value = false
+    }
+  }
+
+  private fun computeEffectiveAvailableUsdt(cfg: TradingConfig): Double {
+    val liveAvail = _futuresAccount.value?.availableBalance
+      ?: _binanceBalances.value.find { it.asset.equals("USDT", ignoreCase = true) }?.free
+    return if (cfg.tradingMode != "PAPER" && liveAvail != null) {
+      if (cfg.allocatedCapitalUsdt > 0.0) minOf(cfg.allocatedCapitalUsdt, liveAvail) else liveAvail
+    } else {
+      cfg.allocatedCapitalUsdt
+    }
+  }
+
+  private suspend fun resolveSymbolFiltersForEnv(env: String): Map<String, DirectBinanceFuturesClient.PublicSymbolFilterSummary> {
+    return runCatching { directBinanceClient.getAllSymbolFilters(env) }.getOrDefault(emptyMap())
+  }
+
+  private suspend fun refreshEligibilityInternal(): EligibilityReportDto? {
+    val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
+    val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
+    val openPos = ((positionsState.value as? UiState.Success)?.data ?: emptyList()).filter { it.status == "OPEN" }
+    val liveOpenSyms = (
+      openPos.map { it.symbol } +
+        _futuresAccount.value?.positions?.filter { abs(it.positionAmt) > 0.0 }?.map { it.symbol }.orEmpty()
+      ).distinct()
+    val binEnv = when {
+      cfg.tradingMode == "TESTNET" -> "TESTNET"
+      cfg.tradingMode == "LIVE" -> "MAINNET"
+      else -> (binanceStatusState.value as? UiState.Success)?.data?.environment?.ifBlank { "TESTNET" } ?: "TESTNET"
+    }
+    val tickerPool = (tickersState.value + explorerTickersState.value).associateBy { it.symbol.uppercase() }
+    val scanList = (listOf(_selectedSymbol.value) + cfg.watchlistPairs + explorerTickersState.value.take(6).map { it.symbol })
+      .map { it.uppercase() }
+      .distinct()
+      .take(12)
+    val filtersMap = resolveSymbolFiltersForEnv(binEnv)
+    val selectedAtrPct = _indicatorSnapshot.value?.atrPct ?: 1.2
+    val inputs = scanList.mapNotNull { sym ->
+      val px = tickerPool[sym]?.lastPrice
+        ?: if (sym == _selectedSymbol.value) _indicatorSnapshot.value?.lastPrice else null
+      val validPx = px?.takeIf { it > 0.0 } ?: return@mapNotNull null
+      val f = filtersMap[sym]
+      SymbolEligibilityInput(
+        symbol = sym,
+        lastPrice = validPx,
+        minNotional = f?.minNotional ?: 5.0,
+        minQty = f?.minQty ?: 0.0,
+        stepSize = f?.stepSize ?: 0.001,
+        atrPct = if (sym == _selectedSymbol.value) selectedAtrPct else 1.2,
+        quantScore = if (sym == _selectedSymbol.value) (_indicatorSnapshot.value?.quantScore?.toDouble() ?: 0.0) else 0.0
+      )
+    }
+    if (inputs.isEmpty()) return null
+    val effectiveAvail = computeEffectiveAvailableUsdt(cfg)
+    val report = MinimumOrderEligibilityChecker.evaluateBatch(
+      candidates = inputs,
+      cfg = EligibilityAccountConfig(
+        availableUsdt = effectiveAvail,
+        usedMarginUsdt = eng.allocatedUsedUsdt,
+        configuredLeverage = cfg.futuresLeverage.toInt().coerceIn(1, 20),
+        maxRiskPerTradePct = cfg.maxRiskPerTradePct,
+        maxExposurePct = cfg.maxExposurePct,
+        openSymbols = liveOpenSyms
+      )
+    )
+    _eligibilityReport.value = report
+    return report
   }
 
   fun selectSymbolAndInterval(symbol: String, interval: String = _selectedInterval.value) {
@@ -1086,6 +1177,7 @@ class TradingViewModel(
     val futuresCfg = updated.copy(marketCategory = "FUTURES")
     tradingRepo.updateTradingConfig(currentUserId, futuresCfg).onSuccess {
       syncEngineConfigToWorker(cfgOverride = futuresCfg)
+      refreshEligibilityInternal()
       _actionBanner.value = "USD-M Futures trading & risk settings saved."
     }.onFailure { _actionBanner.value = formatNetworkThrowable(it) }
   }
@@ -1348,6 +1440,7 @@ class TradingViewModel(
         fetchBalancesInternal(false)
         _actionBanner.value = "Binance Futures $symbol set to ${cleanLev}x ($cleanMargin)."
       } else {
+        refreshEligibilityInternal()
         _actionBanner.value = "Default Futures leverage updated to ${cleanLev}x ($cleanMargin)."
       }
     } catch (e: Exception) {
@@ -1616,6 +1709,7 @@ class TradingViewModel(
       if (LocalPinSession.isLocalUser(currentUserId)) {
         LocalPinTradingStore.updateBinanceStatus(updatedStatus)
       }
+      refreshEligibilityInternal()
       if (showBanner) {
         val count = futAcc?.assets?.size ?: res.balances.size
         val modePrefix = if (usedDirectFallback) "Synced directly on device" else "Synced USD-M Futures"
@@ -1943,6 +2037,23 @@ class TradingViewModel(
         true
       )
 
+      val binEnvForFilters = when {
+        cfg.tradingMode == "TESTNET" -> "TESTNET"
+        cfg.tradingMode == "LIVE" -> "MAINNET"
+        else -> (binanceStatusState.value as? UiState.Success)?.data?.environment?.ifBlank { "TESTNET" } ?: "TESTNET"
+      }
+      val liveAvailBalance = _futuresAccount.value?.availableBalance
+        ?: _binanceBalances.value.find { it.asset.equals("USDT", ignoreCase = true) }?.free
+      val deviceFiltersMap = resolveSymbolFiltersForEnv(binEnvForFilters)
+      val deviceFilterDtos = deviceFiltersMap.values.take(35).map {
+        SymbolFilterSyncDto(
+          symbol = it.symbol,
+          minNotional = it.minNotional,
+          minQty = it.minQty,
+          stepSize = it.stepSize
+        )
+      }.ifEmpty { null }
+
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
       val workerScanResult = if (api != null) {
         val (b, ac) = authTokens()
@@ -1976,7 +2087,9 @@ class TradingViewModel(
           engineRunning = effectiveStatus == "RUNNING",
           liveModeUnlocked = prof.liveModeUnlocked,
           marketCategory = "FUTURES",
-          futuresLeverage = cfg.futuresLeverage.toInt().coerceIn(1, 20)
+          futuresLeverage = cfg.futuresLeverage.toInt().coerceIn(1, 20),
+          availableUsdt = if (cfg.tradingMode != "PAPER") liveAvailBalance else cfg.allocatedCapitalUsdt,
+          symbolFilters = deviceFilterDtos
         )
         runCatching {
           val res = api.analyzeMarketsNow(b, ac, baseReq)
@@ -2009,9 +2122,54 @@ class TradingViewModel(
         val (tokens, aiCfgReq, pair) = workerScanResult
         val (b, ac) = tokens
         val (liveOpenSyms, res) = pair
+        res.eligibilityReport?.let { rep ->
+          _eligibilityReport.value = rep
+          emitLiveEvent(
+            "ELIGIBILITY",
+            "Order Eligibility: ${rep.eligibleCount}/${rep.totalChecked} Markets Eligible",
+            rep.summaryReason,
+            rep.cheapestEligibleSymbol ?: rep.cheapestOverallSymbol ?: "",
+            rep.eligibleCount > 0
+          )
+        }
         val scannedCount = res.scannedMarketsCount.takeIf { it > 0 } ?: cfg.watchlistPairs.size
         _lastScannedMarketsCount.value = scannedCount
         val d = res.decision
+        if (res.modelUsed == "eligibility-guard" && d.action == "NO_TRADE") {
+          val reasonText = res.reason.ifBlank { d.reasoning }
+          tradingRepo.recordDecision(
+            currentUserId,
+            AiDecisionLog(
+              userId = currentUserId,
+              symbol = d.symbol,
+              action = "NO_TRADE",
+              mode = "${cfg.tradingMode}_FUTURES",
+              confidence = 0.0,
+              entryPrice = 0.0,
+              stopLoss = 0.0,
+              takeProfit = 0.0,
+              riskRewardRatio = 0.0,
+              positionFraction = 0.0,
+              technicalSummary = d.technicalSummary.ifBlank { "Minimum Order Eligibility Checker blocked all markets." },
+              reasoning = reasonText.take(1190),
+              riskApproved = false,
+              rejectionReason = d.rejectedPairs.joinToString(" | ").ifBlank { reasonText }.take(590)
+            )
+          )
+          tradingRepo.updateEngineState(
+            currentUserId,
+            effectiveStatus,
+            cfg.tradingMode,
+            eng.allocatedUsedUsdt,
+            eng.dailyPnlUsdt,
+            eng.totalRealizedPnlUsdt,
+            eng.openPositionsCount,
+            eng.cycleCount + 1L,
+            reasonText.take(280)
+          )
+          if (showBanner) _actionBanner.value = reasonText
+          return
+        }
         emitLiveEvent(
           "SCORING",
           "Analyzed $scannedCount Markets → ${d.symbol} ${d.action}",
@@ -2102,7 +2260,7 @@ class TradingViewModel(
         if (finalApproved && isEntryAction) {
           val liveAvail = _futuresAccount.value?.availableBalance
           val effectiveCap = if (cfg.tradingMode != "PAPER" && liveAvail != null) {
-            minOf(cfg.allocatedCapitalUsdt, liveAvail)
+            if (cfg.allocatedCapitalUsdt > 0.0) minOf(cfg.allocatedCapitalUsdt, liveAvail) else liveAvail
           } else {
             cfg.allocatedCapitalUsdt
           }
@@ -2321,12 +2479,88 @@ class TradingViewModel(
       val barsBySymbol = finalists.associate { it.first to it.second }
 
       val maxLev = cfg.futuresLeverage.toInt().coerceIn(1, 20)
+      val effectiveAvailFallback = computeEffectiveAvailableUsdt(cfg)
+      val liveOpenSymsFallback = (
+        openPos.map { it.symbol } +
+          _futuresAccount.value?.positions?.filter { abs(it.positionAmt) > 0.0 }?.map { it.symbol }.orEmpty()
+        ).distinct()
+      val eligibilityReport = MinimumOrderEligibilityChecker.evaluateBatch(
+        candidates = candidates.map { c ->
+          val f = deviceFiltersMap[c.symbol.uppercase()]
+          SymbolEligibilityInput(
+            symbol = c.symbol,
+            lastPrice = c.lastPrice,
+            minNotional = f?.minNotional ?: 5.0,
+            minQty = f?.minQty ?: 0.0,
+            stepSize = f?.stepSize ?: 0.001,
+            atrPct = c.indicators.atrPct,
+            quantScore = c.indicators.quantScore.toDouble()
+          )
+        },
+        cfg = EligibilityAccountConfig(
+          availableUsdt = effectiveAvailFallback,
+          usedMarginUsdt = eng.allocatedUsedUsdt,
+          configuredLeverage = maxLev,
+          maxRiskPerTradePct = cfg.maxRiskPerTradePct,
+          maxExposurePct = cfg.maxExposurePct,
+          openSymbols = liveOpenSymsFallback
+        )
+      )
+      _eligibilityReport.value = eligibilityReport
+      emitLiveEvent(
+        "ELIGIBILITY",
+        "Order Eligibility: ${eligibilityReport.eligibleCount}/${eligibilityReport.totalChecked} Markets Eligible",
+        eligibilityReport.summaryReason,
+        eligibilityReport.cheapestEligibleSymbol ?: eligibilityReport.cheapestOverallSymbol ?: "",
+        eligibilityReport.eligibleCount > 0
+      )
+      val eligibleSet = eligibilityReport.results.filter { it.eligible }.map { it.symbol }.toSet()
+      val eligibleCandidates = candidates.filter { it.symbol.uppercase() in eligibleSet }
+      if (eligibleCandidates.isEmpty()) {
+        val fallbackSym = eligibilityReport.cheapestOverallSymbol ?: candidates.first().symbol
+        tradingRepo.recordDecision(
+          currentUserId,
+          AiDecisionLog(
+            userId = currentUserId,
+            symbol = fallbackSym,
+            action = "NO_TRADE",
+            mode = "${cfg.tradingMode}_FUTURES",
+            confidence = 0.0,
+            entryPrice = 0.0,
+            stopLoss = 0.0,
+            takeProfit = 0.0,
+            riskRewardRatio = 0.0,
+            positionFraction = 0.0,
+            technicalSummary = "Minimum Order Eligibility Checker blocked all markets.",
+            reasoning = eligibilityReport.summaryReason.take(1190),
+            riskApproved = false,
+            rejectionReason = eligibilityReport.results.joinToString(" | ") { it.rejectionReason }.take(590)
+          )
+        )
+        tradingRepo.updateEngineState(
+          currentUserId,
+          effectiveStatus,
+          cfg.tradingMode,
+          eng.allocatedUsedUsdt,
+          eng.dailyPnlUsdt,
+          eng.totalRealizedPnlUsdt,
+          eng.openPositionsCount,
+          eng.cycleCount + 1L,
+          eligibilityReport.summaryReason.take(280)
+        )
+        if (showBanner) _actionBanner.value = eligibilityReport.summaryReason
+        return
+      }
+
+      val skippedEligSummary = eligibilityReport.results.filter { !it.eligible }
+        .joinToString("; ") { "${it.symbol}: ${it.rejectionCode} (min $${"%.2f".format(it.minRequiredCapitalUsdt)})" }
       val prop = aiAgent.analyzeMarkets(
-        candidates = candidates,
-        allocatedCapitalUsdt = cfg.allocatedCapitalUsdt,
+        candidates = eligibleCandidates,
+        allocatedCapitalUsdt = effectiveAvailFallback,
         usedCapitalUsdt = eng.allocatedUsedUsdt,
-        openSymbols = openPos.map { it.symbol },
-        recentPerformanceSummary = "Futures Daily=${eng.dailyPnlUsdt} | Scanned=${_lastScannedMarketsCount.value}",
+        openSymbols = liveOpenSymsFallback,
+        recentPerformanceSummary = "Futures Daily=${eng.dailyPnlUsdt} | Scanned=${_lastScannedMarketsCount.value}" +
+          (if (skippedEligSummary.isNotBlank()) " | Eligibility Skipped: $skippedEligSummary" else ""),
         configuredModel = aiCfg.modelId,
         temperature = aiCfg.temperature,
         minConfidence = aiCfg.minConfidence,
@@ -2336,7 +2570,7 @@ class TradingViewModel(
         marketCategory = "FUTURES",
         futuresLeverage = maxLev
       )
-      val cand = candidates.find { it.symbol == prop.symbol } ?: candidates.first()
+      val cand = eligibleCandidates.find { it.symbol == prop.symbol } ?: eligibleCandidates.first()
       emitLiveEvent(
         "SCORING",
         "AI Selected ${cand.symbol}: ${prop.action}",
@@ -2385,11 +2619,11 @@ class TradingViewModel(
           stopLoss = sl,
           takeProfit = tp,
           positionFraction = prop.positionFraction.takeIf { it > 0.0 } ?: 0.25,
-          allocatedCapitalUsdt = cfg.allocatedCapitalUsdt,
+          allocatedCapitalUsdt = effectiveAvailFallback,
           usedCapitalUsdt = eng.allocatedUsedUsdt,
           dailyPnlUsdt = eng.dailyPnlUsdt,
-          openPositionsCount = openPos.size,
-          openSymbols = openPos.map { it.symbol },
+          openPositionsCount = liveOpenSymsFallback.size,
+          openSymbols = liveOpenSymsFallback,
           maxRiskPerTradePct = cfg.maxRiskPerTradePct,
           maxDailyLossPct = cfg.maxDailyLossPct,
           maxOpenPositions = cfg.maxOpenPositions.toInt(),

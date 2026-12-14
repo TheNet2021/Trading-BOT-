@@ -72,6 +72,7 @@ import com.example.data.model.SpotPosition
 import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.model.UserProfile
+import com.example.data.remote.EligibilityReportDto
 import com.example.domain.AppStrings
 import com.example.domain.LiveEngineEvent
 import com.example.domain.formatCryptoPrice
@@ -83,6 +84,7 @@ import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GlowHeroCard
 import com.example.ui.components.LiveStreamPill
 import com.example.ui.components.MetricKeyValueRow
+import com.example.ui.components.OrderEligibilityPanel
 import com.example.ui.components.PriceFlashText
 import com.example.ui.components.SectionHeaderRow
 import com.example.ui.components.SegmentedTabRow
@@ -128,6 +130,7 @@ fun HomeDashboardScreen(
   liveEnginePhase: String = "IDLE",
   liveActivityFeed: List<LiveEngineEvent> = emptyList(),
   lastScannedMarketsCount: Int = 0,
+  eligibilityReport: EligibilityReportDto? = null,
   onStartAi: () -> Unit,
   onStopAi: () -> Unit,
   onEmergencyStop: () -> Unit,
@@ -136,6 +139,7 @@ fun HomeDashboardScreen(
   onToggleKeepTracking: (Boolean) -> Unit = {},
   onToggleScanAllMarkets: (Boolean) -> Unit = {},
   onAnalyzeNow: () -> Unit,
+  onCheckEligibility: () -> Unit = {},
   onSyncRealCapital: () -> Unit,
   onResetCapital: () -> Unit,
   onOpenCoinDetail: (String) -> Unit,
@@ -241,27 +245,35 @@ fun HomeDashboardScreen(
         }
 
         DashboardWidgetIds.ENGINE_STATUS -> {
-          EngineControlWidget(
-            engineState = engineState,
-            tradingConfig = tradingConfig,
-            aiConfig = aiConfig,
-            profile = profile,
-            isBusy = isBusy,
-            strings = strings,
-            keepTrackingEnabled = keepTrackingEnabled,
-            scanAllMarkets = scanAllMarkets,
-            liveEnginePhase = liveEnginePhase,
-            liveActivityFeed = liveActivityFeed,
-            lastScannedMarketsCount = lastScannedMarketsCount,
-            onStartAi = onStartAi,
-            onStopAi = onStopAi,
-            onEmergencyStop = onEmergencyStop,
-            onSelectMode = onSelectMode,
-            onSelectLeverage = onSelectLeverage,
-            onToggleKeepTracking = onToggleKeepTracking,
-            onToggleScanAllMarkets = onToggleScanAllMarkets,
-            onAnalyzeNow = onAnalyzeNow
-          )
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            EngineControlWidget(
+              engineState = engineState,
+              tradingConfig = tradingConfig,
+              aiConfig = aiConfig,
+              profile = profile,
+              isBusy = isBusy,
+              strings = strings,
+              keepTrackingEnabled = keepTrackingEnabled,
+              scanAllMarkets = scanAllMarkets,
+              liveEnginePhase = liveEnginePhase,
+              liveActivityFeed = liveActivityFeed,
+              lastScannedMarketsCount = lastScannedMarketsCount,
+              onStartAi = onStartAi,
+              onStopAi = onStopAi,
+              onEmergencyStop = onEmergencyStop,
+              onSelectMode = onSelectMode,
+              onSelectLeverage = onSelectLeverage,
+              onToggleKeepTracking = onToggleKeepTracking,
+              onToggleScanAllMarkets = onToggleScanAllMarkets,
+              onAnalyzeNow = onAnalyzeNow
+            )
+            OrderEligibilityPanel(
+              report = eligibilityReport,
+              isBusy = isBusy,
+              onRefreshEligibility = onCheckEligibility,
+              compact = true
+            )
+          }
         }
 
         DashboardWidgetIds.QUICK_TOOLS -> {

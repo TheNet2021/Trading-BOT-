@@ -1,0 +1,238 @@
+package com.example.domain
+
+import com.example.data.remote.EligibilityReportDto
+import com.example.data.remote.SymbolEligibilityDto
+import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.round
+
+data class SymbolEligibilityInput(
+  val symbol: String,
+  val lastPrice: Double,
+  val minNotional: Double = 5.0,
+  val minQty: Double = 0.0,
+  val stepSize: Double = 0.001,
+  val symbolMaxLeverage: Int = 20,
+  val atrPct: Double = 1.0,
+  val explicitStopDistancePct: Double? = null,
+  val quantScore: Double = 0.0
+)
+
+data class EligibilityAccountConfig(
+  val availableUsdt: Double,
+  val usedMarginUsdt: Double = 0.0,
+  val configuredLeverage: Int = 5,
+  val maxRiskPerTradePct: Double = 1.5,
+  val maxExposurePct: Double = 80.0,
+  val openSymbols: List<String> = emptyList()
+)
+
+/**
+ * Intelligent Minimum Order Eligibility Checker for Binance USD-M Futures.
+ * Verifies whether actual available USDT supports each symbol's exchange MIN_NOTIONAL / minQty
+ * while strictly honoring configured risk %, max exposure %, leverage (never escalated),
+ * round-trip taker fees (0.10%), and liquidation buffer safety.
+ */
+object MinimumOrderEligibilityChecker {
+  const val ROUND_TRIP_TAKER_FEE_RATE = 0.001 // 0.05% entry + 0.05% exit USD-M Futures taker fee
+
+  private fun round2(n: Double): Double =
+    if (!n.isFinite()) 0.0 else round(n * 100.0) / 100.0
+
+  private fun round4(n: Double): Double =
+    if (!n.isFinite()) 0.0 else round(n * 10_000.0) / 10_000.0
+
+  private fun ceilToStep(value: Double, step: Double): Double {
+    if (!value.isFinite() || value <= 0.0) return 0.0
+    if (!step.isFinite() || step <= 0.0) return value
+    val units = ceil((value - 1e-12) / step)
+    return round((units * step) * 100_000_000.0) / 100_000_000.0
+  }
+
+  private fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)
+
+  fun evaluateSymbol(
+    sym: SymbolEligibilityInput,
+    cfg: EligibilityAccountConfig
+  ): SymbolEligibilityDto {
+    val symbol = sym.symbol.trim().uppercase(Locale.US)
+    val lastPrice = if (sym.lastPrice.isFinite()) sym.lastPrice else 0.0
+    val exchangeMinNotional = max(1.0, if (sym.minNotional.isFinite()) sym.minNotional else 5.0)
+    val minQty = max(0.0, if (sym.minQty.isFinite()) sym.minQty else 0.0)
+    val stepSize = max(0.0, if (sym.stepSize.isFinite()) sym.stepSize else 0.001)
+    val symbolMaxLev = sym.symbolMaxLeverage.coerceIn(1, 125)
+    // Clamp DOWN only: never raise leverage above user's configured limit
+    val effectiveLeverage = min(symbolMaxLev, cfg.configuredLeverage.coerceIn(1, 20))
+    val maxRiskPct = cfg.maxRiskPerTradePct.coerceIn(0.1, 50.0)
+    val maxExpPct = cfg.maxExposurePct.coerceIn(5.0, 100.0)
+    val availableUsdt = max(0.0, if (cfg.availableUsdt.isFinite()) cfg.availableUsdt else 0.0)
+    val usedMarginUsdt = max(0.0, if (cfg.usedMarginUsdt.isFinite()) cfg.usedMarginUsdt else 0.0)
+    val quantScore = if (sym.quantScore.isFinite()) sym.quantScore else 0.0
+
+    val maxSafeStopPct = if (effectiveLeverage > 1) min(0.15, 0.80 / effectiveLeverage) else 0.15
+    val rawAtrStop = if (sym.atrPct > 0.0 && sym.atrPct.isFinite()) (sym.atrPct * 1.5) / 100.0 else 0.015
+    val estimatedStopPct = if (sym.explicitStopDistancePct != null && sym.explicitStopDistancePct > 0.0 && sym.explicitStopDistancePct.isFinite()) {
+      sym.explicitStopDistancePct
+    } else {
+      rawAtrStop.coerceIn(0.005, 0.12)
+    }
+
+    if (lastPrice <= 0.0) {
+      val minMargin = round2(exchangeMinNotional / effectiveLeverage)
+      val estFee = round2(exchangeMinNotional * ROUND_TRIP_TAKER_FEE_RATE)
+      return SymbolEligibilityDto(
+        symbol = symbol,
+        eligible = false,
+        lastPrice = 0.0,
+        quantScore = quantScore,
+        exchangeMinNotionalUsdt = round2(exchangeMinNotional),
+        effectiveMinNotionalUsdt = round2(exchangeMinNotional),
+        minQty = minQty,
+        effectiveLeverage = effectiveLeverage,
+        estimatedStopPct = round4(estimatedStopPct),
+        maxSafeStopPct = round4(maxSafeStopPct),
+        liquidationSafe = false,
+        minMarginUsdt = minMargin,
+        estimatedFeesUsdt = estFee,
+        minMarginPlusFeesUsdt = round2(minMargin + estFee),
+        minCapitalForRiskUsdt = 0.0,
+        minCapitalForExposureUsdt = 0.0,
+        minRequiredCapitalUsdt = round2(minMargin + estFee),
+        maxAffordableNotionalUsdt = 0.0,
+        capitalShortfallUsdt = minMargin,
+        rejectionCode = "INVALID_MARKET_DATA",
+        rejectionReason = "$symbol skipped: live Futures price unavailable from exchange."
+      )
+    }
+
+    val requiredQtyByNotional = exchangeMinNotional / lastPrice
+    val minRequiredQty = ceilToStep(max(minQty, requiredQtyByNotional), stepSize)
+    val effectiveMinNotionalUsdt = round2(max(exchangeMinNotional, minRequiredQty * lastPrice))
+
+    val minMarginUsdt = effectiveMinNotionalUsdt / effectiveLeverage
+    val estimatedFeesUsdt = effectiveMinNotionalUsdt * ROUND_TRIP_TAKER_FEE_RATE
+    val minMarginPlusFeesUsdt = minMarginUsdt + estimatedFeesUsdt
+
+    val minCapitalForRiskUsdt = (effectiveMinNotionalUsdt * estimatedStopPct) / (maxRiskPct / 100.0)
+    val minCapitalForExposureUsdt =
+      effectiveMinNotionalUsdt / (effectiveLeverage * (maxExpPct / 100.0)) + usedMarginUsdt
+    val minRequiredCapitalUsdt = round2(
+      max(minMarginPlusFeesUsdt + usedMarginUsdt, max(minCapitalForRiskUsdt, minCapitalForExposureUsdt))
+    )
+
+    val remainingWallet = max(0.0, availableUsdt - usedMarginUsdt)
+    val capByMarginAndFees = remainingWallet / (1.0 / effectiveLeverage + ROUND_TRIP_TAKER_FEE_RATE)
+    val capByRisk = (availableUsdt * (maxRiskPct / 100.0)) / max(estimatedStopPct, 0.002)
+    val capByExposure = max(0.0, availableUsdt * (maxExpPct / 100.0) - usedMarginUsdt) * effectiveLeverage
+    val maxAffordableNotionalUsdt = round2(max(0.0, min(capByMarginAndFees, min(capByRisk, capByExposure))))
+
+    val liquidationSafe = estimatedStopPct < maxSafeStopPct && estimatedStopPct >= 0.002
+    val shortfall = round2(max(0.0, minRequiredCapitalUsdt - availableUsdt))
+    val openUpper = cfg.openSymbols.map { it.trim().uppercase(Locale.US) }
+
+    var rejectionCode = "ELIGIBLE"
+    var rejectionReason =
+      "Eligible: $${fmt2(availableUsdt)} >= min required $${fmt2(minRequiredCapitalUsdt)} USDT (${effectiveLeverage}x, min order $${fmt2(effectiveMinNotionalUsdt)})."
+
+    if (symbol in openUpper) {
+      rejectionCode = "ALREADY_OPEN"
+      rejectionReason = "$symbol skipped: active position already open (duplicate position guard)."
+    } else if (!liquidationSafe) {
+      rejectionCode = "LIQUIDATION_SAFETY"
+      rejectionReason =
+        "$symbol skipped: est. stop ${fmt2(estimatedStopPct * 100.0)}% exceeds ${fmt2(maxSafeStopPct * 100.0)}% liquidation buffer at ${effectiveLeverage}x leverage."
+    } else if (availableUsdt <= 0.0) {
+      rejectionCode = "ZERO_BALANCE"
+      rejectionReason =
+        "$symbol rejected: available balance is $0.00 USDT; requires min $${fmt2(minRequiredCapitalUsdt)} USDT ($${fmt2(effectiveMinNotionalUsdt)} min notional at ${effectiveLeverage}x, ${maxRiskPct}% risk & fees)."
+    } else if (remainingWallet < minMarginPlusFeesUsdt) {
+      rejectionCode = "MARGIN_AND_FEES"
+      rejectionReason =
+        "$symbol rejected: available $${fmt2(remainingWallet)} USDT cannot cover $${fmt2(minMarginPlusFeesUsdt)} margin+fees ($${fmt2(minMarginUsdt)} margin + $${fmt2(estimatedFeesUsdt)} fees for $${fmt2(effectiveMinNotionalUsdt)} min notional at ${effectiveLeverage}x). Min required: $${fmt2(minRequiredCapitalUsdt)} USDT."
+    } else if (availableUsdt + 1e-6 < minCapitalForExposureUsdt) {
+      rejectionCode = "EXPOSURE_LIMIT"
+      rejectionReason =
+        "$symbol rejected: ${maxExpPct.toInt()}% max exposure caps notional at $${fmt2(capByExposure)} < $${fmt2(effectiveMinNotionalUsdt)} exchange min. Min required: $${fmt2(minRequiredCapitalUsdt)} USDT."
+    } else if (availableUsdt + 1e-6 < minCapitalForRiskUsdt) {
+      rejectionCode = "RISK_LIMIT"
+      rejectionReason =
+        "$symbol rejected: ${fmt2(maxRiskPct)}% risk limit with ${fmt2(estimatedStopPct * 100.0)}% stop caps notional at $${fmt2(capByRisk)} < $${fmt2(effectiveMinNotionalUsdt)} exchange min. Min required: $${fmt2(minRequiredCapitalUsdt)} USDT (risk & ${effectiveLeverage}x leverage preserved)."
+    }
+
+    return SymbolEligibilityDto(
+      symbol = symbol,
+      eligible = rejectionCode == "ELIGIBLE",
+      lastPrice = lastPrice,
+      quantScore = quantScore,
+      exchangeMinNotionalUsdt = round2(exchangeMinNotional),
+      effectiveMinNotionalUsdt = effectiveMinNotionalUsdt,
+      minQty = minQty,
+      effectiveLeverage = effectiveLeverage,
+      estimatedStopPct = round4(estimatedStopPct),
+      maxSafeStopPct = round4(maxSafeStopPct),
+      liquidationSafe = liquidationSafe,
+      minMarginUsdt = round2(minMarginUsdt),
+      estimatedFeesUsdt = round2(estimatedFeesUsdt),
+      minMarginPlusFeesUsdt = round2(minMarginPlusFeesUsdt),
+      minCapitalForRiskUsdt = round2(minCapitalForRiskUsdt),
+      minCapitalForExposureUsdt = round2(minCapitalForExposureUsdt),
+      minRequiredCapitalUsdt = minRequiredCapitalUsdt,
+      maxAffordableNotionalUsdt = maxAffordableNotionalUsdt,
+      capitalShortfallUsdt = shortfall,
+      rejectionCode = rejectionCode,
+      rejectionReason = rejectionReason
+    )
+  }
+
+  fun evaluateBatch(
+    candidates: List<SymbolEligibilityInput>,
+    cfg: EligibilityAccountConfig,
+    nowMs: Long = System.currentTimeMillis()
+  ): EligibilityReportDto {
+    val results = candidates.map { evaluateSymbol(it, cfg) }
+    val eligible = results.filter { it.eligible }
+    val rejected = results.filter { !it.eligible }
+
+    val sortedByCost = results.filter { it.minRequiredCapitalUsdt > 0.0 }.sortedBy { it.minRequiredCapitalUsdt }
+    val cheapestOverall = sortedByCost.firstOrNull()
+    val cheapestEligible = eligible.minByOrNull { it.minRequiredCapitalUsdt }
+
+    val summaryReason = when {
+      results.isEmpty() ->
+        "No candidate markets provided for Minimum Order Eligibility Check."
+      eligible.isEmpty() -> {
+        val cheapestDesc = if (cheapestOverall != null) {
+          "Lowest requirement is ${cheapestOverall.symbol} ($${fmt2(cheapestOverall.minRequiredCapitalUsdt)} USDT for $${fmt2(cheapestOverall.effectiveMinNotionalUsdt)} min notional at ${cheapestOverall.effectiveLeverage}x / ${cfg.maxRiskPerTradePct}% risk)."
+        } else {
+          "No market met exchange minimum notional and risk limits."
+        }
+        "INSUFFICIENT BALANCE — TRADE SKIPPED: 0/${results.size} markets eligible with $${fmt2(cfg.availableUsdt)} USDT. $cheapestDesc"
+      }
+      else -> {
+        val minReqNote = cheapestEligible?.let {
+          ", min req from $${fmt2(it.minRequiredCapitalUsdt)} USDT on ${it.symbol}"
+        }.orEmpty()
+        "${eligible.size}/${results.size} markets eligible at ${cfg.configuredLeverage}x • ${cfg.maxRiskPerTradePct}% risk (Avail $${fmt2(cfg.availableUsdt)} USDT$minReqNote)."
+      }
+    }
+
+    return EligibilityReportDto(
+      checkedAtMs = nowMs,
+      availableUsdt = round2(cfg.availableUsdt),
+      usedMarginUsdt = round2(cfg.usedMarginUsdt),
+      configuredLeverage = cfg.configuredLeverage.coerceIn(1, 20),
+      maxRiskPerTradePct = cfg.maxRiskPerTradePct,
+      maxExposurePct = cfg.maxExposurePct,
+      totalChecked = results.size,
+      eligibleCount = eligible.size,
+      rejectedCount = rejected.size,
+      lowestMinRequiredCapitalUsdt = cheapestOverall?.minRequiredCapitalUsdt ?: 0.0,
+      cheapestEligibleSymbol = cheapestEligible?.symbol,
+      cheapestOverallSymbol = cheapestOverall?.symbol,
+      summaryReason = summaryReason,
+      results = results
+    )
+  }
+}

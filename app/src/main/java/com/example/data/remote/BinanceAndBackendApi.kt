@@ -405,6 +405,71 @@ data class BackendTechnicalSnapshotDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class SymbolFilterSyncDto(
+  val symbol: String,
+  val minNotional: Double = 5.0,
+  val minQty: Double = 0.0,
+  val stepSize: Double = 0.001
+)
+
+@JsonClass(generateAdapter = true)
+data class SymbolEligibilityDto(
+  val symbol: String = "",
+  val eligible: Boolean = false,
+  val lastPrice: Double = 0.0,
+  val quantScore: Double = 0.0,
+  val exchangeMinNotionalUsdt: Double = 5.0,
+  val effectiveMinNotionalUsdt: Double = 5.0,
+  val minQty: Double = 0.0,
+  val effectiveLeverage: Int = 5,
+  val estimatedStopPct: Double = 0.015,
+  val maxSafeStopPct: Double = 0.15,
+  val liquidationSafe: Boolean = true,
+  val minMarginUsdt: Double = 0.0,
+  val estimatedFeesUsdt: Double = 0.0,
+  val minMarginPlusFeesUsdt: Double = 0.0,
+  val minCapitalForRiskUsdt: Double = 0.0,
+  val minCapitalForExposureUsdt: Double = 0.0,
+  val minRequiredCapitalUsdt: Double = 0.0,
+  val maxAffordableNotionalUsdt: Double = 0.0,
+  val capitalShortfallUsdt: Double = 0.0,
+  val rejectionCode: String = "ELIGIBLE",
+  val rejectionReason: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class EligibilityReportDto(
+  val checkedAtMs: Long = 0L,
+  val availableUsdt: Double = 0.0,
+  val usedMarginUsdt: Double = 0.0,
+  val configuredLeverage: Int = 5,
+  val maxRiskPerTradePct: Double = 1.5,
+  val maxExposurePct: Double = 80.0,
+  val totalChecked: Int = 0,
+  val eligibleCount: Int = 0,
+  val rejectedCount: Int = 0,
+  val lowestMinRequiredCapitalUsdt: Double = 0.0,
+  val cheapestEligibleSymbol: String? = null,
+  val cheapestOverallSymbol: String? = null,
+  val summaryReason: String = "",
+  val results: List<SymbolEligibilityDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class EligibilityCheckRequest(
+  val symbols: List<String> = emptyList(),
+  val openPositionSymbols: List<String> = emptyList(),
+  val allocatedCapitalUsdt: Double = 0.0,
+  val availableUsdt: Double? = null,
+  val maxRiskPerTradePct: Double = 1.5,
+  val maxExposurePct: Double = 80.0,
+  val tradingMode: String = "PAPER",
+  val futuresLeverage: Int = 5,
+  val marketSnapshots: List<BackendTechnicalSnapshotDto>? = null,
+  val symbolFilters: List<SymbolFilterSyncDto>? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class AnalyzeMarketsRequest(
   val symbols: List<String> = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT"),
   val scanAllMarkets: Boolean = true,
@@ -424,7 +489,9 @@ data class AnalyzeMarketsRequest(
   val marketCategory: String = "FUTURES",
   val futuresLeverage: Int = 5,
   val marketSnapshots: List<BackendTechnicalSnapshotDto>? = null,
-  val scannedMarketsCount: Int? = null
+  val scannedMarketsCount: Int? = null,
+  val availableUsdt: Double? = null,
+  val symbolFilters: List<SymbolFilterSyncDto>? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -556,7 +623,8 @@ data class WorkerRuntimeDto(
   val openSymbols: List<String> = emptyList(),
   val cycleCount: Long = 0L,
   val lastCycleTimestampMs: Long = 0L,
-  val lastActionSummary: String = ""
+  val lastActionSummary: String = "",
+  val lastEligibilityReport: EligibilityReportDto? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -641,7 +709,8 @@ data class AnalyzeMarketsResponse(
   val computedNotionalUsdt: Double = 0.0,
   val effectiveLeverage: Int = 5,
   val scannedMarketsCount: Int = 0,
-  val deepAnalyzedCount: Int = 0
+  val deepAnalyzedCount: Int = 0,
+  val eligibilityReport: EligibilityReportDto? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -882,6 +951,13 @@ interface NemotradeBackendApi {
     @Header("X-Firebase-AppCheck") appCheck: String?,
     @Body body: AnalyzeMarketsRequest = AnalyzeMarketsRequest()
   ): AnalyzeMarketsResponse
+
+  @POST("api/v1/markets/eligibility")
+  suspend fun checkMarketEligibility(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: EligibilityCheckRequest
+  ): EligibilityReportDto
 
   @POST("api/v1/engine/start")
   suspend fun startEngine(

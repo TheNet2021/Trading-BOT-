@@ -1468,3 +1468,211 @@ test("Worker Keep Tracking cron repairs SL/TP, detects closed positions, and del
   }
 });
 
+test("Minimum Order Eligibility Checker skips high-minimum BTCUSDT, passes only eligible SOLUSDT to Gemini, and short-circuits when 0 eligible", async () => {
+  const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key-1234" });
+  const originalFetch = globalThis.fetch;
+  let geminiCallCount = 0;
+  let lastGeminiPrompt = "";
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/fapi/v1/exchangeInfo")) {
+      return new Response(
+        JSON.stringify({
+          symbols: [
+            {
+              symbol: "BTCUSDT",
+              status: "TRADING",
+              filters: [
+                { filterType: "LOT_SIZE", stepSize: "0.001", minQty: "0.001", maxQty: "1000" },
+                { filterType: "MIN_NOTIONAL", notional: "100" },
+              ],
+            },
+            {
+              symbol: "SOLUSDT",
+              status: "TRADING",
+              filters: [
+                { filterType: "LOT_SIZE", stepSize: "0.1", minQty: "0.1", maxQty: "10000" },
+                { filterType: "MIN_NOTIONAL", notional: "5" },
+              ],
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/ticker/24hr")) {
+      return new Response(
+        JSON.stringify([
+          { symbol: "BTCUSDT", lastPrice: "95000.0", priceChangePercent: "1.5", quoteVolume: "3000000000", highPrice: "96000", lowPrice: "94000" },
+          { symbol: "SOLUSDT", lastPrice: "150.0", priceChangePercent: "3.2", quoteVolume: "1500000000", highPrice: "154", lowPrice: "145" },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/klines")) {
+      const base = url.includes("SOLUSDT") ? 145 : 94000;
+      const bars = makeCandles(80, base).map((c) => [
+        c.openTime,
+        String(c.open),
+        String(c.high),
+        String(c.low),
+        String(c.close),
+        String(c.volume),
+        c.closeTime,
+      ]);
+      return new Response(JSON.stringify(bars), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/premiumIndex")) {
+      return new Response(
+        JSON.stringify([
+          { symbol: "BTCUSDT", markPrice: "95000.0", lastFundingRate: "0.0001", nextFundingTime: Date.now() + 3600000 },
+          { symbol: "SOLUSDT", markPrice: "150.0", lastFundingRate: "0.0001", nextFundingTime: Date.now() + 3600000 },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes(":generateContent")) {
+      geminiCallCount += 1;
+      lastGeminiPrompt = String(init?.body || "");
+      const aiPayload = JSON.stringify({
+        action: "SHORT",
+        symbol: "SOLUSDT",
+        confidence: 0.88,
+        entryPrice: 150,
+        stopLoss: 151.8,
+        takeProfit: 145.5,
+        positionFraction: 0.9,
+        setupType: "TREND_CONTINUATION",
+        recommendedLeverage: 5,
+        technicalSummary: "Eligible SOLUSDT bearish momentum",
+        reasoning: "Only SOLUSDT meets min order and risk constraints",
+        rejectedPairs: ["BTCUSDT"],
+      });
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: aiPayload }] } }] }),
+        { status: 200 }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const headers = {
+      Authorization: "Bearer test-worker-secret-token",
+      "Content-Type": "application/json",
+    };
+
+    // Case A: $15.00 USDT at 5x & 5% risk -> BTCUSDT (0.002 BTC = $190 min notional -> $38+ margin) rejected, SOLUSDT (0.1 SOL = $15 min) eligible!
+    const resA = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          symbols: ["BTCUSDT", "SOLUSDT"],
+          scanAllMarkets: false,
+          allocatedCapitalUsdt: 15.0,
+          maxRiskPerTradePct: 5.0,
+          maxExposurePct: 80.0,
+          tradingMode: "PAPER",
+          futuresLeverage: 5,
+          engineRunning: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(resA.status, 200);
+    const jsonA = (await resA.json()) as {
+      approved: boolean;
+      effectiveLeverage: number;
+      decision: { symbol: string; action: string };
+      eligibilityReport: {
+        eligibleCount: number;
+        rejectedCount: number;
+        cheapestEligibleSymbol: string;
+        results: Array<{ symbol: string; eligible: boolean; rejectionCode: string; minRequiredCapitalUsdt: number; rejectionReason: string }>;
+      };
+    };
+    assert.equal(geminiCallCount, 1);
+    assert.equal(jsonA.eligibilityReport.eligibleCount, 1);
+    assert.equal(jsonA.eligibilityReport.rejectedCount, 1);
+    assert.equal(jsonA.eligibilityReport.cheapestEligibleSymbol, "SOLUSDT");
+    const btcRow = jsonA.eligibilityReport.results.find((r) => r.symbol === "BTCUSDT");
+    assert.ok(btcRow && !btcRow.eligible);
+    assert.equal(btcRow.rejectionCode, "MARGIN_AND_FEES");
+    assert.ok(btcRow.minRequiredCapitalUsdt >= 20);
+    assert.equal(jsonA.decision.symbol, "SOLUSDT");
+    assert.equal(jsonA.effectiveLeverage, 5); // Never increased leverage!
+    assert.ok(!lastGeminiPrompt.includes('"symbol":"BTCUSDT"'));
+
+    // Case B: $0.50 USDT -> BOTH BTCUSDT & SOLUSDT fail -> MUST short-circuit without calling Gemini!
+    const callsBeforeB = geminiCallCount;
+    const resB = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          symbols: ["BTCUSDT", "SOLUSDT"],
+          scanAllMarkets: false,
+          allocatedCapitalUsdt: 0.5,
+          maxRiskPerTradePct: 2.0,
+          maxExposurePct: 80.0,
+          tradingMode: "PAPER",
+          futuresLeverage: 5,
+          engineRunning: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(resB.status, 200);
+    assert.equal(geminiCallCount, callsBeforeB);
+    const jsonB = (await resB.json()) as {
+      approved: boolean;
+      modelUsed: string;
+      reason: string;
+      decision: { action: string };
+      eligibilityReport: { eligibleCount: number; lowestMinRequiredCapitalUsdt: number };
+    };
+    assert.equal(jsonB.approved, false);
+    assert.equal(jsonB.modelUsed, "eligibility-guard");
+    assert.equal(jsonB.decision.action, "NO_TRADE");
+    assert.ok(jsonB.reason.startsWith("INSUFFICIENT BALANCE — TRADE SKIPPED"));
+    assert.equal(jsonB.eligibilityReport.eligibleCount, 0);
+    assert.ok(jsonB.eligibilityReport.lowestMinRequiredCapitalUsdt > 0.5);
+
+    // Case C: Standalone POST /api/v1/markets/eligibility endpoint ($4.00 covers $3.02 margin+fees for 0.1 SOL @ $150, fails 1.5% risk limit)
+    const eligRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/markets/eligibility", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          symbols: ["BTCUSDT", "SOLUSDT"],
+          allocatedCapitalUsdt: 4.0,
+          maxRiskPerTradePct: 1.5,
+          maxExposurePct: 80.0,
+          futuresLeverage: 5,
+          tradingMode: "PAPER",
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(eligRes.status, 200);
+    const eligJson = (await eligRes.json()) as {
+      eligibleCount: number;
+      results: Array<{ symbol: string; rejectionCode: string; minMarginPlusFeesUsdt: number; minCapitalForRiskUsdt: number }>;
+    };
+    assert.equal(eligJson.eligibleCount, 0);
+    const solElig = eligJson.results.find((r) => r.symbol === "SOLUSDT");
+    assert.ok(solElig);
+    assert.equal(solElig.rejectionCode, "RISK_LIMIT");
+    assert.ok(solElig.minMarginPlusFeesUsdt > 3.0 && solElig.minMarginPlusFeesUsdt < 4.0);
+    assert.ok(solElig.minCapitalForRiskUsdt > 4.0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+

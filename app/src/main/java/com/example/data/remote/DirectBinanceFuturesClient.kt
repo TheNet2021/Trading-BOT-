@@ -27,6 +27,15 @@ import kotlin.math.roundToInt
 
 class DirectBinanceFuturesClient {
 
+  data class PublicSymbolFilterSummary(
+    val symbol: String,
+    val stepSize: Double,
+    val minQty: Double,
+    val maxQty: Double,
+    val tickSize: Double,
+    val minNotional: Double
+  )
+
   private data class SymbolFilters(
     val symbol: String,
     val stepSize: Double,
@@ -50,6 +59,7 @@ class DirectBinanceFuturesClient {
   private val serverOffsetMs = ConcurrentHashMap<String, Long>()
   private val lastTimeSyncMs = ConcurrentHashMap<String, Long>()
   private val symbolFilterCache = ConcurrentHashMap<String, SymbolFilters>()
+  private val bulkExchangeInfoTimestampMs = ConcurrentHashMap<String, Long>()
   private val positionModeCache = ConcurrentHashMap<String, CachedMode>()
   private val maxLeverageCache = ConcurrentHashMap<String, CachedMaxLeverage>()
 
@@ -792,25 +802,31 @@ class DirectBinanceFuturesClient {
     )
   }
 
-  private suspend fun getSymbolFilters(symbol: String, env: String): SymbolFilters {
+  suspend fun getAllSymbolFilters(env: String, forceRefresh: Boolean = false): Map<String, PublicSymbolFilterSummary> {
     val normEnv = normalizeEnv(env)
-    val cleanSym = symbol.uppercase()
-    val cacheKey = "${normEnv}_$cleanSym"
     val now = System.currentTimeMillis()
-    val cached = symbolFilterCache[cacheKey]
-    if (cached != null && now - cached.cachedAtMs < 600_000L) {
-      return cached
+    val bulkTs = bulkExchangeInfoTimestampMs[normEnv] ?: 0L
+    if (!forceRefresh && bulkTs > 0L && now - bulkTs < 300_000L) {
+      val cachedPrefix = "${normEnv}_"
+      val fromCache = symbolFilterCache.entries
+        .filter { it.key.startsWith(cachedPrefix) && now - it.value.cachedAtMs < 600_000L }
+        .associate {
+          val v = it.value
+          v.symbol to PublicSymbolFilterSummary(v.symbol, v.stepSize, v.minQty, v.maxQty, v.tickSize, v.minNotional)
+        }
+      if (fromCache.size >= 10) return fromCache
     }
+
     val raw = requestAcrossHosts(hostsFor(normEnv), "/fapi/v1/exchangeInfo")
     val obj = JSONObject(raw)
     val symbols = obj.optJSONArray("symbols") ?: JSONArray()
+    val parsed = HashMap<String, PublicSymbolFilterSummary>(symbols.length())
     for (i in 0 until symbols.length()) {
       val s = symbols.optJSONObject(i) ?: continue
-      if (!s.optString("symbol").equals(cleanSym, ignoreCase = true)) continue
       val status = s.optString("status", "TRADING")
-      if (status != "TRADING") {
-        throw IllegalStateException("USD-M Futures contract $cleanSym is not active for trading.")
-      }
+      if (status != "TRADING") continue
+      val sym = s.optString("symbol").uppercase()
+      if (sym.isBlank()) continue
       var stepSize = 0.001
       var minQty = 0.001
       var maxQty = 1_000_000.0
@@ -833,11 +849,28 @@ class DirectBinanceFuturesClient {
           }
         }
       }
-      return SymbolFilters(cleanSym, stepSize, minQty, maxQty, tickSize, minNotional, now).also {
-        symbolFilterCache[cacheKey] = it
-      }
+      val entry = SymbolFilters(sym, stepSize, minQty, maxQty, tickSize, minNotional, now)
+      symbolFilterCache["${normEnv}_$sym"] = entry
+      parsed[sym] = PublicSymbolFilterSummary(sym, stepSize, minQty, maxQty, tickSize, minNotional)
     }
-    throw IllegalStateException("USD-M Futures contract $cleanSym not found on Binance.")
+    if (parsed.size >= 10) {
+      bulkExchangeInfoTimestampMs[normEnv] = now
+    }
+    return parsed
+  }
+
+  private suspend fun getSymbolFilters(symbol: String, env: String): SymbolFilters {
+    val normEnv = normalizeEnv(env)
+    val cleanSym = symbol.uppercase()
+    val cacheKey = "${normEnv}_$cleanSym"
+    val now = System.currentTimeMillis()
+    val cached = symbolFilterCache[cacheKey]
+    if (cached != null && now - cached.cachedAtMs < 600_000L) {
+      return cached
+    }
+    getAllSymbolFilters(normEnv, forceRefresh = true)
+    symbolFilterCache[cacheKey]?.let { return it }
+    throw IllegalStateException("USD-M Futures contract $cleanSym not found or inactive on Binance.")
   }
 
   private suspend fun placeBracketCloseOrder(

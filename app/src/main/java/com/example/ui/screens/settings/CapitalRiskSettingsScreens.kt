@@ -42,8 +42,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.model.TradingConfig
 import com.example.data.model.UserProfile
+import com.example.data.remote.EligibilityReportDto
 import com.example.domain.AppStrings
 import com.example.ui.components.MetricKeyValueRow
+import com.example.ui.components.OrderEligibilityPanel
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.DeepBlack
 import com.example.ui.theme.ElectricBlue
@@ -69,7 +71,10 @@ fun CapitalManagementScreen(
   onSyncFromBinance: () -> Unit,
   onResetToZero: () -> Unit,
   onOpenBinanceConnection: () -> Unit,
-  onValidationError: (String) -> Unit
+  onValidationError: (String) -> Unit,
+  eligibilityReport: EligibilityReportDto? = null,
+  isBusy: Boolean = false,
+  onCheckEligibility: () -> Unit = {}
 ) {
   var allocationText by remember(tradingConfig.allocatedCapitalUsdt) {
     mutableStateOf(if (tradingConfig.allocatedCapitalUsdt <= 0.0) "0" else "%.2f".format(tradingConfig.allocatedCapitalUsdt).trimEnd('0').trimEnd('.'))
@@ -112,6 +117,15 @@ fun CapitalManagementScreen(
           }
         }
       }
+    }
+
+    item {
+      OrderEligibilityPanel(
+        report = eligibilityReport,
+        isBusy = isBusy,
+        onRefreshEligibility = onCheckEligibility,
+        compact = true
+      )
     }
 
     item {

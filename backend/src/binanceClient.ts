@@ -807,13 +807,22 @@ export class BinanceFuturesClient {
       });
   }
 
-  async getFuturesSymbolFilters(symbol: string, env: BinanceEnvironment = "MAINNET"): Promise<SymbolFilters> {
-    const cleanSym = symbol.toUpperCase();
+  private exchangeInfoCache = new Map<BinanceEnvironment, { map: Map<string, SymbolFilters>; cachedAtMs: number }>();
+
+  async getAllFuturesSymbolFiltersMap(
+    env: BinanceEnvironment = "MAINNET",
+    forceRefresh = false
+  ): Promise<Map<string, SymbolFilters>> {
+    const now = Date.now();
+    const cached = !forceRefresh ? this.exchangeInfoCache.get(env) : undefined;
+    if (cached && now - cached.cachedAtMs < 300_000) {
+      return cached.map;
+    }
     const info = (await this.requestAcrossHosts(
       this.getFuturesHosts(env),
       `/fapi/v1/exchangeInfo`
     )) as {
-      symbols: Array<{
+      symbols?: Array<{
         symbol: string;
         status?: string;
         baseAsset?: string;
@@ -822,32 +831,51 @@ export class BinanceFuturesClient {
         filters: Array<Record<string, string>>;
       }>;
     };
-    const sym = info.symbols?.find((s) => s.symbol.toUpperCase() === cleanSym);
-    if (!sym || (sym.status && sym.status !== "TRADING")) {
+    const result = new Map<string, SymbolFilters>();
+    for (const sym of info.symbols || []) {
+      if (sym.status && sym.status !== "TRADING") continue;
+      const cleanSym = sym.symbol.toUpperCase();
+      const lot = sym.filters.find((f) => f.filterType === "LOT_SIZE");
+      const price = sym.filters.find((f) => f.filterType === "PRICE_FILTER");
+      const notional =
+        sym.filters.find((f) => f.filterType === "MIN_NOTIONAL") ||
+        sym.filters.find((f) => f.filterType === "NOTIONAL");
+      result.set(cleanSym, {
+        symbol: cleanSym,
+        status: sym.status || "TRADING",
+        baseAsset: sym.baseAsset || cleanSym.replace("USDT", ""),
+        quoteAsset: sym.quoteAsset || "USDT",
+        stepSize: Number(lot?.stepSize || "0.001"),
+        minQty: Number(lot?.minQty || "0.001"),
+        maxQty: Number(lot?.maxQty || "1000000"),
+        tickSize: Number(price?.tickSize || "0.01"),
+        minPrice: Number(price?.minPrice || "0.0001"),
+        maxPrice: Number(price?.maxPrice || "100000000"),
+        minNotional: Number(notional?.notional || notional?.minNotional || "5"),
+      });
+    }
+    if (result.size >= 10) {
+      this.exchangeInfoCache.set(env, { map: result, cachedAtMs: now });
+    }
+    return result;
+  }
+
+  async getFuturesSymbolFilters(symbol: string, env: BinanceEnvironment = "MAINNET"): Promise<SymbolFilters> {
+    const cleanSym = symbol.toUpperCase();
+    let map = await this.getAllFuturesSymbolFiltersMap(env);
+    let sym = map.get(cleanSym);
+    if (!sym) {
+      map = await this.getAllFuturesSymbolFiltersMap(env, true);
+      sym = map.get(cleanSym);
+    }
+    if (!sym) {
       throw new BinanceApiError({
         message: `USD-M Futures contract ${cleanSym} is not active for trading.`,
         component: "BINANCE_ORDER_ENGINE",
         httpStatus: 400,
       });
     }
-    const lot = sym.filters.find((f) => f.filterType === "LOT_SIZE");
-    const price = sym.filters.find((f) => f.filterType === "PRICE_FILTER");
-    const notional =
-      sym.filters.find((f) => f.filterType === "MIN_NOTIONAL") ||
-      sym.filters.find((f) => f.filterType === "NOTIONAL");
-    return {
-      symbol: sym.symbol,
-      status: sym.status || "TRADING",
-      baseAsset: sym.baseAsset || cleanSym.replace("USDT", ""),
-      quoteAsset: sym.quoteAsset || "USDT",
-      stepSize: Number(lot?.stepSize || "0.001"),
-      minQty: Number(lot?.minQty || "0.001"),
-      maxQty: Number(lot?.maxQty || "1000000"),
-      tickSize: Number(price?.tickSize || "0.01"),
-      minPrice: Number(price?.minPrice || "0.0001"),
-      maxPrice: Number(price?.maxPrice || "100000000"),
-      minNotional: Number(notional?.notional || notional?.minNotional || "5"),
-    };
+    return sym;
   }
 
   async getFuturesAccount(

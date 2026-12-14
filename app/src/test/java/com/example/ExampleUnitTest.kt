@@ -778,5 +778,79 @@ class ExampleUnitTest {
     assertTrue(check.ok)
     assertEquals("PASS", check.status)
   }
+
+  @Test
+  fun `minimum order eligibility checker skips expensive pairs, checks fees risk exposure liq safety, and never increases leverage`() {
+    val btc = com.example.domain.SymbolEligibilityInput(
+      symbol = "BTCUSDT",
+      lastPrice = 95000.0,
+      minNotional = 50.0,
+      minQty = 0.001,
+      stepSize = 0.001,
+      atrPct = 1.0
+    )
+    val sol = com.example.domain.SymbolEligibilityInput(
+      symbol = "SOLUSDT",
+      lastPrice = 150.0,
+      minNotional = 5.0,
+      minQty = 0.1,
+      stepSize = 0.1,
+      atrPct = 1.2
+    )
+
+    // With $2.50 USDT at 5x & 5% risk: BTCUSDT ($95 min order at 0.001 step -> $19+ margin) is skipped; SOLUSDT ($15 min order at 0.1 step) is checked precisely!
+    val reportLow = com.example.domain.MinimumOrderEligibilityChecker.evaluateBatch(
+      candidates = listOf(btc, sol),
+      cfg = com.example.domain.EligibilityAccountConfig(
+        availableUsdt = 5.50,
+        usedMarginUsdt = 0.0,
+        configuredLeverage = 5,
+        maxRiskPerTradePct = 5.0,
+        maxExposurePct = 80.0
+      )
+    )
+    assertEquals(1, reportLow.eligibleCount)
+    assertEquals("SOLUSDT", reportLow.cheapestEligibleSymbol)
+    val btcRes = reportLow.results.first { it.symbol == "BTCUSDT" }
+    assertFalse(btcRes.eligible)
+    assertEquals("MARGIN_AND_FEES", btcRes.rejectionCode)
+    assertEquals(5, btcRes.effectiveLeverage) // Leverage strictly preserved!
+
+    // With $1.80 USDT at 5x & 1.5% risk: 0 markets eligible -> summaryReason clearly states min required capital
+    val reportZero = com.example.domain.MinimumOrderEligibilityChecker.evaluateBatch(
+      candidates = listOf(
+        btc,
+        sol.copy(lastPrice = 10.0, minNotional = 5.0, minQty = 0.1, stepSize = 0.1) // effectiveMin = $5
+      ),
+      cfg = com.example.domain.EligibilityAccountConfig(
+        availableUsdt = 1.80,
+        configuredLeverage = 5,
+        maxRiskPerTradePct = 1.5,
+        maxExposurePct = 80.0
+      )
+    )
+    assertEquals(0, reportZero.eligibleCount)
+    assertTrue(reportZero.summaryReason.startsWith("INSUFFICIENT BALANCE — TRADE SKIPPED"))
+    val cheapRes = reportZero.results.first { it.symbol == "SOLUSDT" }
+    assertFalse(cheapRes.eligible)
+    assertEquals("RISK_LIMIT", cheapRes.rejectionCode)
+    assertTrue(cheapRes.minRequiredCapitalUsdt > 1.80)
+    assertTrue(cheapRes.rejectionReason.contains("5x leverage preserved"))
+
+    // Liquidation safety check: wide 12% stop at 10x leverage exceeds 8% buffer
+    val liqUnsafe = com.example.domain.MinimumOrderEligibilityChecker.evaluateSymbol(
+      sym = sol.copy(lastPrice = 10.0, minNotional = 5.0, explicitStopDistancePct = 0.12),
+      cfg = com.example.domain.EligibilityAccountConfig(
+        availableUsdt = 500.0,
+        configuredLeverage = 10,
+        maxRiskPerTradePct = 5.0,
+        maxExposurePct = 80.0
+      )
+    )
+    assertFalse(liqUnsafe.eligible)
+    assertFalse(liqUnsafe.liquidationSafe)
+    assertEquals("LIQUIDATION_SAFETY", liqUnsafe.rejectionCode)
+  }
 }
+
 

@@ -222,6 +222,7 @@ private fun AuthenticatedAppShell(
   val liveActivityFeed by vm.liveActivityFeed.collectAsStateWithLifecycle()
   val lastStrategyGate by vm.lastStrategyGate.collectAsStateWithLifecycle()
   val lastScannedMarketsCount by vm.lastScannedMarketsCount.collectAsStateWithLifecycle()
+  val eligibilityReport by vm.eligibilityReport.collectAsStateWithLifecycle()
   val widgetOrder by vm.widgetOrderState.collectAsStateWithLifecycle()
   val hiddenWidgets by vm.hiddenWidgetsState.collectAsStateWithLifecycle()
 
@@ -482,6 +483,7 @@ private fun AuthenticatedAppShell(
                         liveEnginePhase = liveEnginePhase,
                         liveActivityFeed = liveActivityFeed,
                         lastScannedMarketsCount = lastScannedMarketsCount,
+                        eligibilityReport = eligibilityReport,
                         onStartAi = {
                           ensureNotificationPermissionIfNeeded()
                           vm.startAiEngine()
@@ -493,6 +495,7 @@ private fun AuthenticatedAppShell(
                         onToggleKeepTracking = { enabled -> vm.setKeepTrackingEnabled(enabled) },
                         onToggleScanAllMarkets = { enabled -> vm.setScanAllMarkets(enabled) },
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
+                        onCheckEligibility = { vm.checkOrderEligibilityNow() },
                         onSyncRealCapital = { vm.syncAllocatedCapitalToRealBinance() },
                         onResetCapital = { vm.resetAllocatedCapitalToZero() },
                         onOpenCoinDetail = { sym ->
@@ -589,7 +592,9 @@ private fun AuthenticatedAppShell(
                         liveActivityFeed = liveActivityFeed,
                         keepTrackingEnabled = keepTrackingEnabled,
                         scanAllMarkets = scanAllMarkets,
+                        eligibilityReport = eligibilityReport,
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
+                        onCheckEligibility = { vm.checkOrderEligibilityNow() },
                         onAskAgent = { q -> vm.askAiAgent(q) },
                         onClearChat = { vm.clearAiChat() },
                         onAnalyzeChartUri = { uri, note -> vm.analyzeChartScreenshotUri(context, uri, note) },
@@ -724,7 +729,10 @@ private fun AuthenticatedAppShell(
                         onSyncFromBinance = { vm.syncAllocatedCapitalToRealBinance() },
                         onResetToZero = { vm.resetAllocatedCapitalToZero() },
                         onOpenBinanceConnection = { navController.navigate("binance") },
-                        onValidationError = { msg -> vm.showBannerMessage(msg) }
+                        onValidationError = { msg -> vm.showBannerMessage(msg) },
+                        eligibilityReport = eligibilityReport,
+                        isBusy = isBusy,
+                        onCheckEligibility = { vm.checkOrderEligibilityNow() }
                       )
                     }
                     composable("risk") {

@@ -119,11 +119,10 @@ object StrategyGateEvaluator {
       )
 
       val enabledRules = activeStrategies.filter { it.active }
-      if (enabledRules.isNotEmpty()) {
-        val matchingRules = enabledRules.filter {
-          it.symbol.equals(symbol, ignoreCase = true) || it.symbol.equals("ALL", ignoreCase = true)
-        }.ifEmpty { enabledRules }
-
+      val matchingRules = enabledRules.filter {
+        it.symbol.equals(symbol, ignoreCase = true) || it.symbol.equals("ALL", ignoreCase = true)
+      }
+      if (matchingRules.isNotEmpty()) {
         val closes = candles.map { it.close }
         var anyRulePassed = false
         val ruleFailures = mutableListOf<String>()

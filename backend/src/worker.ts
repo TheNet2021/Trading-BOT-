@@ -2,6 +2,11 @@ import { runWalkForwardBacktest } from "./analyticsEngine";
 import { BinanceApiError, BinanceFuturesClient, BinanceGeoRestrictedError } from "./binanceClient";
 import { timingSafeEqual, verifyFirebaseAppCheckToken, verifyFirebaseIdToken } from "./cryptoWeb";
 import {
+  evaluateRankedCandidatesPipeline,
+  RankedCandidateEvaluation,
+  selectBroadScanPool,
+} from "./candidatePipeline";
+import {
   evaluateMarketEligibilityBatch,
   snapshotsToEligibilityInputs,
 } from "./eligibilityChecker";
@@ -17,7 +22,6 @@ import { DeterministicRiskEngine } from "./riskEngine";
 import { FreePlanStorageVault } from "./storageVault";
 import {
   buildTechnicalSnapshot,
-  computeEmaSeries,
   evaluateKeepTrackingAdjustment,
   OHLCVCandle,
   TechnicalSnapshot,
@@ -260,58 +264,6 @@ function extractBinanceErrorDetails(err: unknown): StructuredErrorInfo {
   };
 }
 
-function preSelectContractsForKlines<
-  T extends { symbol: string; lastPrice: number; priceChangePercent: number; quoteVolume: number }
->(
-  rankedTickers: T[],
-  filtersMap: Map<string, { minNotional: number; minQty: number; stepSize: number }>,
-  eligibilityCfg: {
-    availableUsdt: number;
-    usedMarginUsdt: number;
-    configuredLeverage: number;
-    maxRiskPerTradePct: number;
-    maxExposurePct: number;
-    openSymbols: string[];
-  },
-  maxCandidates = 8
-): T[] {
-  const topPool = rankedTickers.slice(0, 20);
-  if (topPool.length === 0) return [];
-  if (filtersMap.size === 0) {
-    return topPool.slice(0, maxCandidates);
-  }
-  const prelim = evaluateMarketEligibilityBatch(
-    topPool.map((t) => {
-      const f = filtersMap.get(t.symbol.toUpperCase());
-      return {
-        symbol: t.symbol,
-        lastPrice: t.lastPrice,
-        minNotional: f?.minNotional ?? 5.0,
-        minQty: f?.minQty ?? 0,
-        stepSize: f?.stepSize ?? 0.001,
-        atrPct: 0.6, // conservative tight-stop screen so viable candidates aren't pruned prematurely
-        quantScore: 0,
-      };
-    }),
-    eligibilityCfg
-  );
-  const likelyEligibleSyms = new Set(prelim.results.filter((r) => r.eligible).map((r) => r.symbol));
-  if (likelyEligibleSyms.size > 0) {
-    const eligibleTickers = topPool.filter((t) => likelyEligibleSyms.has(t.symbol.toUpperCase()));
-    const runnerUps = topPool.filter((t) => !likelyEligibleSyms.has(t.symbol.toUpperCase())).slice(0, 2);
-    return [...eligibleTickers, ...runnerUps].slice(0, maxCandidates);
-  }
-  // Even if all contracts appear blocked at 0.6% ATR, scan up to 6 lowest-requirement contracts to compute exact 1h ATR stops.
-  const cheapestSet = new Set(
-    [...prelim.results]
-      .sort((a, b) => a.minRequiredCapitalUsdt - b.minRequiredCapitalUsdt)
-      .slice(0, Math.min(6, maxCandidates))
-      .map((r) => r.symbol)
-  );
-  const selected = topPool.filter((t) => cheapestSet.has(t.symbol.toUpperCase()));
-  return (selected.length > 0 ? selected : topPool).slice(0, Math.min(6, maxCandidates));
-}
-
 function parseClientSnapshots(raw: unknown): TechnicalSnapshot[] {
   if (!Array.isArray(raw)) return [];
   const out: TechnicalSnapshot[] = [];
@@ -455,48 +407,6 @@ function sanitizeEngineConfig(
     strategyRules: raw.strategyRules !== undefined ? parseStrategyRules(raw.strategyRules) : fallback.strategyRules,
     updatedAtIso: new Date().toISOString(),
   };
-}
-
-function evaluateStrategyRulesDeterministic(
-  decision: AiDecision,
-  strategyRules: StrategyRulePromptDto[],
-  candlesForSymbol: OHLCVCandle[],
-  snapForSymbol: TechnicalSnapshot | undefined
-): string | null {
-  const isDirectional = decision.action === "LONG" || decision.action === "SHORT";
-  if (!isDirectional || strategyRules.length === 0) return null;
-  const applicable = strategyRules.filter((r) => r.symbol === decision.symbol || r.symbol === "ALL");
-  const rulesToCheck = applicable.length > 0 ? applicable : strategyRules;
-  if (!snapForSymbol) return null;
-
-  const closes = candlesForSymbol.map((c) => c.close);
-  const anySatisfied = rulesToCheck.some((r) => {
-    let fastNow = snapForSymbol.ema9;
-    let slowNow = snapForSymbol.ema21;
-    if (closes.length >= 20) {
-      const fast = computeEmaSeries(closes, r.fastEma);
-      const slow = computeEmaSeries(closes, r.slowEma);
-      fastNow = fast[fast.length - 1] ?? snapForSymbol.lastPrice;
-      slowNow = slow[slow.length - 1] ?? snapForSymbol.lastPrice;
-    }
-    if (decision.action === "LONG") {
-      const emaOk = fastNow > slowNow;
-      const rsiOk = snapForSymbol.rsi14 <= r.rsiBuyMax;
-      const macdOk = !r.requireMacd || snapForSymbol.macdLine >= snapForSymbol.macdSignal;
-      const vwapOk = !r.requireVwap || snapForSymbol.lastPrice >= snapForSymbol.vwap;
-      return emaOk && rsiOk && macdOk && vwapOk;
-    } else {
-      const emaOk = fastNow < slowNow;
-      const rsiShortFloor = Math.min(52, 100 - r.rsiBuyMax);
-      const rsiOk = snapForSymbol.rsi14 >= rsiShortFloor;
-      const macdOk = !r.requireMacd || snapForSymbol.macdLine <= snapForSymbol.macdSignal;
-      const vwapOk = !r.requireVwap || snapForSymbol.lastPrice <= snapForSymbol.vwap;
-      return emaOk && rsiOk && macdOk && vwapOk;
-    }
-  });
-  return anySatisfied
-    ? null
-    : `Active strategy rules (${rulesToCheck.map((r) => r.name).join(", ")}) not satisfied for ${decision.action} ${decision.symbol}.`;
 }
 
 export async function runScheduledUserCycle(
@@ -811,7 +721,7 @@ export async function runScheduledUserCycle(
           : liveAvailBalance
         : config.allocatedCapitalUsdt;
 
-    const pool = preSelectContractsForKlines(
+    const pool = selectBroadScanPool(
       rankedLiquid.length > 0 ? rankedLiquid : allTickers,
       filtersRes,
       {
@@ -822,7 +732,7 @@ export async function runScheduledUserCycle(
         maxExposurePct: config.maxExposurePct,
         openSymbols,
       },
-      8
+      16
     );
 
     const klines1hMap = new Map<string, OHLCVCandle[]>();
@@ -870,34 +780,27 @@ export async function runScheduledUserCycle(
       now
     );
     const prelimEligibleSet = new Set(prelimEligibility.results.filter((r) => r.eligible).map((r) => r.symbol));
-    const eligiblePrelim = prelimSnapshots.filter((s) => prelimEligibleSet.has(s.symbol.toUpperCase()));
-
-    if (eligiblePrelim.length === 0) {
-      runtime.lastEligibilityReport = prelimEligibility as unknown as Record<string, unknown>;
-      runtime.cycleCount += 1;
-      runtime.lastCycleTimestampMs = now;
-      runtime.lastActionSummary = prelimEligibility.summaryReason.slice(0, 260);
-      await vault.pushNotification(uid, {
-        id: `elig-skip-${now}`,
-        category: "ORDER",
-        title: "INSUFFICIENT BALANCE — TRADE SKIPPED",
-        body: prelimEligibility.summaryReason,
-        symbol: prelimEligibility.cheapestOverallSymbol || prelimSnapshots[0]?.symbol || "USDT",
-        createdAtMs: now,
-      });
-      await vault.saveEngineRuntime(runtime);
-      return;
+    const sortedByTech = [...prelimSnapshots].sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore));
+    const htfTargets: TechnicalSnapshot[] = [];
+    const htfSeen = new Set<string>();
+    for (const s of sortedByTech) {
+      if (htfTargets.length >= 4) break;
+      htfSeen.add(s.symbol.toUpperCase());
+      htfTargets.push(s);
+    }
+    for (const s of sortedByTech) {
+      if (htfTargets.length >= 6) break;
+      if (prelimEligibleSet.has(s.symbol.toUpperCase()) && !htfSeen.has(s.symbol.toUpperCase())) {
+        htfSeen.add(s.symbol.toUpperCase());
+        htfTargets.push(s);
+      }
     }
 
-    const topFinalists = [...eligiblePrelim]
-      .sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore))
-      .slice(0, 4);
-
-    let snapshots: TechnicalSnapshot[] = topFinalists;
     const htfBiasBySym = new Map<string, "BULLISH" | "BEARISH" | "NEUTRAL">();
-    if (20_000 - (Date.now() - cronStartMs) >= 10_000 && !cronDeadline.signal.aborted) {
+    const htfEnrichedMap = new Map<string, TechnicalSnapshot>();
+    if (20_000 - (Date.now() - cronStartMs) >= 10_000 && !cronDeadline.signal.aborted && htfTargets.length > 0) {
       const htfResults = await mapWithConcurrency(
-        topFinalists,
+        htfTargets,
         4,
         async (s) => {
           const t = tickerBySym.get(s.symbol);
@@ -923,18 +826,19 @@ export async function runScheduledUserCycle(
         },
         cronDeadline.signal
       );
-      const enriched = htfResults
-        .filter((r): r is { status: "fulfilled"; value: TechnicalSnapshot } => r.status === "fulfilled")
-        .map((r) => r.value);
-      if (enriched.length > 0) snapshots = enriched;
+      for (const r of htfResults) {
+        if (r.status === "fulfilled" && r.value) {
+          htfEnrichedMap.set(r.value.symbol.toUpperCase(), r.value);
+        }
+      }
     }
 
-    let symbolMinNotional = 5.0;
-    let symbolMinQty = 0.0;
-    const allEnrichedPrelim = prelimSnapshots.map((s) => ({
-      ...s,
-      htfTrendBias: htfBiasBySym.get(s.symbol.toUpperCase()) ?? s.htfTrendBias,
-    }));
+    const allEnrichedPrelim = prelimSnapshots.map(
+      (s) => htfEnrichedMap.get(s.symbol.toUpperCase()) ?? {
+        ...s,
+        htfTrendBias: htfBiasBySym.get(s.symbol.toUpperCase()) ?? s.htfTrendBias,
+      }
+    );
     const eligibilityReport = evaluateMarketEligibilityBatch(
       snapshotsToEligibilityInputs(allEnrichedPrelim, filtersMap),
       eligCfg,
@@ -942,117 +846,98 @@ export async function runScheduledUserCycle(
     );
     runtime.lastEligibilityReport = eligibilityReport as unknown as Record<string, unknown>;
     const eligibleSet = new Set(eligibilityReport.results.filter((r) => r.eligible).map((r) => r.symbol));
-    const eligibleSnaps = snapshots.filter((s) => eligibleSet.has(s.symbol.toUpperCase()));
-
-    if (eligibleSnaps.length === 0) {
-      runtime.cycleCount += 1;
-      runtime.lastCycleTimestampMs = now;
-      runtime.lastActionSummary = eligibilityReport.summaryReason.slice(0, 260);
-      await vault.saveEngineRuntime(runtime);
-      return;
-    }
+    const eligibleSnaps = allEnrichedPrelim
+      .filter((s) => eligibleSet.has(s.symbol.toUpperCase()))
+      .sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore));
 
     const rejectedForEligibility = eligibilityReport.results
       .filter((r) => !r.eligible)
       .map((r) => r.rejectionReason);
 
-    const remainingForGemini = Math.max(4_000, 20_000 - (Date.now() - cronStartMs) - 1_000);
-    const model = GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen");
-    const agent = new GeminiAgentClient(
-      env.GEMINI_API_KEY,
-      (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
-      model
-    );
-    const { decision, modelUsed } = await agent.analyzeMarkets({
-      snapshots: eligibleSnaps,
-      allocatedCapitalUsdt: effectiveAvailForCheck,
-      usedCapitalUsdt: runtime.allocatedUsedUsdt,
-      openPositionSymbols: openSymbols,
-      recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
-      minConfidence: config.minConfidence,
-      minRiskRewardRatio: config.minRiskRewardRatio,
-      allowNoTrade: config.allowNoTrade,
-      futuresLeverage: config.futuresLeverage,
-      scannedMarketsCount: allTickers.length,
-      strategyRules: config.strategyRules,
-      rejectedForEligibility,
-      deadlineMs: remainingForGemini,
-      signal: cronDeadline.signal,
-    });
-
-    if (decision.action === "LONG" || decision.action === "SHORT") {
-      const f = filtersMap.get(decision.symbol.toUpperCase());
-      if (f) {
-        symbolMinNotional = f.minNotional;
-        symbolMinQty = f.minQty;
-      } else {
-        const filters = await binanceClient.getFuturesSymbolFilters(decision.symbol, envMode).catch(() => null);
-        if (filters) {
-          symbolMinNotional = filters.minNotional;
-          symbolMinQty = filters.minQty;
-        }
-      }
+    let aiDecisions: AiDecision[] = [];
+    let modelUsed = "eligibility-guard";
+    if (eligibleSnaps.length > 0) {
+      const remainingForGemini = Math.max(4_000, 20_000 - (Date.now() - cronStartMs) - 1_000);
+      const model = GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen");
+      const agent = new GeminiAgentClient(
+        env.GEMINI_API_KEY,
+        (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
+        model
+      );
+      const geminiRes = await agent.analyzeMarketsRanked({
+        snapshots: eligibleSnaps,
+        allocatedCapitalUsdt: effectiveAvailForCheck,
+        usedCapitalUsdt: runtime.allocatedUsedUsdt,
+        openPositionSymbols: openSymbols,
+        recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
+        minConfidence: config.minConfidence,
+        minRiskRewardRatio: config.minRiskRewardRatio,
+        allowNoTrade: config.allowNoTrade,
+        futuresLeverage: config.futuresLeverage,
+        scannedMarketsCount: allTickers.length,
+        strategyRules: config.strategyRules,
+        rejectedForEligibility,
+        deadlineMs: remainingForGemini,
+        signal: cronDeadline.signal,
+      });
+      aiDecisions = geminiRes.decisions;
+      modelUsed = geminiRes.modelUsed;
     }
 
-    const snapForSymbol =
-      snapshots.find((s) => s.symbol === decision.symbol) ||
-      prelimSnapshots.find((s) => s.symbol === decision.symbol);
-    const strategyFailure = evaluateStrategyRulesDeterministic(
-      decision,
-      config.strategyRules,
-      klines1hMap.get(decision.symbol) || [],
-      snapForSymbol
-    );
+    const ranked = evaluateRankedCandidatesPipeline({
+      totalMarketsAnalyzed: allTickers.length,
+      allSnapshots: allEnrichedPrelim,
+      aiDecisions,
+      filtersMap,
+      eligibilityReport,
+      eligibilityCfg: eligCfg,
+      strategyRules: config.strategyRules,
+      klines1hMap,
+      riskEngine,
+      riskConfigBase: {
+        allocatedCapitalUsdt: config.allocatedCapitalUsdt,
+        tradingMode: mode,
+        liveModeUnlocked: config.liveModeUnlocked,
+        marketCategory: "FUTURES",
+        futuresLeverage: config.futuresLeverage,
+        maxRiskPerTradePct: config.maxRiskPerTradePct,
+        maxDailyLossPct: config.maxDailyLossPct,
+        maxOpenPositions: config.maxOpenPositions,
+        maxExposurePct: config.maxExposurePct,
+        minRiskRewardRatio: config.minRiskRewardRatio,
+        liveAvailableBalanceUsdt: liveAvailBalance,
+      },
+      runtimeSnapshot: {
+        status: runtime.status,
+        allocatedUsedUsdt: runtime.allocatedUsedUsdt,
+        dailyPnlUsdt: runtime.dailyPnlUsdt,
+        openPositionsCount: openSymbols.length,
+        openSymbols,
+        recentOrderTimestampsMs: runtime.recentOrderTimestampsMs || {},
+      },
+      minConfidence: config.minConfidence,
+      minRiskRewardRatio: config.minRiskRewardRatio,
+      futuresLeverage: config.futuresLeverage,
+      nowMs: now,
+    });
 
-    const validation = strategyFailure
-      ? {
-          approved: false,
-          reason: strategyFailure,
-          computedOrderNotionalUsdt: 0,
-          computedQuantity: 0,
-          riskRewardRatio: 0,
-          effectiveLeverage: config.futuresLeverage,
-        }
-      : riskEngine.validateProposal(
-          decision,
-          {
-            allocatedCapitalUsdt: config.allocatedCapitalUsdt,
-            tradingMode: mode,
-            liveModeUnlocked: config.liveModeUnlocked,
-            marketCategory: "FUTURES",
-            futuresLeverage: config.futuresLeverage,
-            maxRiskPerTradePct: config.maxRiskPerTradePct,
-            maxDailyLossPct: config.maxDailyLossPct,
-            maxOpenPositions: config.maxOpenPositions,
-            maxExposurePct: config.maxExposurePct,
-            minRiskRewardRatio: config.minRiskRewardRatio,
-            minNotionalUsdt: symbolMinNotional,
-            minQty: symbolMinQty,
-            liveAvailableBalanceUsdt: liveAvailBalance,
-          },
-          {
-            status: runtime.status,
-            allocatedUsedUsdt: runtime.allocatedUsedUsdt,
-            dailyPnlUsdt: runtime.dailyPnlUsdt,
-            openPositionsCount: openSymbols.length,
-            openSymbols,
-            recentOrderTimestampsMs: runtime.recentOrderTimestampsMs || {},
-          },
-          now
-        );
-
+    runtime.lastRankedSelection = ranked.report as unknown as Record<string, unknown>;
     runtime.cycleCount += 1;
     runtime.lastCycleTimestampMs = now;
 
-    if (!validation.approved) {
-      runtime.lastActionSummary = `${decision.action} ${decision.symbol} -> ${validation.reason}`.slice(0, 260);
-      if (validation.reason.includes("INSUFFICIENT BALANCE")) {
+    if (!ranked.selectedCandidate || !ranked.selectedValidation.approved) {
+      const summary =
+        eligibleSnaps.length === 0
+          ? eligibilityReport.summaryReason
+          : `Evaluated ${ranked.report.deepAnalyzedCount} candidates (${ranked.report.validLongCount}L/${ranked.report.validShortCount}S, ${ranked.report.rejectedCount} rejected): ${ranked.selectedValidation.reason}`;
+      runtime.lastActionSummary = summary.slice(0, 260);
+      if (eligibleSnaps.length === 0 || ranked.selectedValidation.reason.includes("INSUFFICIENT BALANCE")) {
         await vault.pushNotification(uid, {
-          id: `skip-${decision.symbol}-${now}`,
+          id: `elig-skip-${now}`,
           category: "ORDER",
-          title: `INSUFFICIENT BALANCE — TRADE SKIPPED (${decision.symbol})`,
-          body: validation.reason,
-          symbol: decision.symbol,
+          title: "INSUFFICIENT BALANCE — TRADE SKIPPED",
+          body: summary.slice(0, 400),
+          symbol: eligibilityReport.cheapestOverallSymbol || prelimSnapshots[0]?.symbol || "USDT",
           createdAtMs: now,
         });
       }
@@ -1060,78 +945,176 @@ export async function runScheduledUserCycle(
       return;
     }
 
-    const posSide: "LONG" | "SHORT" = decision.action === "SHORT" || decision.action === "SELL" ? "SHORT" : "LONG";
-    const orderSide: "BUY" | "SELL" = posSide === "SHORT" ? "SELL" : "BUY";
+    const executionQueue: RankedCandidateEvaluation[] = [
+      ranked.selectedCandidate,
+      ...ranked.report.candidates.filter(
+        (c) => c.status === "STANDBY_VALID" && c.symbol !== ranked.selectedCandidate?.symbol
+      ),
+    ];
 
-    if (mode !== "PAPER" && creds) {
-      const placed = await binanceClient.placeFuturesOrder(creds.apiKey, creds.apiSecret, creds.environment, {
-        symbol: decision.symbol,
-        side: orderSide,
-        type: "MARKET",
-        quantity: validation.computedQuantity,
-        stopLoss: decision.stopLoss,
-        takeProfit: decision.takeProfit,
-        leverage: validation.effectiveLeverage,
-        marginType: config.futuresMarginType,
-        positionSide: posSide,
-      });
-      await vault.saveDiagnosticExecutionState({
-        userId: uid,
-        orderExecutionReady: placed.executedQty > 0,
-        stopLossVerified: Boolean(placed.stopLossVerified || placed.stopLossOrderId),
-        takeProfitVerified: Boolean(placed.takeProfitVerified || placed.takeProfitOrderId),
-        lastOrderId: placed.orderId,
-        lastOrderSymbol: decision.symbol,
-        lastOrderCheckAtMs: now,
-        lastFailureComponent: placed.bracketWarning ? "BINANCE_BRACKET_SL_TP" : undefined,
-        lastErrorMessage: placed.bracketWarning,
-      });
+    let executedCandidate: RankedCandidateEvaluation | null = null;
+    for (const cand of executionQueue) {
+      const f = filtersMap.get(cand.symbol.toUpperCase());
+      const symMinNotional = f?.minNotional ?? 5.0;
+      const symMinQty = f?.minQty ?? 0.0;
+      const candDecision: AiDecision = {
+        action: cand.direction,
+        symbol: cand.symbol,
+        confidence: cand.confidence,
+        entryPrice: cand.entryPrice,
+        stopLoss: cand.stopLoss,
+        takeProfit: cand.takeProfit,
+        positionFraction: cand.positionFraction,
+        setupType: cand.setupType,
+        recommendedLeverage: cand.recommendedLeverage,
+        technicalSummary: cand.technicalSummary,
+        reasoning: cand.reasoning,
+        rejectedPairs: [],
+      };
+      const candValidation = riskEngine.validateProposal(
+        candDecision,
+        {
+          allocatedCapitalUsdt: config.allocatedCapitalUsdt,
+          tradingMode: mode,
+          liveModeUnlocked: config.liveModeUnlocked,
+          marketCategory: "FUTURES",
+          futuresLeverage: config.futuresLeverage,
+          maxRiskPerTradePct: config.maxRiskPerTradePct,
+          maxDailyLossPct: config.maxDailyLossPct,
+          maxOpenPositions: config.maxOpenPositions,
+          maxExposurePct: config.maxExposurePct,
+          minRiskRewardRatio: config.minRiskRewardRatio,
+          minNotionalUsdt: symMinNotional,
+          minQty: symMinQty,
+          liveAvailableBalanceUsdt: liveAvailBalance,
+        },
+        {
+          status: runtime.status,
+          allocatedUsedUsdt: runtime.allocatedUsedUsdt,
+          dailyPnlUsdt: runtime.dailyPnlUsdt,
+          openPositionsCount: openSymbols.length,
+          openSymbols,
+          recentOrderTimestampsMs: runtime.recentOrderTimestampsMs || {},
+        },
+        now
+      );
+      if (!candValidation.approved) {
+        cand.status = "REJECTED_RISK";
+        cand.rejectionReason = candValidation.reason;
+        continue;
+      }
 
-      const trackedPos: StoredTrackedPosition = {
-        key: `${decision.symbol}_${posSide}`,
-        symbol: decision.symbol,
-        positionSide: posSide,
-        leverage: validation.effectiveLeverage,
-        mode,
-        openedAtMs: now,
-        entryPrice: placed.avgFillPrice || decision.entryPrice,
-        lastMarkPrice: placed.avgFillPrice || decision.entryPrice,
-        quantity: placed.executedQty,
-        notionalUsdt: placed.cummulativeQuoteQty || validation.computedOrderNotionalUsdt,
-        initialMarginUsdt: (placed.cummulativeQuoteQty || validation.computedOrderNotionalUsdt) / validation.effectiveLeverage,
-        lastUnrealizedPnlUsdt: 0,
-        liquidationPrice: 0,
-        stopLoss: decision.stopLoss,
-        takeProfit: decision.takeProfit,
-        stopLossOrderId: placed.stopLossOrderId,
-        takeProfitOrderId: placed.takeProfitOrderId,
-        stopLossVerified: Boolean(placed.stopLossVerified),
-        takeProfitVerified: Boolean(placed.takeProfitVerified),
-        lastAdjustmentAtMs: now,
-      };
-      await vault.saveTrackedPositions(uid, [trackedPos, ...tracked.filter((t) => t.key !== trackedPos.key)]);
-      runtime.recentOrderTimestampsMs = {
-        ...(runtime.recentOrderTimestampsMs || {}),
-        [decision.symbol]: now,
-      };
-      runtime.openPositionsCount = openSymbols.length + 1;
-      runtime.lastActionSummary = `Cron ${mode} ${posSide} ${validation.effectiveLeverage}x ${decision.symbol} (ID ${placed.orderId}) via ${modelUsed}`;
-      await vault.pushNotification(uid, {
-        id: `cron-ord-${placed.orderId}-${now}`,
-        category: "ORDER",
-        title: `Autonomous ${mode} ${posSide} ${validation.effectiveLeverage}x: ${decision.symbol}`,
-        body: `Fill ${(placed.avgFillPrice || decision.entryPrice).toFixed(4)} | Qty ${placed.executedQty} | SL Verified=${placed.stopLossVerified ? "YES" : "NO"} | TP Verified=${placed.takeProfitVerified ? "YES" : "NO"}`,
-        symbol: decision.symbol,
-        createdAtMs: now,
-      });
-    } else {
-      runtime.recentOrderTimestampsMs = {
-        ...(runtime.recentOrderTimestampsMs || {}),
-        [decision.symbol]: now,
-      };
-      runtime.lastActionSummary = `Cron PAPER ${posSide} ${validation.effectiveLeverage}x ${decision.symbol} @ ${decision.entryPrice} via ${modelUsed}`;
+      const posSide: "LONG" | "SHORT" = cand.direction === "SHORT" ? "SHORT" : "LONG";
+      const orderSide: "BUY" | "SELL" = posSide === "SHORT" ? "SELL" : "BUY";
+
+      if (mode !== "PAPER" && creds) {
+        try {
+          const placed = await binanceClient.placeFuturesOrder(creds.apiKey, creds.apiSecret, creds.environment, {
+            symbol: cand.symbol,
+            side: orderSide,
+            type: "MARKET",
+            quantity: candValidation.computedQuantity,
+            stopLoss: cand.stopLoss,
+            takeProfit: cand.takeProfit,
+            leverage: candValidation.effectiveLeverage,
+            marginType: config.futuresMarginType,
+            positionSide: posSide,
+          });
+          await vault.saveDiagnosticExecutionState({
+            userId: uid,
+            orderExecutionReady: placed.executedQty > 0,
+            stopLossVerified: Boolean(placed.stopLossVerified || placed.stopLossOrderId),
+            takeProfitVerified: Boolean(placed.takeProfitVerified || placed.takeProfitOrderId),
+            lastOrderId: placed.orderId,
+            lastOrderSymbol: cand.symbol,
+            lastOrderCheckAtMs: now,
+            lastFailureComponent: placed.bracketWarning ? "BINANCE_BRACKET_SL_TP" : undefined,
+            lastErrorMessage: placed.bracketWarning,
+          });
+
+          const trackedPos: StoredTrackedPosition = {
+            key: `${cand.symbol}_${posSide}`,
+            symbol: cand.symbol,
+            positionSide: posSide,
+            leverage: candValidation.effectiveLeverage,
+            mode,
+            openedAtMs: now,
+            entryPrice: placed.avgFillPrice || cand.entryPrice,
+            lastMarkPrice: placed.avgFillPrice || cand.entryPrice,
+            quantity: placed.executedQty,
+            notionalUsdt: placed.cummulativeQuoteQty || candValidation.computedOrderNotionalUsdt,
+            initialMarginUsdt:
+              (placed.cummulativeQuoteQty || candValidation.computedOrderNotionalUsdt) /
+              candValidation.effectiveLeverage,
+            lastUnrealizedPnlUsdt: 0,
+            liquidationPrice: 0,
+            stopLoss: cand.stopLoss,
+            takeProfit: cand.takeProfit,
+            stopLossOrderId: placed.stopLossOrderId,
+            takeProfitOrderId: placed.takeProfitOrderId,
+            stopLossVerified: Boolean(placed.stopLossVerified),
+            takeProfitVerified: Boolean(placed.takeProfitVerified),
+            lastAdjustmentAtMs: now,
+          };
+          await vault.saveTrackedPositions(uid, [trackedPos, ...tracked.filter((t) => t.key !== trackedPos.key)]);
+          runtime.recentOrderTimestampsMs = {
+            ...(runtime.recentOrderTimestampsMs || {}),
+            [cand.symbol]: now,
+          };
+          runtime.openPositionsCount = openSymbols.length + 1;
+          runtime.lastActionSummary = `Cron ${mode} #${cand.rank} ${posSide} ${candValidation.effectiveLeverage}x ${cand.symbol} (ID ${placed.orderId}) via ${modelUsed}`;
+          await vault.pushNotification(uid, {
+            id: `cron-ord-${placed.orderId}-${now}`,
+            category: "ORDER",
+            title: `Autonomous ${mode} ${posSide} ${candValidation.effectiveLeverage}x: ${cand.symbol}`,
+            body: `Rank #${cand.rank} | Fill ${(placed.avgFillPrice || cand.entryPrice).toFixed(4)} | Qty ${placed.executedQty} | SL=${placed.stopLossVerified ? "YES" : "NO"} TP=${placed.takeProfitVerified ? "YES" : "NO"}`,
+            symbol: cand.symbol,
+            createdAtMs: now,
+          });
+          cand.status = "EXECUTED";
+          executedCandidate = cand;
+          break;
+        } catch (execErr) {
+          const info = extractBinanceErrorDetails(execErr);
+          if (info.wafBlocked || info.geoRestricted || info.binanceCode === -2015 || info.responseStatus === 401 || info.responseStatus === 403) {
+            throw execErr;
+          }
+          cand.status = "REJECTED_RISK";
+          cand.rejectionReason = `Order failed on ${cand.symbol}: ${info.message}`;
+          continue;
+        }
+      } else {
+        runtime.recentOrderTimestampsMs = {
+          ...(runtime.recentOrderTimestampsMs || {}),
+          [cand.symbol]: now,
+        };
+        runtime.lastActionSummary = `Cron PAPER #${cand.rank} ${posSide} ${candValidation.effectiveLeverage}x ${cand.symbol} @ ${cand.entryPrice} via ${modelUsed}`;
+        cand.status = "EXECUTED";
+        executedCandidate = cand;
+        break;
+      }
     }
 
+    if (executedCandidate) {
+      ranked.report.executionStatus = "EXECUTED";
+      ranked.report.selectedSymbol = executedCandidate.symbol;
+      ranked.report.selectedDirection = executedCandidate.direction;
+      ranked.report.selectedReason = `Executed #${executedCandidate.rank} ${executedCandidate.symbol} ${executedCandidate.direction}`;
+      ranked.report.rejectedCount = ranked.report.candidates.filter(
+        (c) => c.status !== "SELECTED" && c.status !== "EXECUTED"
+      ).length;
+    } else {
+      ranked.report.executionStatus = "ALL_CANDIDATES_REJECTED";
+      ranked.report.selectedSymbol = null;
+      ranked.report.selectedDirection = null;
+      ranked.report.selectedReason = "All valid candidates failed order execution.";
+      runtime.lastActionSummary = ranked.report.candidates
+        .slice(0, 3)
+        .map((c) => `${c.symbol}: ${c.rejectionReason}`)
+        .join(" | ")
+        .slice(0, 260);
+    }
+    runtime.lastRankedSelection = ranked.report as unknown as Record<string, unknown>;
     await vault.saveEngineRuntime(runtime);
   } catch (err) {
     const info = extractBinanceErrorDetails(err);
@@ -2021,7 +2004,7 @@ export default {
             body.tradingMode === "TESTNET" || body.tradingMode === "LIVE" || body.tradingMode === "PAPER"
               ? body.tradingMode
               : runtime.activeMode;
-          const effectiveStatus =
+          const effectiveStatus: "STOPPED" | "RUNNING" | "EMERGENCY_HALT" =
             runtime.status === "EMERGENCY_HALT"
               ? "EMERGENCY_HALT"
               : body.engineRunning === true || runtime.status === "RUNNING"
@@ -2156,7 +2139,7 @@ export default {
                 : allocatedCapitalUsdt;
 
             const preFilterStart = Date.now();
-            const finalPool = preSelectContractsForKlines(
+            const finalPool = selectBroadScanPool(
               rankedLiquid.length > 0 ? rankedLiquid : allTickers,
               filtersMap,
               {
@@ -2167,7 +2150,7 @@ export default {
                 maxExposurePct,
                 openSymbols: openPositionSymbols,
               },
-              8
+              16
             );
             stageTimingsMs.preFilterMs = Date.now() - preFilterStart;
             scannedCount = allTickers.length;
@@ -2236,59 +2219,66 @@ export default {
             const prelimEligSet = new Set(
               prelimEligibilityCheck.results.filter((r) => r.eligible).map((r) => r.symbol)
             );
-            const eligiblePrelim = prelimSnapshots.filter((s) =>
-              prelimEligSet.has(s.symbol.toUpperCase())
+            const sortedByTech = [...prelimSnapshots].sort(
+              (a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore)
             );
-
-            if (eligiblePrelim.length === 0) {
-              finalSnapshots = prelimSnapshots;
-              stageTimingsMs.klineScanMs = Date.now() - klineStart;
-            } else {
-              const topFinalists = [...eligiblePrelim]
-                .sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore))
-                .slice(0, 4);
-
-              const remainingFor4h = CYCLE_DEADLINE_MS - (Date.now() - cycleStartMs);
-              if (remainingFor4h >= 10_000 && !cycleDeadline.signal.aborted) {
-                const htfStageBudget = linkAbortSignals(3_500, cycleDeadline.signal);
-                const htfResults = await mapWithConcurrency(
-                  topFinalists,
-                  4,
-                  async (s) => {
-                    const t = tickerBySym.get(s.symbol);
-                    const klines1h = klines1hMap.get(s.symbol) || [];
-                    const klines4h = await binanceClient
-                      .getFuturesKlines(s.symbol, "4h", 60, envMode, {
-                        timeoutMs: 3_000,
-                        maxRetries: 0,
-                        maxHosts: 2,
-                        signal: htfStageBudget.signal,
-                      })
-                      .catch(() => []);
-                    const htfBias =
-                      klines4h.length >= 25
-                        ? buildTechnicalSnapshot(s.symbol, klines4h, s.change24hPct, s.quoteVolume24h).trendBias
-                        : "NEUTRAL";
-                    return buildTechnicalSnapshot(
-                      s.symbol,
-                      klines1h,
-                      t?.priceChangePercent ?? s.change24hPct,
-                      t?.quoteVolume ?? s.quoteVolume24h,
-                      htfBias,
-                      fundingMap.get(s.symbol) ?? 0
-                    );
-                  },
-                  htfStageBudget.signal
-                );
-                htfStageBudget.cleanup();
-                finalSnapshots = htfResults
-                  .filter((r): r is { status: "fulfilled"; value: TechnicalSnapshot } => r.status === "fulfilled")
-                  .map((r) => r.value);
-              } else {
-                finalSnapshots = topFinalists;
-              }
-              stageTimingsMs.klineScanMs = Date.now() - klineStart;
+            const htfTargets: TechnicalSnapshot[] = [];
+            const htfSeen = new Set<string>();
+            for (const s of sortedByTech) {
+              if (htfTargets.length >= 4) break;
+              htfSeen.add(s.symbol.toUpperCase());
+              htfTargets.push(s);
             }
+            for (const s of sortedByTech) {
+              if (htfTargets.length >= 6) break;
+              if (prelimEligSet.has(s.symbol.toUpperCase()) && !htfSeen.has(s.symbol.toUpperCase())) {
+                htfSeen.add(s.symbol.toUpperCase());
+                htfTargets.push(s);
+              }
+            }
+
+            const remainingFor4h = CYCLE_DEADLINE_MS - (Date.now() - cycleStartMs);
+            if (remainingFor4h >= 10_000 && !cycleDeadline.signal.aborted && htfTargets.length > 0) {
+              const htfStageBudget = linkAbortSignals(3_500, cycleDeadline.signal);
+              const htfResults = await mapWithConcurrency(
+                htfTargets,
+                4,
+                async (s) => {
+                  const t = tickerBySym.get(s.symbol);
+                  const klines1h = klines1hMap.get(s.symbol) || [];
+                  const klines4h = await binanceClient
+                    .getFuturesKlines(s.symbol, "4h", 60, envMode, {
+                      timeoutMs: 3_000,
+                      maxRetries: 0,
+                      maxHosts: 2,
+                      signal: htfStageBudget.signal,
+                    })
+                    .catch(() => []);
+                  const htfBias =
+                    klines4h.length >= 25
+                      ? buildTechnicalSnapshot(s.symbol, klines4h, s.change24hPct, s.quoteVolume24h).trendBias
+                      : "NEUTRAL";
+                  return buildTechnicalSnapshot(
+                    s.symbol,
+                    klines1h,
+                    t?.priceChangePercent ?? s.change24hPct,
+                    t?.quoteVolume ?? s.quoteVolume24h,
+                    htfBias,
+                    fundingMap.get(s.symbol) ?? 0
+                  );
+                },
+                htfStageBudget.signal
+              );
+              htfStageBudget.cleanup();
+              const htfEnriched = htfResults
+                .filter((r): r is { status: "fulfilled"; value: TechnicalSnapshot } => r.status === "fulfilled")
+                .map((r) => r.value);
+              const htfMap = new Map(htfEnriched.map((s) => [s.symbol.toUpperCase(), s]));
+              finalSnapshots = prelimSnapshots.map((s) => htfMap.get(s.symbol.toUpperCase()) ?? s);
+            } else {
+              finalSnapshots = prelimSnapshots;
+            }
+            stageTimingsMs.klineScanMs = Date.now() - klineStart;
           }
 
           const finalBySym = new Map(finalSnapshots.map((s) => [s.symbol.toUpperCase(), s]));
@@ -2296,7 +2286,7 @@ export default {
             prelimSnapshots.length > 0
               ? prelimSnapshots.map((s) => finalBySym.get(s.symbol.toUpperCase()) ?? s)
               : finalSnapshots;
-          const candidateSnaps = finalSnapshots.length > 0 ? finalSnapshots : prelimSnapshots;
+          deepCount = Math.max(deepCount, allEvaluatedSnaps.length);
           const effectiveAvailForCheck =
             liveAvailBalance !== undefined && liveAvailBalance >= 0
               ? allocatedCapitalUsdt > 0
@@ -2304,25 +2294,67 @@ export default {
                 : liveAvailBalance
               : allocatedCapitalUsdt;
 
+          const eligibilityCfg = {
+            availableUsdt: effectiveAvailForCheck,
+            usedMarginUsdt: runtime.allocatedUsedUsdt,
+            configuredLeverage: futuresLeverage,
+            maxRiskPerTradePct,
+            maxExposurePct,
+            openSymbols: openPositionSymbols,
+          };
+
           const eligStart = Date.now();
           const eligibilityReport = evaluateMarketEligibilityBatch(
             snapshotsToEligibilityInputs(allEvaluatedSnaps, filtersMap),
-            {
-              availableUsdt: effectiveAvailForCheck,
-              usedMarginUsdt: runtime.allocatedUsedUsdt,
-              configuredLeverage: futuresLeverage,
-              maxRiskPerTradePct,
-              maxExposurePct,
-              openSymbols: openPositionSymbols,
-            }
+            eligibilityCfg
           );
           stageTimingsMs.eligibilityMs = Date.now() - eligStart;
           runtime.lastEligibilityReport = eligibilityReport as unknown as Record<string, unknown>;
 
           const eligibleSet = new Set(eligibilityReport.results.filter((r) => r.eligible).map((r) => r.symbol));
-          const eligibleSnaps = candidateSnaps.filter((s) => eligibleSet.has(s.symbol.toUpperCase()));
+          const eligibleSnaps = allEvaluatedSnaps
+            .filter((s) => eligibleSet.has(s.symbol.toUpperCase()))
+            .sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore));
+
+          const riskConfigBase = {
+            allocatedCapitalUsdt,
+            tradingMode: requestedMode,
+            liveModeUnlocked: body.liveModeUnlocked === true,
+            marketCategory: "FUTURES" as const,
+            futuresLeverage,
+            maxRiskPerTradePct,
+            maxDailyLossPct: Number(body.maxDailyLossPct || 5.0),
+            maxOpenPositions: Number(body.maxOpenPositions || 4),
+            maxExposurePct,
+            minRiskRewardRatio,
+            liveAvailableBalanceUsdt: liveAvailBalance,
+          };
+          const runtimeSnapshot = {
+            status: effectiveStatus,
+            allocatedUsedUsdt: runtime.allocatedUsedUsdt,
+            dailyPnlUsdt: runtime.dailyPnlUsdt,
+            openPositionsCount: runtime.openPositionsCount,
+            openSymbols: openPositionSymbols,
+            recentOrderTimestampsMs: {},
+          };
 
           if (eligibleSnaps.length === 0) {
+            const rankedZero = evaluateRankedCandidatesPipeline({
+              totalMarketsAnalyzed: Math.max(scannedCount, allEvaluatedSnaps.length),
+              allSnapshots: allEvaluatedSnaps,
+              aiDecisions: [],
+              filtersMap,
+              eligibilityReport,
+              eligibilityCfg,
+              strategyRules,
+              klines1hMap,
+              riskEngine,
+              riskConfigBase,
+              runtimeSnapshot,
+              minConfidence,
+              minRiskRewardRatio,
+              futuresLeverage,
+            });
             const fallbackSymbol =
               eligibilityReport.cheapestOverallSymbol || allEvaluatedSnaps[0]?.symbol || requestedSymbols[0] || "BTCUSDT";
             runtime.status = effectiveStatus;
@@ -2330,6 +2362,7 @@ export default {
             runtime.cycleCount += 1;
             runtime.lastCycleTimestampMs = Date.now();
             runtime.lastActionSummary = eligibilityReport.summaryReason.slice(0, 260);
+            runtime.lastRankedSelection = rankedZero.report as unknown as Record<string, unknown>;
             await vault.saveEngineRuntime(runtime);
 
             stageTimingsMs.totalMs = Date.now() - cycleStartMs;
@@ -2356,6 +2389,7 @@ export default {
               scannedMarketsCount: scannedCount,
               deepAnalyzedCount: deepCount,
               eligibilityReport,
+              rankedSelection: rankedZero.report,
               cycleDurationMs: stageTimingsMs.totalMs,
               stageTimingsMs,
             });
@@ -2381,7 +2415,7 @@ export default {
             (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
             model
           );
-          const { decision, modelUsed } = await agent.analyzeMarkets({
+          const { decisions: aiDecisions, modelUsed } = await agent.analyzeMarketsRanked({
             snapshots: eligibleSnaps,
             allocatedCapitalUsdt: effectiveAvailForCheck,
             usedCapitalUsdt: runtime.allocatedUsedUsdt,
@@ -2399,73 +2433,49 @@ export default {
           });
           stageTimingsMs.geminiMs = Date.now() - geminiStart;
 
-          const snapForSymbol =
-            finalSnapshots.find((s) => s.symbol === decision.symbol) ||
-            prelimSnapshots.find((s) => s.symbol === decision.symbol);
-          const strategyGateFailure = evaluateStrategyRulesDeterministic(
-            decision,
-            strategyRules,
-            klines1hMap.get(decision.symbol) || [],
-            snapForSymbol
-          );
-
-          let symbolMinNotional = 5.0;
-          let symbolMinQty = 0.0;
-          if (decision.action === "LONG" || decision.action === "SHORT") {
-            const f = filtersMap.get(decision.symbol.toUpperCase());
-            if (f) {
-              symbolMinNotional = f.minNotional;
-              symbolMinQty = f.minQty;
-            } else if (clientSnapshots.length === 0) {
-              const filters = await binanceClient.getFuturesSymbolFilters(decision.symbol, envMode).catch(() => null);
-              if (filters) {
-                symbolMinNotional = filters.minNotional;
-                symbolMinQty = filters.minQty;
+          // Fetch missing symbol filters for AI directional candidates if needed
+          for (const aiDec of aiDecisions) {
+            if (aiDec.action === "LONG" || aiDec.action === "SHORT") {
+              const sym = aiDec.symbol.toUpperCase();
+              if (!filtersMap.has(sym) && clientSnapshots.length === 0) {
+                const fetchedF = await binanceClient.getFuturesSymbolFilters(sym, envMode).catch(() => null);
+                if (fetchedF) {
+                  filtersMap.set(sym, {
+                    minNotional: fetchedF.minNotional,
+                    minQty: fetchedF.minQty,
+                    stepSize: fetchedF.stepSize,
+                  });
+                }
               }
             }
           }
 
-          const validation = strategyGateFailure
-            ? {
-                approved: false,
-                reason: strategyGateFailure,
-                computedOrderNotionalUsdt: 0,
-                computedQuantity: 0,
-                riskRewardRatio: 0,
-                effectiveLeverage: futuresLeverage,
-              }
-            : riskEngine.validateProposal(
-                decision,
-                {
-                  allocatedCapitalUsdt,
-                  tradingMode: requestedMode,
-                  liveModeUnlocked: body.liveModeUnlocked === true,
-                  marketCategory: "FUTURES",
-                  futuresLeverage,
-                  maxRiskPerTradePct,
-                  maxDailyLossPct: Number(body.maxDailyLossPct || 5.0),
-                  maxOpenPositions: Number(body.maxOpenPositions || 4),
-                  maxExposurePct,
-                  minRiskRewardRatio,
-                  minNotionalUsdt: symbolMinNotional,
-                  minQty: symbolMinQty,
-                  liveAvailableBalanceUsdt: liveAvailBalance,
-                },
-                {
-                  status: effectiveStatus,
-                  allocatedUsedUsdt: runtime.allocatedUsedUsdt,
-                  dailyPnlUsdt: runtime.dailyPnlUsdt,
-                  openPositionsCount: runtime.openPositionsCount,
-                  openSymbols: openPositionSymbols,
-                  recentOrderTimestampsMs: {},
-                }
-              );
+          const ranked = evaluateRankedCandidatesPipeline({
+            totalMarketsAnalyzed: Math.max(scannedCount, allEvaluatedSnaps.length),
+            allSnapshots: allEvaluatedSnaps,
+            aiDecisions,
+            filtersMap,
+            eligibilityReport,
+            eligibilityCfg,
+            strategyRules,
+            klines1hMap,
+            riskEngine,
+            riskConfigBase,
+            runtimeSnapshot,
+            minConfidence,
+            minRiskRewardRatio,
+            futuresLeverage,
+          });
+
+          const decision = ranked.selectedDecision;
+          const validation = ranked.selectedValidation;
 
           runtime.status = effectiveStatus;
           runtime.activeMode = requestedMode;
           runtime.cycleCount += 1;
           runtime.lastCycleTimestampMs = Date.now();
-          runtime.lastActionSummary = `${decision.action} ${decision.symbol} (${validation.effectiveLeverage}x, scanned ${scannedCount}) via ${modelUsed} (${validation.approved ? "APPROVED" : "BLOCKED"})`;
+          runtime.lastRankedSelection = ranked.report as unknown as Record<string, unknown>;
+          runtime.lastActionSummary = `${decision.action} ${decision.symbol} (${validation.effectiveLeverage}x, scanned ${scannedCount}, ${ranked.report.validLongCount}L/${ranked.report.validShortCount}S/${ranked.report.rejectedCount}R) via ${modelUsed} (${validation.approved ? "APPROVED" : "BLOCKED"})`;
           await vault.saveEngineRuntime(runtime);
 
           stageTimingsMs.totalMs = Date.now() - cycleStartMs;
@@ -2479,6 +2489,7 @@ export default {
             scannedMarketsCount: scannedCount,
             deepAnalyzedCount: deepCount,
             eligibilityReport,
+            rankedSelection: ranked.report,
             cycleDurationMs: stageTimingsMs.totalMs,
             stageTimingsMs,
           });

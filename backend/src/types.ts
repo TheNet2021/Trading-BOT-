@@ -69,6 +69,7 @@ export interface StoredEngineRuntime {
   lastCycleTimestampMs: number;
   recentOrderTimestampsMs?: Record<string, number>;
   lastEligibilityReport?: Record<string, unknown>;
+  lastRankedSelection?: Record<string, unknown>;
 }
 
 export interface StoredStrategyRule {

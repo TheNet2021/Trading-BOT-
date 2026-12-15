@@ -73,6 +73,7 @@ import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.model.UserProfile
 import com.example.data.remote.EligibilityReportDto
+import com.example.data.remote.RankedSelectionReportDto
 import com.example.domain.AppStrings
 import com.example.domain.LiveEngineEvent
 import com.example.domain.formatCryptoPrice
@@ -86,6 +87,7 @@ import com.example.ui.components.LiveStreamPill
 import com.example.ui.components.MetricKeyValueRow
 import com.example.ui.components.OrderEligibilityPanel
 import com.example.ui.components.PriceFlashText
+import com.example.ui.components.RankedCandidatesPanel
 import com.example.ui.components.SectionHeaderRow
 import com.example.ui.components.SegmentedTabRow
 import com.example.ui.components.StatusPill
@@ -131,6 +133,7 @@ fun HomeDashboardScreen(
   liveActivityFeed: List<LiveEngineEvent> = emptyList(),
   lastScannedMarketsCount: Int = 0,
   eligibilityReport: EligibilityReportDto? = null,
+  rankedSelection: RankedSelectionReportDto? = null,
   onStartAi: () -> Unit,
   onStopAi: () -> Unit,
   onEmergencyStop: () -> Unit,
@@ -271,6 +274,12 @@ fun HomeDashboardScreen(
               report = eligibilityReport,
               isBusy = isBusy,
               onRefreshEligibility = onCheckEligibility,
+              compact = true
+            )
+            RankedCandidatesPanel(
+              report = rankedSelection,
+              isBusy = isBusy,
+              onScanNow = onAnalyzeNow,
               compact = true
             )
           }

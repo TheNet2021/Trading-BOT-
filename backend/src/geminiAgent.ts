@@ -633,13 +633,97 @@ export class GeminiAgentClient {
     return { decision: parsed, modelUsed, latencyMs };
   }
 
-  extractAndValidateJson(rawContent: string, maxLev = 20): AiDecision {
-    const startIdx = rawContent.indexOf("{");
-    const endIdx = rawContent.lastIndexOf("}");
-    if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
-      throw new Error("AI Agent response did not contain a valid JSON object.");
+  async analyzeMarketsRanked(
+    ctx: AiPromptContext,
+    temperature = 0.15
+  ): Promise<{ decisions: AiDecision[]; decision: AiDecision; modelUsed: string; latencyMs: number }> {
+    if (!this.apiKey) {
+      throw new Error("Server GEMINI_API_KEY secret is not configured on Cloudflare Worker.");
     }
-    const raw = JSON.parse(rawContent.slice(startIdx, endIdx + 1)) as Record<string, unknown>;
+
+    const maxLev = Math.min(20, Math.max(1, ctx.futuresLeverage || 5));
+    const minRr = Math.max(1.0, ctx.minRiskRewardRatio || 1.8);
+    const hasCustomStrategies = Array.isArray(ctx.strategyRules) && ctx.strategyRules.length > 0;
+    const systemPrompt = [
+      `You are the Autonomous Multi-Candidate AI Quant Engine for NEMOTRADE AI — an institutional Binance USD-M Perpetual Futures strategist (user max leverage ${maxLev}x).`,
+      "Core Quant Playbook:",
+      "- Evaluate EVERY market in marketTelemetry independently — DO NOT stop after evaluating only one symbol.",
+      "- Output a ranked `candidates` array (up to 8 entries) sorted in DESCENDING signal quality order (#1 best setup first).",
+      "- Each candidate must specify `action`: LONG (StopLoss < Entry < TakeProfit), SHORT (TakeProfit < Entry < StopLoss), or NO_TRADE.",
+      "- Multi-Market Selectivity: score trend alignment (1h EMA 9/21/50 + 4h htfTrendBias), MACD momentum, ADX14 >= 22 (or BB %B extreme <0.12 or >0.88 for MEAN_REVERSION), VWAP side, volume surge, liquidity, and Funding Rate crowding (avoid longs if fundingPct > +0.05%, shorts if < -0.05%).",
+      `- Structural ATR Risk Geometry: anchor SL at 1.4x–2.2x ATR14 (inside liquidation distance) and TP so Risk/Reward >= ${minRr.toFixed(2)}.`,
+      hasCustomStrategies
+        ? "- Active Strategy Gate: check all enabled user Strategy Rules per symbol; mark NO_TRADE if rules are not satisfied."
+        : "",
+      `- Minimum confidence required for entry: ${ctx.minConfidence}. Never fabricate prices or force weak chop into LONG/SHORT.`,
+      "Return strictly valid JSON matching:",
+      `{"candidates":[{"action":"LONG|SHORT|NO_TRADE","symbol":"BTCUSDT","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"setupType":"TREND_CONTINUATION|BREAKOUT|PULLBACK_RECLAIM|MEAN_REVERSION|NONE","recommendedLeverage":${maxLev},"technicalSummary":"...","reasoning":"...","rejectedPairs":[]}],"rejectedPairs":["..."]}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const compactSnaps = [...ctx.snapshots]
+      .sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore))
+      .slice(0, 8)
+      .map((s) => ({
+        symbol: s.symbol,
+        lastPrice: s.lastPrice,
+        change24hPct: Number(s.change24hPct.toFixed(2)),
+        quoteVol24hM: Number((s.quoteVolume24h / 1_000_000).toFixed(1)),
+        rsi14: Number(s.rsi14.toFixed(1)),
+        ema9: s.ema9,
+        ema21: s.ema21,
+        ema50: s.ema50,
+        macdHist: Number((s.macdLine - s.macdSignal).toFixed(4)),
+        atr14: s.atr14,
+        atrPct: Number(s.atrPct.toFixed(2)),
+        adx14: Number(s.adx14.toFixed(1)),
+        vwapDistPct: Number(s.vwapDistancePct.toFixed(2)),
+        bbPctB: Number(s.bbPercentB.toFixed(2)),
+        emaAlign: s.emaAlignment,
+        support: s.recentSupport,
+        resistance: s.recentResistance,
+        volSurge: Number(s.volumeSurgeRatio.toFixed(2)),
+        bias1h: s.trendBias,
+        bias4h: s.htfTrendBias,
+        fundingPct: Number(s.fundingRatePct.toFixed(4)),
+        quantScore: s.quantScore,
+      }));
+
+    const userPayload = {
+      marketCategory: "FUTURES",
+      maxFuturesLeverage: maxLev,
+      minRiskRewardRatio: minRr,
+      scannedMarketsCount: ctx.scannedMarketsCount ?? ctx.snapshots.length,
+      allocatedCapitalUsdt: ctx.allocatedCapitalUsdt,
+      usedCapitalUsdt: ctx.usedCapitalUsdt,
+      openPositionSymbols: ctx.openPositionSymbols,
+      recentPerformanceSummary: ctx.recentPerformanceSummary,
+      allowNoTrade: ctx.allowNoTrade,
+      activeStrategyRules: ctx.strategyRules || [],
+      skippedIneligibleMarkets: (ctx.rejectedForEligibility || []).slice(0, 6),
+      marketTelemetry: compactSnaps,
+    };
+
+    const { text, modelUsed, latencyMs } = await this.runWithFailover(
+      systemPrompt,
+      JSON.stringify(userPayload),
+      temperature,
+      1536,
+      "application/json",
+      [],
+      {
+        deadlineMs: ctx.deadlineMs ?? 15_000,
+        signal: ctx.signal,
+      }
+    );
+
+    const decisions = this.extractRankedCandidatesJson(text, maxLev);
+    const primary = decisions[0];
+    return { decisions, decision: primary, modelUsed, latencyMs };
+  }
+
+  private validateDecisionObject(raw: Record<string, unknown>, maxLev = 20, fallbackRejected: string[] = []): AiDecision {
     const rawAction = String(raw.action || "").toUpperCase();
     const action = rawAction === "BUY" ? "LONG" : rawAction === "SELL" ? "SHORT" : rawAction;
     if (!["LONG", "SHORT", "HOLD", "NO_TRADE"].includes(action)) {
@@ -692,7 +776,51 @@ export class GeminiAgentClient {
       reasoning: String(raw.reasoning || "Institutional Futures evaluation.").slice(0, 1200),
       rejectedPairs: Array.isArray(raw.rejectedPairs)
         ? raw.rejectedPairs.map((x) => String(x)).slice(0, 15)
-        : [],
+        : fallbackRejected,
     };
+  }
+
+  extractRankedCandidatesJson(rawContent: string, maxLev = 20): AiDecision[] {
+    const startIdx = rawContent.indexOf("{");
+    const endIdx = rawContent.lastIndexOf("}");
+    if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
+      throw new Error("AI Agent response did not contain a valid JSON object.");
+    }
+    const raw = JSON.parse(rawContent.slice(startIdx, endIdx + 1)) as Record<string, unknown>;
+    const topRejected = Array.isArray(raw.rejectedPairs)
+      ? raw.rejectedPairs.map((x) => String(x)).slice(0, 15)
+      : [];
+    if (Array.isArray(raw.candidates) && raw.candidates.length > 0) {
+      const valid: AiDecision[] = [];
+      const seen = new Set<string>();
+      for (const item of raw.candidates) {
+        if (typeof item !== "object" || item === null) continue;
+        try {
+          const parsed = this.validateDecisionObject(item as Record<string, unknown>, maxLev, topRejected);
+          if (!seen.has(parsed.symbol)) {
+            seen.add(parsed.symbol);
+            valid.push(parsed);
+          }
+        } catch {
+          // Skip malformed item cleanly
+        }
+      }
+      if (valid.length > 0) return valid;
+    }
+    return [this.validateDecisionObject(raw, maxLev, topRejected)];
+  }
+
+  extractAndValidateJson(rawContent: string, maxLev = 20): AiDecision {
+    const startIdx = rawContent.indexOf("{");
+    const endIdx = rawContent.lastIndexOf("}");
+    if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
+      throw new Error("AI Agent response did not contain a valid JSON object.");
+    }
+    const raw = JSON.parse(rawContent.slice(startIdx, endIdx + 1)) as Record<string, unknown>;
+    if (Array.isArray(raw.candidates) && raw.candidates.length > 0) {
+      const ranked = this.extractRankedCandidatesJson(rawContent, maxLev);
+      return ranked[0];
+    }
+    return this.validateDecisionObject(raw, maxLev);
   }
 }

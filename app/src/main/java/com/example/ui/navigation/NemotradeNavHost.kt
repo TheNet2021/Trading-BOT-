@@ -223,6 +223,7 @@ private fun AuthenticatedAppShell(
   val lastStrategyGate by vm.lastStrategyGate.collectAsStateWithLifecycle()
   val lastScannedMarketsCount by vm.lastScannedMarketsCount.collectAsStateWithLifecycle()
   val eligibilityReport by vm.eligibilityReport.collectAsStateWithLifecycle()
+  val rankedSelection by vm.rankedSelection.collectAsStateWithLifecycle()
   val widgetOrder by vm.widgetOrderState.collectAsStateWithLifecycle()
   val hiddenWidgets by vm.hiddenWidgetsState.collectAsStateWithLifecycle()
 
@@ -484,6 +485,7 @@ private fun AuthenticatedAppShell(
                         liveActivityFeed = liveActivityFeed,
                         lastScannedMarketsCount = lastScannedMarketsCount,
                         eligibilityReport = eligibilityReport,
+                        rankedSelection = rankedSelection,
                         onStartAi = {
                           ensureNotificationPermissionIfNeeded()
                           vm.startAiEngine()
@@ -593,6 +595,7 @@ private fun AuthenticatedAppShell(
                         keepTrackingEnabled = keepTrackingEnabled,
                         scanAllMarkets = scanAllMarkets,
                         eligibilityReport = eligibilityReport,
+                        rankedSelection = rankedSelection,
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
                         onCheckEligibility = { vm.checkOrderEligibilityNow() },
                         onAskAgent = { q -> vm.askAiAgent(q) },

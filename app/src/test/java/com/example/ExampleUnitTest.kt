@@ -915,6 +915,95 @@ class ExampleUnitTest {
     assertEquals("gemini-3.5-flash-lite", chain.first())
     assertTrue(chain.containsAll(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon")))
   }
+
+  @Test
+  fun `strategy gate scopes symbol-specific rules and moshi parses ranked multi-candidate response`() {
+    val bars = (0 until 60).map { i ->
+      val base = 0.20 + i * 0.001
+      CandleBar(1700000000000L + i * 3600_000L, base, base + 0.002, base - 0.001, base + 0.0005, 50000.0)
+    }
+    val snap = TechnicalIndicators.analyze("DOGEUSDT", bars).copy(
+      adx14 = 29.0,
+      rsi14 = 58.0,
+      macdLine = 0.002,
+      macdSignal = 0.001,
+      vwap = 0.25,
+      lastPrice = 0.26,
+      atrPct = 0.8,
+      quantScore = 52
+    )
+    // Rule strictly scoped to XRPUSDT with impossible RSI limit must NOT block DOGEUSDT
+    val xrpOnlyRule = TradingStrategy(
+      name = "XRP Tight Pullback",
+      symbol = "XRPUSDT",
+      fastEma = 9L,
+      slowEma = 21L,
+      rsiBuyMax = 25.0,
+      requireMacd = true,
+      requireVwap = true,
+      active = true
+    )
+    val dogeGate = StrategyGateEvaluator.evaluateStrategyAndMarketGate(
+      action = "LONG",
+      symbol = "DOGEUSDT",
+      confidence = 0.78,
+      entryPrice = 0.26,
+      stopLoss = 0.254,
+      takeProfit = 0.275,
+      snap = snap,
+      higherTimeframeBias = "BULLISH",
+      fundingRatePct = 0.01,
+      activeStrategies = listOf(xrpOnlyRule),
+      candles = bars,
+      minConfidence = 0.70,
+      minRiskRewardRatio = 1.6
+    )
+    assertTrue("XRP-only rule should not block DOGEUSDT: ${dogeGate.summaryReason}", dogeGate.passed)
+
+    val json = """
+      {
+        "decision": {"action":"LONG","symbol":"DOGEUSDT","confidence":0.82,"entryPrice":0.26,"stopLoss":0.254,"takeProfit":0.275,"positionFraction":0.3,"recommendedLeverage":5,"setupType":"TREND_CONTINUATION"},
+        "approved": true,
+        "reason": "Selected #3 DOGEUSDT LONG",
+        "modelUsed": "gemini-4-hydrogen",
+        "scannedMarketsCount": 60,
+        "deepAnalyzedCount": 3,
+        "rankedSelection": {
+          "totalMarketsAnalyzed": 60,
+          "deepAnalyzedCount": 3,
+          "validLongCount": 2,
+          "validShortCount": 0,
+          "rejectedCount": 2,
+          "executionStatus": "SELECTED_FOR_EXECUTION",
+          "selectedSymbol": "DOGEUSDT",
+          "selectedDirection": "LONG",
+          "selectedReason": "Selected #3 DOGEUSDT LONG (82%, R:R 1:2.50)",
+          "candidates": [
+            {"rank":1,"symbol":"BNBUSDT","direction":"NO_TRADE","confidence":0.35,"signalScore":12.0,"technicalValid":false,"strategyPassed":false,"executionEligible":true,"minRequiredCapitalUsdt":2.97,"riskApproved":false,"status":"REJECTED_TECHNICAL","rejectionReason":"Confidence 35% below threshold."},
+            {"rank":2,"symbol":"BTCUSDT","direction":"LONG","confidence":0.85,"signalScore":84.5,"technicalValid":true,"strategyPassed":true,"executionEligible":false,"minRequiredCapitalUsdt":31.20,"riskApproved":false,"status":"REJECTED_ELIGIBILITY","rejectionReason":"Requires $31.20 > $4.55."},
+            {"rank":3,"symbol":"DOGEUSDT","direction":"LONG","confidence":0.82,"signalScore":81.0,"entryPrice":0.26,"stopLoss":0.254,"takeProfit":0.275,"riskRewardRatio":2.5,"recommendedLeverage":5,"technicalValid":true,"strategyPassed":true,"executionEligible":true,"minRequiredCapitalUsdt":2.10,"riskApproved":true,"status":"SELECTED","rejectionReason":""}
+          ]
+        }
+      }
+    """.trimIndent()
+    val moshi = com.squareup.moshi.Moshi.Builder().build()
+    val adapter = moshi.adapter(com.example.data.remote.AnalyzeMarketsResponse::class.java)
+    val parsed = adapter.fromJson(json)
+    assertNotNull(parsed)
+    val rep = parsed!!.rankedSelection
+    assertNotNull(rep)
+    assertEquals(60, rep!!.totalMarketsAnalyzed)
+    assertEquals(2, rep.validLongCount)
+    assertEquals(0, rep.validShortCount)
+    assertEquals(2, rep.rejectedCount)
+    assertEquals("DOGEUSDT", rep.selectedSymbol)
+    assertEquals(3, rep.candidates.size)
+    assertFalse(rep.candidates[0].technicalValid)
+    assertTrue(rep.candidates[0].executionEligible)
+    assertTrue(rep.candidates[1].technicalValid)
+    assertFalse(rep.candidates[1].executionEligible)
+    assertEquals("SELECTED", rep.candidates[2].status)
+  }
 }
 
 

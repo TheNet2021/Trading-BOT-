@@ -615,6 +615,51 @@ data class StopEngineResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class RankedCandidateDto(
+  val rank: Int = 0,
+  val symbol: String = "",
+  val direction: String = "NO_TRADE",
+  val confidence: Double = 0.0,
+  val signalScore: Double = 0.0,
+  val entryPrice: Double = 0.0,
+  val stopLoss: Double = 0.0,
+  val takeProfit: Double = 0.0,
+  val riskRewardRatio: Double = 0.0,
+  val positionFraction: Double = 0.0,
+  val recommendedLeverage: Int = 5,
+  val setupType: String = "NONE",
+  val source: String = "QUANT",
+  val technicalValid: Boolean = false,
+  val technicalReason: String = "",
+  val strategyPassed: Boolean = false,
+  val strategyReason: String = "",
+  val executionEligible: Boolean = false,
+  val eligibilityReason: String = "",
+  val minRequiredCapitalUsdt: Double = 0.0,
+  val estimatedNotionalUsdt: Double = 0.0,
+  val riskApproved: Boolean = false,
+  val riskReason: String = "",
+  val status: String = "REJECTED_TECHNICAL",
+  val rejectionReason: String = "",
+  val technicalSummary: String = "",
+  val reasoning: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class RankedSelectionReportDto(
+  val totalMarketsAnalyzed: Int = 0,
+  val deepAnalyzedCount: Int = 0,
+  val validLongCount: Int = 0,
+  val validShortCount: Int = 0,
+  val rejectedCount: Int = 0,
+  val executionStatus: String = "NO_VALID_CANDIDATE",
+  val selectedSymbol: String? = null,
+  val selectedDirection: String? = null,
+  val selectedReason: String = "",
+  val candidates: List<RankedCandidateDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
 data class WorkerRuntimeDto(
   val status: String = "STOPPED",
   val activeMode: String = "PAPER",
@@ -626,7 +671,8 @@ data class WorkerRuntimeDto(
   val cycleCount: Long = 0L,
   val lastCycleTimestampMs: Long = 0L,
   val lastActionSummary: String = "",
-  val lastEligibilityReport: EligibilityReportDto? = null
+  val lastEligibilityReport: EligibilityReportDto? = null,
+  val lastRankedSelection: RankedSelectionReportDto? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -713,6 +759,7 @@ data class AnalyzeMarketsResponse(
   val scannedMarketsCount: Int = 0,
   val deepAnalyzedCount: Int = 0,
   val eligibilityReport: EligibilityReportDto? = null,
+  val rankedSelection: RankedSelectionReportDto? = null,
   val cycleDurationMs: Long = 0L
 )
 

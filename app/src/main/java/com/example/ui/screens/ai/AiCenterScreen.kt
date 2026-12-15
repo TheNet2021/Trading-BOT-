@@ -52,6 +52,7 @@ import com.example.data.model.AiConfig
 import com.example.data.model.AiDecisionLog
 import com.example.data.model.EngineState
 import com.example.data.remote.EligibilityReportDto
+import com.example.data.remote.RankedSelectionReportDto
 import com.example.data.repository.FundingRateItem
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -70,6 +71,7 @@ import java.util.Locale
 import com.example.ui.components.GlowHeroCard
 import com.example.ui.components.MetricKeyValueRow
 import com.example.ui.components.OrderEligibilityPanel
+import com.example.ui.components.RankedCandidatesPanel
 import com.example.ui.components.SegmentedTabRow
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
@@ -102,6 +104,7 @@ fun AiCenterScreen(
   keepTrackingEnabled: Boolean = true,
   scanAllMarkets: Boolean = true,
   eligibilityReport: EligibilityReportDto? = null,
+  rankedSelection: RankedSelectionReportDto? = null,
   onAnalyzeNow: () -> Unit,
   onCheckEligibility: () -> Unit = {},
   onAskAgent: (String) -> Unit,
@@ -223,6 +226,15 @@ fun AiCenterScreen(
               Text("Run Scan or START AI to inspect multi-market scoring and Strategy Gate checks.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
             }
           }
+        }
+
+        item {
+          RankedCandidatesPanel(
+            report = rankedSelection,
+            isBusy = isBusy,
+            onScanNow = onAnalyzeNow,
+            compact = false
+          )
         }
 
         item {

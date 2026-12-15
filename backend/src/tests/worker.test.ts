@@ -2163,6 +2163,414 @@ test("GeminiAgentClient uses LOW thinkingLevel for gemini-3.8-flash and recovers
   }
 });
 
+test("Ranked multi-candidate pipeline advances past NO_TRADE, strategy failure, and eligibility failure to execute #4 DOGEUSDT", async () => {
+  const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key-1234" });
+  const originalFetch = globalThis.fetch;
+
+  const makeTrendCandles = (start: number, drift: number, wickPct = 0.006) => {
+    const out: OHLCVCandle[] = [];
+    let p = start;
+    for (let i = 0; i < 80; i++) {
+      const close = Math.max(0.05, p + drift + Math.sin(i / 4) * Math.abs(drift) * 0.4);
+      out.push({
+        openTime: 1700000000000 + i * 3600000,
+        open: p,
+        high: Math.max(p, close) * (1 + wickPct),
+        low: Math.min(p, close) * (1 - wickPct),
+        close,
+        volume: 2000 + i * 35,
+        closeTime: 1700003599000 + i * 3600000,
+      });
+      p = close;
+    }
+    return out;
+  };
+
+  const bnbSnap = buildTechnicalSnapshot("BNBUSDT", makeTrendCandles(440, 0.05, 0.002), 0.3, 600_000_000, "NEUTRAL", 0.005);
+  const btcSnap = buildTechnicalSnapshot("BTCUSDT", makeTrendCandles(80000, 180, 0.004), 2.8, 3_500_000_000, "BULLISH", 0.01);
+  const xrpSnap = buildTechnicalSnapshot("XRPUSDT", makeTrendCandles(2.0, 0.004, 0.002), 3.1, 900_000_000, "BULLISH", 0.01);
+  const dogeSnap = buildTechnicalSnapshot("DOGEUSDT", makeTrendCandles(0.25, 0.0005, 0.0018), 5.4, 1_100_000_000, "BULLISH", 0.01);
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes(":generateContent")) {
+      const rankedPayload = JSON.stringify({
+        candidates: [
+          {
+            action: "NO_TRADE",
+            symbol: "BNBUSDT",
+            confidence: 0.35,
+            entryPrice: bnbSnap.lastPrice,
+            stopLoss: 0,
+            takeProfit: 0,
+            positionFraction: 0,
+            setupType: "NONE",
+            recommendedLeverage: 5,
+            technicalSummary: "BNBUSDT choppy sideways range",
+            reasoning: "Confidence 35% NONE — wait.",
+            rejectedPairs: ["BNBUSDT"],
+          },
+          {
+            action: "SHORT",
+            symbol: "XRPUSDT",
+            confidence: 0.84,
+            entryPrice: xrpSnap.lastPrice,
+            stopLoss: xrpSnap.lastPrice * 1.008,
+            takeProfit: xrpSnap.lastPrice * 0.975,
+            positionFraction: 0.6,
+            setupType: "PULLBACK_RECLAIM",
+            recommendedLeverage: 5,
+            technicalSummary: "Counter-trend short attempt",
+            reasoning: "Will be rejected by active LONG-only EMA strategy rule.",
+            rejectedPairs: [],
+          },
+          {
+            action: "LONG",
+            symbol: "DOGEUSDT",
+            confidence: 0.87,
+            entryPrice: dogeSnap.lastPrice,
+            stopLoss: dogeSnap.lastPrice * 0.992,
+            takeProfit: dogeSnap.lastPrice * 1.022,
+            positionFraction: 0.75,
+            setupType: "TREND_CONTINUATION",
+            recommendedLeverage: 5,
+            technicalSummary: "1h + 4h BULL_STACK alignment with surge",
+            reasoning: "Strong DOGEUSDT breakout passing all technical, strategy, and $4.55 eligibility limits.",
+            rejectedPairs: [],
+          },
+        ],
+        rejectedPairs: ["BNBUSDT", "BTCUSDT"],
+      });
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: rankedPayload }] } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const headers = {
+      Authorization: "Bearer test-worker-secret-token",
+      "Content-Type": "application/json",
+    };
+    const res = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          marketSnapshots: [bnbSnap, btcSnap, xrpSnap, dogeSnap],
+          scannedMarketsCount: 60,
+          allocatedCapitalUsdt: 4.55,
+          maxRiskPerTradePct: 1.5,
+          maxExposurePct: 80.0,
+          futuresLeverage: 5,
+          minConfidence: 0.7,
+          minRiskRewardRatio: 1.5,
+          tradingMode: "PAPER",
+          engineRunning: true,
+          symbolFilters: [
+            { symbol: "BNBUSDT", minNotional: 5.35, minQty: 0.01, stepSize: 0.01 },
+            { symbol: "BTCUSDT", minNotional: 100.0, minQty: 0.001, stepSize: 0.001 },
+            { symbol: "XRPUSDT", minNotional: 5.0, minQty: 1, stepSize: 1 },
+            { symbol: "DOGEUSDT", minNotional: 5.0, minQty: 1, stepSize: 1 },
+          ],
+          strategyRules: [
+            {
+              name: "Bull EMA9/21 Guard",
+              symbol: "XRPUSDT",
+              timeframe: "1h",
+              fastEma: 9,
+              slowEma: 21,
+              rsiBuyMax: 75,
+              requireMacd: false,
+              requireVwap: false,
+            },
+          ],
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as {
+      approved: boolean;
+      decision: { action: string; symbol: string };
+      rankedSelection: {
+        totalMarketsAnalyzed: number;
+        validLongCount: number;
+        validShortCount: number;
+        rejectedCount: number;
+        executionStatus: string;
+        selectedSymbol: string;
+        selectedDirection: string;
+        candidates: Array<{
+          rank: number;
+          symbol: string;
+          direction: string;
+          technicalValid: boolean;
+          strategyPassed: boolean;
+          executionEligible: boolean;
+          status: string;
+          rejectionReason: string;
+        }>;
+      };
+    };
+
+    assert.equal(json.approved, true);
+    assert.equal(json.decision.symbol, "DOGEUSDT");
+    assert.equal(json.decision.action, "LONG");
+    assert.equal(json.rankedSelection.totalMarketsAnalyzed, 60);
+    assert.equal(json.rankedSelection.selectedSymbol, "DOGEUSDT");
+    assert.equal(json.rankedSelection.selectedDirection, "LONG");
+    assert.equal(json.rankedSelection.executionStatus, "SELECTED_FOR_EXECUTION");
+    assert.ok(json.rankedSelection.validLongCount >= 2); // BTCUSDT & DOGEUSDT both technically valid LONG!
+    assert.ok(json.rankedSelection.rejectedCount >= 3);
+
+    const bnbRow = json.rankedSelection.candidates.find((c) => c.symbol === "BNBUSDT");
+    const btcRow = json.rankedSelection.candidates.find((c) => c.symbol === "BTCUSDT");
+    const xrpRow = json.rankedSelection.candidates.find((c) => c.symbol === "XRPUSDT");
+    const dogeRow = json.rankedSelection.candidates.find((c) => c.symbol === "DOGEUSDT");
+
+    assert.equal(bnbRow?.status, "REJECTED_TECHNICAL");
+    assert.equal(btcRow?.technicalValid, true);
+    assert.equal(btcRow?.strategyPassed, true);
+    assert.equal(btcRow?.executionEligible, false);
+    assert.equal(btcRow?.status, "REJECTED_ELIGIBILITY");
+    assert.equal(xrpRow?.status, "REJECTED_STRATEGY");
+    assert.equal(dogeRow?.status, "SELECTED");
+    assert.equal(dogeRow?.rank, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Binance Futures Testnet scheduled cycle skips NO_TRADE #1, executes #2 SOLUSDT order + SL/TP, and marks #3 STANDBY_VALID", async () => {
+  const { runScheduledUserCycle } = await import("../worker");
+  const { FreePlanStorageVault } = await import("../storageVault");
+  const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key-1234" });
+  const vault = new FreePlanStorageVault(env);
+  const uid = "worker_owner";
+
+  await vault.saveEncryptedCredentials(
+    uid,
+    "testnet_api_key_example_123456",
+    "testnet_api_secret_example_123456",
+    "TESTNET",
+    1,
+    true,
+    50,
+    50
+  );
+  await vault.saveEngineConfig({
+    userId: uid,
+    tradingMode: "TESTNET",
+    liveModeUnlocked: false,
+    allocatedCapitalUsdt: 20,
+    futuresLeverage: 5,
+    futuresMarginType: "ISOLATED",
+    maxRiskPerTradePct: 5,
+    maxDailyLossPct: 5,
+    maxOpenPositions: 4,
+    maxExposurePct: 80,
+    minRiskRewardRatio: 1.5,
+    minConfidence: 0.7,
+    allowNoTrade: true,
+    keepTrackingEnabled: false,
+    scanAllMarkets: false,
+    watchlistPairs: ["BNBUSDT", "SOLUSDT", "DOGEUSDT"],
+    strategyRules: [],
+    updatedAtIso: new Date().toISOString(),
+  });
+  await vault.saveEngineRuntime({
+    userId: uid,
+    status: "RUNNING",
+    activeMode: "TESTNET",
+    allocatedCapitalUsdt: 20,
+    allocatedUsedUsdt: 0,
+    dailyPnlUsdt: 0,
+    totalRealizedPnlUsdt: 0,
+    openPositionsCount: 0,
+    cycleCount: 0,
+    lastCycleTimestampMs: 0,
+    lastActionSummary: "",
+    recentOrderTimestampsMs: {},
+  });
+
+  const originalFetch = globalThis.fetch;
+  const placedOrders: Array<{ url: string; body: string }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/fapi/v1/time")) {
+      return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+    }
+    if (url.includes("/fapi/v2/account")) {
+      return new Response(
+        JSON.stringify({
+          canTrade: true,
+          totalWalletBalance: "50.0",
+          availableBalance: "50.0",
+          assets: [{ asset: "USDT", walletBalance: "50.0", availableBalance: "50.0" }],
+          positions: [],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v2/positionRisk")) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/positionSide/dual")) {
+      return new Response(JSON.stringify({ dualSidePosition: false }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/exchangeInfo")) {
+      return new Response(
+        JSON.stringify({
+          symbols: [
+            { symbol: "BNBUSDT", status: "TRADING", filters: [{ filterType: "LOT_SIZE", stepSize: "0.01", minQty: "0.01" }, { filterType: "PRICE_FILTER", tickSize: "0.01" }, { filterType: "MIN_NOTIONAL", notional: "5" }] },
+            { symbol: "SOLUSDT", status: "TRADING", filters: [{ filterType: "LOT_SIZE", stepSize: "0.1", minQty: "0.1" }, { filterType: "PRICE_FILTER", tickSize: "0.01" }, { filterType: "MIN_NOTIONAL", notional: "5" }] },
+            { symbol: "DOGEUSDT", status: "TRADING", filters: [{ filterType: "LOT_SIZE", stepSize: "1", minQty: "1" }, { filterType: "PRICE_FILTER", tickSize: "0.0001" }, { filterType: "MIN_NOTIONAL", notional: "5" }] },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/ticker/24hr")) {
+      return new Response(
+        JSON.stringify([
+          { symbol: "BNBUSDT", lastPrice: "445", priceChangePercent: "0.5", quoteVolume: "600000000", highPrice: "450", lowPrice: "440" },
+          { symbol: "SOLUSDT", lastPrice: "150", priceChangePercent: "4.2", quoteVolume: "1200000000", highPrice: "155", lowPrice: "145" },
+          { symbol: "DOGEUSDT", lastPrice: "0.25", priceChangePercent: "3.1", quoteVolume: "800000000", highPrice: "0.26", lowPrice: "0.24" },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/premiumIndex")) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/klines")) {
+      const base = url.includes("BNB") ? 445 : url.includes("SOL") ? 145 : 0.24;
+      const bars = makeCandles(80, base).map((c) => [
+        c.openTime, String(c.open), String(c.high), String(c.low), String(c.close), String(c.volume), c.closeTime,
+      ]);
+      return new Response(JSON.stringify(bars), { status: 200 });
+    }
+    if (url.includes(":generateContent")) {
+      const aiPayload = JSON.stringify({
+        candidates: [
+          {
+            action: "NO_TRADE",
+            symbol: "BNBUSDT",
+            confidence: 0.35,
+            entryPrice: 445,
+            stopLoss: 0,
+            takeProfit: 0,
+            positionFraction: 0,
+            setupType: "NONE",
+            recommendedLeverage: 5,
+            technicalSummary: "No setup",
+            reasoning: "Choppy range",
+            rejectedPairs: [],
+          },
+          {
+            action: "LONG",
+            symbol: "SOLUSDT",
+            confidence: 0.88,
+            entryPrice: 150,
+            stopLoss: 147,
+            takeProfit: 158,
+            positionFraction: 0.5,
+            setupType: "TREND_CONTINUATION",
+            recommendedLeverage: 5,
+            technicalSummary: "SOL bullish",
+            reasoning: "Strong trend",
+            rejectedPairs: [],
+          },
+          {
+            action: "LONG",
+            symbol: "DOGEUSDT",
+            confidence: 0.82,
+            entryPrice: 0.25,
+            stopLoss: 0.244,
+            takeProfit: 0.268,
+            positionFraction: 0.4,
+            setupType: "BREAKOUT",
+            recommendedLeverage: 5,
+            technicalSummary: "DOGE backup",
+            reasoning: "Standby candidate",
+            rejectedPairs: [],
+          },
+        ],
+      });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: aiPayload }] } }] }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/leverage") || url.includes("/fapi/v1/marginType")) {
+      return new Response(JSON.stringify({ code: 200, msg: "success" }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/order") && init?.method === "POST") {
+      const bodyStr = String(init.body || url);
+      placedOrders.push({ url, body: bodyStr });
+      if (url.includes("STOP_MARKET") || bodyStr.includes("STOP_MARKET")) {
+        return new Response(JSON.stringify({ orderId: 99002, symbol: "SOLUSDT", status: "NEW", type: "STOP_MARKET" }), { status: 200 });
+      }
+      if (url.includes("TAKE_PROFIT_MARKET") || bodyStr.includes("TAKE_PROFIT_MARKET")) {
+        return new Response(JSON.stringify({ orderId: 99003, symbol: "SOLUSDT", status: "NEW", type: "TAKE_PROFIT_MARKET" }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          orderId: 99001,
+          symbol: "SOLUSDT",
+          status: "FILLED",
+          executedQty: "0.2",
+          avgPrice: "150.0",
+          cumQuote: "30.0",
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/order") && (!init?.method || init.method === "GET")) {
+      return new Response(JSON.stringify({ orderId: 99001, symbol: "SOLUSDT", status: "FILLED", executedQty: "0.2", avgPrice: "150.0", cumQuote: "30.0" }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/openOrders")) {
+      return new Response(
+        JSON.stringify([
+          { orderId: 99002, symbol: "SOLUSDT", type: "STOP_MARKET", status: "NEW" },
+          { orderId: 99003, symbol: "SOLUSDT", type: "TAKE_PROFIT_MARKET", status: "NEW" },
+        ]),
+        { status: 200 }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    await runScheduledUserCycle(uid, env, vault);
+    const runtime = await vault.getEngineRuntime(uid);
+    const tracked = await vault.getTrackedPositions(uid);
+    const report = runtime.lastRankedSelection as {
+      executionStatus: string;
+      selectedSymbol: string;
+      selectedDirection: string;
+      candidates: Array<{ symbol: string; status: string }>;
+    };
+
+    assert.ok(placedOrders.some((o) => o.url.includes("testnet.binancefuture.com") && o.body.includes("SOLUSDT")));
+    assert.equal(report.executionStatus, "EXECUTED");
+    assert.equal(report.selectedSymbol, "SOLUSDT");
+    assert.equal(report.selectedDirection, "LONG");
+    assert.equal(report.candidates.find((c) => c.symbol === "SOLUSDT")?.status, "EXECUTED");
+    assert.equal(report.candidates.find((c) => c.symbol === "DOGEUSDT")?.status, "STANDBY_VALID");
+    assert.equal(report.candidates.find((c) => c.symbol === "BNBUSDT")?.status, "REJECTED_TECHNICAL");
+    assert.equal(tracked.length, 1);
+    assert.equal(tracked[0]?.symbol, "SOLUSDT");
+    assert.equal(tracked[0]?.stopLossVerified, true);
+    assert.equal(tracked[0]?.takeProfitVerified, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
 
 
 

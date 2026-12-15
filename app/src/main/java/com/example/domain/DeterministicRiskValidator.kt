@@ -198,9 +198,10 @@ object DeterministicRiskValidator {
 
       val maxRiskUsdt = input.allocatedCapitalUsdt * (input.maxRiskPerTradePct / 100.0)
       val riskSizedNotional = maxRiskUsdt / max(stopDistPct, 0.003)
-      val maxExposureUsdt = input.allocatedCapitalUsdt * leverage * (input.maxExposurePct / 100.0)
+      val expRatio = max(0.05, input.maxExposurePct / 100.0)
+      val maxExposureUsdt = input.allocatedCapitalUsdt * leverage * expRatio
       val remainingMargin = max(0.0, input.allocatedCapitalUsdt - input.usedCapitalUsdt)
-      val remainingAllocNotional = remainingMargin * leverage
+      val remainingAllocNotional = remainingMargin / (1.0 / leverage + MinimumOrderEligibilityChecker.ROUND_TRIP_TAKER_FEE_RATE)
       val remainingExp = max(0.0, maxExposureUsdt - input.usedCapitalUsdt * leverage)
       val maxSafeNotional = min(riskSizedNotional, min(remainingAllocNotional, remainingExp))
 
@@ -209,11 +210,16 @@ object DeterministicRiskValidator {
       val effectiveMinNotionalUsdt = max(minNotional, stepAlignedMinQty * input.entryPrice)
 
       if (maxSafeNotional + 1e-6 < effectiveMinNotionalUsdt) {
-        val minQtyNote = if (input.minQty > 0.0 && stepAlignedMinQty * input.entryPrice > minNotional + 1e-6) {
+        val minMarginFees = effectiveMinNotionalUsdt * (1.0 / leverage + MinimumOrderEligibilityChecker.ROUND_TRIP_TAKER_FEE_RATE)
+        val minCapExp = (effectiveMinNotionalUsdt / leverage + input.usedCapitalUsdt) / expRatio
+        val minCapRisk = (effectiveMinNotionalUsdt * stopDistPct) / max(0.001, input.maxRiskPerTradePct / 100.0)
+        val minSource = if (stepAlignedMinQty * input.entryPrice > minNotional + 1e-6 && input.minQty > 0.0) {
           " (minQty ${input.minQty})"
-        } else ""
+        } else {
+          ""
+        }
         return reject(
-          "INSUFFICIENT BALANCE — TRADE SKIPPED (Max safe notional $${"%.2f".format(maxSafeNotional)} USDT is below $${"%.2f".format(effectiveMinNotionalUsdt)} USDT Binance ${input.symbol} minimum$minQtyNote; risk limits and $levTag leverage preserved)."
+          "INSUFFICIENT BALANCE — TRADE SKIPPED (Max safe notional $${"%.2f".format(maxSafeNotional)} < min $${"%.2f".format(effectiveMinNotionalUsdt)}$minSource @ $levTag; ${leverage}x leverage preserved; Margin+Fee $${"%.2f".format(minMarginFees)}, Exp(${input.maxExposurePct.toInt()}%) $${"%.2f".format(minCapExp)}, Risk(${"%.1f".format(input.maxRiskPerTradePct)}%) $${"%.2f".format(minCapRisk)} without altering risk)"
         )
       }
 
@@ -226,10 +232,10 @@ object DeterministicRiskValidator {
         finalNotional = qty * input.entryPrice
       }
 
-      val requiredMargin = finalNotional / leverage.toDouble()
-      if (remainingMargin + 1e-6 < requiredMargin * 0.99) {
+      val requiredMarginAndFees = finalNotional * (1.0 / leverage.toDouble() + MinimumOrderEligibilityChecker.ROUND_TRIP_TAKER_FEE_RATE)
+      if (remainingMargin + 1e-6 < requiredMarginAndFees * 0.995) {
         return reject(
-          "INSUFFICIENT BALANCE — TRADE SKIPPED (Need ~$${"%.2f".format(requiredMargin)} margin at $levTag, available $${"%.2f".format(remainingMargin)} USDT; ${leverage}x leverage preserved)."
+          "INSUFFICIENT BALANCE — TRADE SKIPPED (Need $${"%.2f".format(requiredMarginAndFees)} margin+fees at $levTag, available $${"%.2f".format(remainingMargin)} USDT; ${leverage}x leverage preserved)."
         )
       }
 

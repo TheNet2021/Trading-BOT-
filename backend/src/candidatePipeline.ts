@@ -91,7 +91,7 @@ export function selectBroadScanPool<
   rankedTickers: T[],
   filtersMap: Map<string, { minNotional: number; minQty: number; stepSize: number }>,
   eligibilityCfg: EligibilityAccountConfig,
-  maxCandidates = 16
+  maxCandidates = 24
 ): T[] {
   // Screen ALL loaded valid TRADING perpetual markets dynamically without a hardcoded 60-market cap.
   const screened = rankedTickers;
@@ -108,12 +108,32 @@ export function selectBroadScanPool<
     picked.push(t);
   };
 
-  // 1. Top momentum & liquidity movers across all screened perpetual markets
-  for (const t of screened.slice(0, Math.min(10, maxCandidates))) {
+  // 1. Balanced directional momentum movers (top gainers + top losers) so LONG & SHORT opportunities compete fairly
+  const gainers = [...screened]
+    .filter((t) => t.priceChangePercent > 0)
+    .sort((a, b) => b.priceChangePercent * Math.log10(b.quoteVolume + 10) - a.priceChangePercent * Math.log10(a.quoteVolume + 10));
+  const losers = [...screened]
+    .filter((t) => t.priceChangePercent < 0)
+    .sort((a, b) => Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10) - Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10));
+
+  const momentumQuota = Math.min(maxCandidates, Math.max(8, Math.ceil(maxCandidates * 0.4)));
+  let gi = 0;
+  let li = 0;
+  while (picked.length < momentumQuota && (gi < gainers.length || li < losers.length)) {
+    if (gi < gainers.length) addTicker(gainers[gi++]);
+    if (picked.length >= momentumQuota) break;
+    if (li < losers.length) addTicker(losers[li++]);
+  }
+
+  // 2. Top 24h volume liquidity leaders across the market
+  const liquidityQuota = Math.min(maxCandidates, picked.length + Math.max(4, Math.ceil(maxCandidates * 0.25)));
+  const byVol = [...screened].sort((a, b) => b.quoteVolume - a.quoteVolume);
+  for (const t of byVol) {
+    if (picked.length >= liquidityQuota) break;
     addTicker(t);
   }
 
-  // 2. Include lowest-capital-requirement contracts across all screened liquid pairs so small balances find affordable candidates
+  // 3. Lowest-capital-requirement contracts across all screened liquid pairs so small balances find affordable candidates
   if (filtersMap.size > 0 && picked.length < maxCandidates) {
     const prelim = evaluateMarketEligibilityBatch(
       screened.map((t) => {
@@ -130,8 +150,16 @@ export function selectBroadScanPool<
       }),
       eligibilityCfg
     );
-    const byCost = [...prelim.results].sort((a, b) => a.minRequiredCapitalUsdt - b.minRequiredCapitalUsdt);
     const bySymbol = new Map(screened.map((t) => [t.symbol.toUpperCase(), t]));
+    const byCost = [...prelim.results].sort((a, b) => {
+      if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+      if (Math.abs(a.minRequiredCapitalUsdt - b.minRequiredCapitalUsdt) > 0.05) {
+        return a.minRequiredCapitalUsdt - b.minRequiredCapitalUsdt;
+      }
+      const volA = bySymbol.get(a.symbol.toUpperCase())?.quoteVolume ?? 0;
+      const volB = bySymbol.get(b.symbol.toUpperCase())?.quoteVolume ?? 0;
+      return volB - volA;
+    });
     for (const row of byCost) {
       if (picked.length >= maxCandidates) break;
       addTicker(bySymbol.get(row.symbol.toUpperCase()));
@@ -202,10 +230,10 @@ export function buildQuantCandidateFromSnapshot(
   const targetDist = stopDist * targetRr;
 
   const bullSignal =
-    snap.quantScore >= 28 &&
+    snap.quantScore >= 24 &&
     (snap.emaAlignment === "BULL_STACK" || (snap.lastPrice > snap.ema21 && snap.macdLine >= snap.macdSignal));
   const bearSignal =
-    snap.quantScore <= -28 &&
+    snap.quantScore <= -24 &&
     (snap.emaAlignment === "BEAR_STACK" || (snap.lastPrice < snap.ema21 && snap.macdLine <= snap.macdSignal));
 
   let action: "LONG" | "SHORT" | "NO_TRADE" = "NO_TRADE";
@@ -217,29 +245,31 @@ export function buildQuantCandidateFromSnapshot(
   if (snap.atrPct < 0.15 || snap.atrPct > 9.0) {
     reason = `Volatility out of safe range (ATR ${snap.atrPct.toFixed(2)}%).`;
   } else if (bullSignal && !bearSignal) {
-    if (snap.htfTrendBias === "BEARISH" && snap.bbPercentB > 0.15) {
-      reason = `1h bullish bias conflicts with 4h BEARISH HTF (BB %B ${snap.bbPercentB.toFixed(2)}).`;
-    } else if (snap.adx14 < 18 && Math.abs(snap.quantScore) < 35 && snap.bbPercentB > 0.12) {
-      reason = `Choppy regime (ADX ${snap.adx14.toFixed(1)} < 18, score ${snap.quantScore}).`;
+    const extremeReversalLong = snap.bbPercentB <= 0.25 && snap.macdLine >= snap.macdSignal;
+    if (snap.htfTrendBias === "BEARISH" && !extremeReversalLong && snap.adx14 >= 22) {
+      reason = `1h bullish bias conflicts with 4h BEARISH HTF (ADX ${snap.adx14.toFixed(1)}, BB %B ${snap.bbPercentB.toFixed(2)}).`;
+    } else if (snap.adx14 < 15 || (snap.adx14 < 18 && Math.abs(snap.quantScore) < 28 && snap.volumeSurgeRatio < 1.25 && snap.bbPercentB > 0.15)) {
+      reason = `Choppy regime (ADX ${snap.adx14.toFixed(1)} < 18, score ${snap.quantScore}, vol ${snap.volumeSurgeRatio.toFixed(2)}x).`;
     } else if (snap.fundingRatePct > 0.08) {
       reason = `Crowded long funding (${snap.fundingRatePct.toFixed(4)}% > +0.08%).`;
     } else {
       action = "LONG";
-      setupType = snap.adx14 >= 24 ? "TREND_CONTINUATION" : snap.bbPercentB <= 0.15 ? "MEAN_REVERSION" : "PULLBACK_RECLAIM";
+      setupType = snap.adx14 >= 22 ? "TREND_CONTINUATION" : snap.bbPercentB <= 0.25 ? "MEAN_REVERSION" : "PULLBACK_RECLAIM";
       sl = Number((entry - stopDist).toFixed(6));
       tp = Number((entry + targetDist).toFixed(6));
       reason = `Bullish alignment (EMA=${snap.emaAlignment}, ADX=${snap.adx14.toFixed(1)}, 4h=${snap.htfTrendBias}, Score=${snap.quantScore}).`;
     }
   } else if (bearSignal && !bullSignal) {
-    if (snap.htfTrendBias === "BULLISH" && snap.bbPercentB < 0.85) {
-      reason = `1h bearish bias conflicts with 4h BULLISH HTF (BB %B ${snap.bbPercentB.toFixed(2)}).`;
-    } else if (snap.adx14 < 18 && Math.abs(snap.quantScore) < 35 && snap.bbPercentB < 0.88) {
-      reason = `Choppy regime (ADX ${snap.adx14.toFixed(1)} < 18, score ${snap.quantScore}).`;
+    const extremeReversalShort = snap.bbPercentB >= 0.75 && snap.macdLine <= snap.macdSignal;
+    if (snap.htfTrendBias === "BULLISH" && !extremeReversalShort && snap.adx14 >= 22) {
+      reason = `1h bearish bias conflicts with 4h BULLISH HTF (ADX ${snap.adx14.toFixed(1)}, BB %B ${snap.bbPercentB.toFixed(2)}).`;
+    } else if (snap.adx14 < 15 || (snap.adx14 < 18 && Math.abs(snap.quantScore) < 28 && snap.volumeSurgeRatio < 1.25 && snap.bbPercentB < 0.85)) {
+      reason = `Choppy regime (ADX ${snap.adx14.toFixed(1)} < 18, score ${snap.quantScore}, vol ${snap.volumeSurgeRatio.toFixed(2)}x).`;
     } else if (snap.fundingRatePct < -0.08) {
       reason = `Crowded short funding (${snap.fundingRatePct.toFixed(4)}% < -0.08%).`;
     } else {
       action = "SHORT";
-      setupType = snap.adx14 >= 24 ? "TREND_CONTINUATION" : snap.bbPercentB >= 0.85 ? "MEAN_REVERSION" : "PULLBACK_RECLAIM";
+      setupType = snap.adx14 >= 22 ? "TREND_CONTINUATION" : snap.bbPercentB >= 0.75 ? "MEAN_REVERSION" : "PULLBACK_RECLAIM";
       sl = Number((entry + stopDist).toFixed(6));
       tp = Number((entry - targetDist).toFixed(6));
       reason = `Bearish alignment (EMA=${snap.emaAlignment}, ADX=${snap.adx14.toFixed(1)}, 4h=${snap.htfTrendBias}, Score=${snap.quantScore}).`;
@@ -248,16 +278,21 @@ export function buildQuantCandidateFromSnapshot(
     reason = `Mixed / weak signal (Score=${snap.quantScore}, EMA=${snap.emaAlignment}, ADX=${snap.adx14.toFixed(1)}, RSI=${snap.rsi14.toFixed(1)}).`;
   }
 
-  // Honest calibrated confidence (never artificially boosted above threshold)
+  const htfAligned =
+    (action === "LONG" && snap.htfTrendBias === "BULLISH") ||
+    (action === "SHORT" && snap.htfTrendBias === "BEARISH");
+  const htfBonus = htfAligned ? 0.07 : snap.htfTrendBias === "NEUTRAL" ? 0.03 : 0.0;
+
+  // Honest calibrated confidence without penalizing NEUTRAL higher-timeframe consolidation
   const rawConf =
     action === "NO_TRADE"
       ? Math.min(minConfidence - 0.12, Math.max(0.25, 0.30 + Math.abs(snap.quantScore) * 0.004))
       : Math.min(
           0.92,
-          0.52 +
+          0.54 +
             Math.min(0.22, Math.abs(snap.quantScore) * 0.0032) +
-            (snap.adx14 >= 22 ? 0.08 : 0.02) +
-            (snap.htfTrendBias !== "NEUTRAL" ? 0.06 : 0.0) +
+            (snap.adx14 >= 22 ? 0.08 : 0.03) +
+            htfBonus +
             (snap.volumeSurgeRatio >= 1.2 ? 0.04 : 0.0)
         );
   const confidence = Number(Math.max(0.1, Math.min(0.95, rawConf)).toFixed(2));
@@ -419,24 +454,25 @@ function validateTechnicalAndStrategy(
     const htfOpposing =
       (direction === "SHORT" && snap.htfTrendBias === "BULLISH") ||
       (direction === "LONG" && snap.htfTrendBias === "BEARISH");
-    if (htfOpposing && (direction === "SHORT" ? snap.bbPercentB < 0.85 : snap.bbPercentB > 0.15)) {
+    const validReversal = direction === "SHORT" ? snap.bbPercentB >= 0.75 : snap.bbPercentB <= 0.25;
+    if (htfOpposing && !validReversal && snap.adx14 >= 22) {
       return {
         direction,
         rr,
         technicalValid: true,
         technicalReason: `${direction} setup identified (Conf ${(decision.confidence * 100).toFixed(0)}%, R:R 1:${rr.toFixed(2)}).`,
         strategyPassed: false,
-        strategyReason: `4h HTF bias (${snap.htfTrendBias}) opposes ${direction} without BB extreme.`,
+        strategyReason: `4h HTF bias (${snap.htfTrendBias}) opposes ${direction} (ADX=${snap.adx14.toFixed(1)}, BB %B=${snap.bbPercentB.toFixed(2)}).`,
       };
     }
-    if (!htfOpposing && snap.adx14 < 18 && Math.abs(snap.quantScore) < 30) {
+    if (!htfOpposing && (snap.adx14 < 15 || (snap.adx14 < 18 && Math.abs(snap.quantScore) < 26 && snap.volumeSurgeRatio < 1.25))) {
       return {
         direction,
         rr,
         technicalValid: true,
         technicalReason: `${direction} setup identified (Conf ${(decision.confidence * 100).toFixed(0)}%, R:R 1:${rr.toFixed(2)}).`,
         strategyPassed: false,
-        strategyReason: `Weak trend/momentum (ADX ${snap.adx14.toFixed(1)}, Score ${snap.quantScore}).`,
+        strategyReason: `Choppy low-momentum regime (ADX ${snap.adx14.toFixed(1)}, Score ${snap.quantScore}, Vol ${snap.volumeSurgeRatio.toFixed(2)}x).`,
       };
     }
     if ((direction === "LONG" && snap.fundingRatePct > 0.08) || (direction === "SHORT" && snap.fundingRatePct < -0.08)) {
@@ -751,7 +787,7 @@ export function evaluateRankedCandidatesPipeline(params: {
           takeProfit: fallbackTop.takeProfit,
           positionFraction: 0,
           setupType: fallbackTop.setupType,
-          recommendedLeverage: futuresLeverage,
+          recommendedLeverage: effectiveCeilingLev,
           technicalSummary: fallbackTop.technicalSummary,
           reasoning:
             evaluated
@@ -769,7 +805,7 @@ export function evaluateRankedCandidatesPipeline(params: {
           takeProfit: 0,
           positionFraction: 0,
           setupType: "NONE",
-          recommendedLeverage: futuresLeverage,
+          recommendedLeverage: effectiveCeilingLev,
           technicalSummary: "No candidates scanned.",
           reasoning: "No liquid USD-M Futures candidates available.",
           rejectedPairs: [],
@@ -787,7 +823,7 @@ export function evaluateRankedCandidatesPipeline(params: {
     computedOrderNotionalUsdt: 0,
     computedQuantity: 0,
     riskRewardRatio: 0,
-    effectiveLeverage: futuresLeverage,
+    effectiveLeverage: effectiveCeilingLev,
   };
 
   const pickedCandidate = selectedCandidate as RankedCandidateEvaluation | null;

@@ -190,8 +190,14 @@ export class DeterministicRiskEngine {
     );
 
     if (maxSafeNotional + 1e-6 < effectiveMinNotionalUsdt) {
+      const levLabel = config.noLeverageMode ? "1x (No Leverage Mode)" : `${leverage}x`;
+      const minMarginFees = effectiveMinNotionalUsdt * (1 / leverage + 0.001);
+      const expRatio = Math.max(0.05, config.maxExposurePct / 100);
+      const minCapExposure = (effectiveMinNotionalUsdt / leverage + runtime.allocatedUsedUsdt) / expRatio;
+      const minCapRisk = (effectiveMinNotionalUsdt * stopDistancePct) / Math.max(0.001, config.maxRiskPerTradePct / 100);
       return this.reject(
-        `INSUFFICIENT BALANCE — TRADE SKIPPED (max safe notional $${maxSafeNotional.toFixed(2)} USDT @ ${leverage}x${config.noLeverageMode ? " No-Leverage" : ""} is below exchange minimum $${effectiveMinNotionalUsdt.toFixed(2)} USDT without altering risk)`
+        `INSUFFICIENT BALANCE — TRADE SKIPPED (Max safe notional $${maxSafeNotional.toFixed(2)} < min $${effectiveMinNotionalUsdt.toFixed(2)} @ ${levLabel}; ` +
+          `Margin+Fee $${minMarginFees.toFixed(2)}, Exp(${config.maxExposurePct.toFixed(0)}%) $${minCapExposure.toFixed(2)}, Risk(${config.maxRiskPerTradePct.toFixed(1)}%) $${minCapRisk.toFixed(2)} without altering risk)`
       );
     }
 

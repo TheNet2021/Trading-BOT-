@@ -279,9 +279,17 @@ private fun EligibilitySymbolCard(item: SymbolEligibilityDto) {
         color = TextMuted
       )
       Text(
-        text = "Risk Req: $${"%.2f".format(item.minCapitalForRiskUsdt)} • Liq: ${if (item.liquidationSafe) "SAFE" else "UNSAFE"}",
+        text = "Exp: $${"%.2f".format(item.minCapitalForExposureUsdt)} • Risk: $${"%.2f".format(item.minCapitalForRiskUsdt)} • Liq: ${if (item.liquidationSafe) "SAFE" else "UNSAFE"}",
         style = MaterialTheme.typography.labelSmall,
         color = if (item.liquidationSafe) TextMuted else LossCrimson
+      )
+    }
+
+    if (!item.eligible && item.affordableMinLeverage != null) {
+      Text(
+        text = "Hint: Minimum exchange order fits available margin+fees at >= ${item.affordableMinLeverage}x leverage (current leverage unchanged).",
+        style = MaterialTheme.typography.labelSmall,
+        color = ElectricBlue
       )
     }
 

@@ -1243,6 +1243,220 @@ class ExampleUnitTest {
     assertEquals(1, report.results.first().effectiveLeverage)
     assertTrue(report.summaryReason.contains("1x (No Leverage)"))
   }
+
+  @Test
+  fun `eligibility and risk validator reconcile $6_26 exposure vs $5_02 margin and report affordableMinLeverage for $4_55`() {
+    val trx = com.example.domain.SymbolEligibilityInput(
+      symbol = "TRXUSDT",
+      lastPrice = 0.25,
+      minNotional = 5.0,
+      minQty = 1.0,
+      stepSize = 1.0,
+      atrPct = 1.0
+    )
+    // With $4.55 at 1x (No Leverage), 80% max exposure, 5% max risk:
+    // Margin+Fee = ~$5.01, Exposure req = ceil2(5.0 / (1 * 0.80)) = $6.26
+    // affordableMinLeverage = 2x (since at 2x margin+fee=$2.51, exp=$3.13 <= $4.55)
+    val report1x = com.example.domain.MinimumOrderEligibilityChecker.evaluateBatch(
+      candidates = listOf(trx),
+      cfg = com.example.domain.EligibilityAccountConfig(
+        availableUsdt = 4.55,
+        configuredLeverage = 1,
+        noLeverageMode = true,
+        maxRiskPerTradePct = 5.0,
+        maxExposurePct = 80.0
+      )
+    )
+    val r1 = report1x.results.first()
+    assertFalse(r1.eligible)
+    assertEquals(1, r1.effectiveLeverage)
+    assertTrue("Expected margin+fee ~$5.01, got ${r1.minMarginPlusFeesUsdt}", r1.minMarginPlusFeesUsdt in 5.00..5.05)
+    assertTrue("Expected exposure req >= $6.25, got ${r1.minCapitalForExposureUsdt}", r1.minCapitalForExposureUsdt >= 6.25)
+    assertTrue(r1.rejectionReason.contains("Margin+Fee"))
+    assertTrue(r1.rejectionReason.contains("Exp(80%)"))
+    assertEquals(2, r1.affordableMinLeverage)
+
+    // With $4.55 at 2x leverage and 5% max risk, TRXUSDT becomes eligible and risk-approved!
+    val report2x = com.example.domain.MinimumOrderEligibilityChecker.evaluateBatch(
+      candidates = listOf(trx),
+      cfg = com.example.domain.EligibilityAccountConfig(
+        availableUsdt = 4.55,
+        configuredLeverage = 2,
+        noLeverageMode = false,
+        maxRiskPerTradePct = 5.0,
+        maxExposurePct = 80.0
+      )
+    )
+    assertEquals(1, report2x.eligibleCount)
+    assertTrue(report2x.results.first().eligible)
+
+    val risk2x = DeterministicRiskValidator.evaluate(
+      RiskEvaluationInput(
+        action = "LONG",
+        symbol = "TRXUSDT",
+        confidence = 0.80,
+        entryPrice = 0.25,
+        stopLoss = 0.242, // ~3.2% stop
+        takeProfit = 0.268,
+        positionFraction = 0.80,
+        allocatedCapitalUsdt = 4.55,
+        usedCapitalUsdt = 0.0,
+        dailyPnlUsdt = 0.0,
+        openPositionsCount = 0,
+        openSymbols = emptyList(),
+        maxRiskPerTradePct = 5.0,
+        maxDailyLossPct = 5.0,
+        maxOpenPositions = 3,
+        maxExposurePct = 80.0,
+        minRiskRewardRatio = 1.5,
+        engineStatus = "RUNNING",
+        tradingMode = "LIVE",
+        liveModeUnlocked = true,
+        minConfidence = 0.65,
+        futuresLeverage = 2,
+        noLeverageMode = false,
+        minNotionalUsdt = 5.0,
+        minQty = 1.0,
+        stepSize = 1.0
+      )
+    )
+    assertTrue("Expected 2x $4.55 risk approval: ${risk2x.reason}", risk2x.approved)
+    assertTrue(risk2x.notionalUsdt >= 5.0)
+  }
+
+  @Test
+  fun `strategy gate evaluator allows neutral 4h and BB mean reversion while preserving safety guards`() {
+    val bars = (0 until 60).map { i ->
+      val base = 10.0 + i * 0.05
+      CandleBar(1700000000000L + i * 3600_000L, base, base + 0.08, base - 0.04, base + 0.03, 5000.0)
+    }
+    val snapNeutralHtf = TechnicalIndicators.analyze("AVAXUSDT", bars).copy(
+      adx14 = 16.5,
+      rsi14 = 57.0,
+      macdLine = 0.08,
+      macdSignal = 0.03,
+      vwap = 12.6,
+      lastPrice = 12.95,
+      atrPct = 1.2,
+      volumeRatio = 1.25,
+      quantScore = 44
+    )
+    val gateNeutral = StrategyGateEvaluator.evaluateStrategyAndMarketGate(
+      action = "LONG",
+      symbol = "AVAXUSDT",
+      confidence = 0.72,
+      entryPrice = 12.95,
+      stopLoss = 12.70,
+      takeProfit = 13.45,
+      snap = snapNeutralHtf,
+      higherTimeframeBias = "NEUTRAL",
+      fundingRatePct = 0.01,
+      activeStrategies = emptyList(),
+      candles = bars,
+      minConfidence = 0.65,
+      minRiskRewardRatio = 1.6
+    )
+    assertTrue("Neutral 4h + strong quantScore should pass: ${gateNeutral.summaryReason}", gateNeutral.passed)
+
+    // Oversold BB mean-reversion bounce against BEARISH 4h must pass when bbPercentB <= 0.16 and RSI <= 36
+    val snapReversal = snapNeutralHtf.copy(
+      adx14 = 17.0,
+      rsi14 = 31.0,
+      bbPercentB = 0.11,
+      macdLine = 0.02,
+      macdSignal = -0.01,
+      quantScore = 36
+    )
+    val gateReversal = StrategyGateEvaluator.evaluateStrategyAndMarketGate(
+      action = "LONG",
+      symbol = "AVAXUSDT",
+      confidence = 0.72,
+      entryPrice = 12.95,
+      stopLoss = 12.70,
+      takeProfit = 13.45,
+      snap = snapReversal,
+      higherTimeframeBias = "BEARISH",
+      fundingRatePct = 0.01,
+      activeStrategies = emptyList(),
+      candles = bars,
+      minConfidence = 0.65,
+      minRiskRewardRatio = 1.6
+    )
+    assertTrue("Oversold BB reversal should pass: ${gateReversal.summaryReason}", gateReversal.passed)
+
+    // Essential safety guard: crowded funding still blocked
+    val crowded = StrategyGateEvaluator.evaluateStrategyAndMarketGate(
+      action = "LONG",
+      symbol = "AVAXUSDT",
+      confidence = 0.80,
+      entryPrice = 12.95,
+      stopLoss = 12.70,
+      takeProfit = 13.45,
+      snap = snapNeutralHtf,
+      higherTimeframeBias = "BULLISH",
+      fundingRatePct = 0.15,
+      activeStrategies = emptyList(),
+      candles = bars,
+      minConfidence = 0.65,
+      minRiskRewardRatio = 1.6
+    )
+    assertFalse(crowded.passed)
+  }
+
+  @Test
+  fun `moshi decodes worker stageLogs, affordableMinLeverage, and diagnostics telemetry`() {
+    val json = """
+      {
+        "decision": {"action":"LONG","symbol":"DOGEUSDT","confidence":0.82,"entryPrice":0.25,"stopLoss":0.24,"takeProfit":0.275},
+        "approved": true,
+        "reason": "OK",
+        "eligibilityReport": {
+          "availableUsdt": 4.55,
+          "configuredLeverage": 1,
+          "noLeverageMode": true,
+          "totalChecked": 1,
+          "eligibleCount": 0,
+          "rejectedCount": 1,
+          "results": [
+            {
+              "symbol": "TRXUSDT",
+              "eligible": false,
+              "affordableMinLeverage": 2,
+              "rejectionCode": "EXPOSURE_LIMIT",
+              "rejectionReason": "Needs $6.26"
+            }
+          ]
+        },
+        "stageLogs": [
+          {"stage": "1_AUTH_AND_BALANCE", "status": "PASS", "summary": "Avail $4.55 USDT", "durationMs": 12},
+          {"stage": "2_MARKET_DISCOVERY", "status": "PASS", "summary": "Scanned 84 USD-M markets", "durationMs": 95}
+        ]
+      }
+    """.trimIndent()
+    val moshi = com.squareup.moshi.Moshi.Builder().build()
+    val res = moshi.adapter(com.example.data.remote.AnalyzeMarketsResponse::class.java).fromJson(json)
+    assertNotNull(res)
+    assertEquals(2, res!!.stageLogs.size)
+    assertEquals("1_AUTH_AND_BALANCE", res.stageLogs[0].stage)
+    assertEquals("Avail $4.55 USDT", res.stageLogs[0].summary)
+    assertEquals(2, res.eligibilityReport!!.results.first().affordableMinLeverage)
+
+    val diagJson = """
+      {
+        "environment": "TESTNET",
+        "overallReady": true,
+        "summary": "10/10 PASS",
+        "geminiLatencyMs": 340,
+        "geminiModel": "gemini-4-hydrogen",
+        "lastCycleSummary": "DOGEUSDT LONG"
+      }
+    """.trimIndent()
+    val diag = moshi.adapter(com.example.data.remote.BinanceDiagnosticsResponse::class.java).fromJson(diagJson)
+    assertNotNull(diag)
+    assertEquals(340L, diag!!.geminiLatencyMs)
+    assertEquals("gemini-4-hydrogen", diag.geminiModel)
+    assertEquals("DOGEUSDT LONG", diag.lastCycleSummary)
+  }
 }
 
 

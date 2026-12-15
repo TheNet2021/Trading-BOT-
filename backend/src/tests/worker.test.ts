@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BinanceFuturesClient, BinanceGeoRestrictedError } from "../binanceClient";
 import { decryptCredentialSecret, encryptCredentialSecret, maskApiKey, signBinanceQuery, timingSafeEqual } from "../cryptoWeb";
+import { evaluateSymbolEligibility } from "../eligibilityChecker";
 import { GeminiAgentClient } from "../geminiAgent";
 import { IsolateRateLimiter } from "../rateLimit";
 import { DeterministicRiskEngine } from "../riskEngine";
@@ -3031,4 +3032,283 @@ test("RiskEngine + Worker execution resolves positionFraction below MIN_NOTIONAL
     globalThis.fetch = originalFetch;
   }
 });
+
+test("Eligibility checker explains TRXUSDT $6.26 vs $5.02 breakdown at 1x and finds affordableMinLeverage for $4.55 balance", () => {
+  // TRXUSDT with ~$5.00 minNotional, 80% maxExposure, 1.5% risk, $4.55 available at 1x
+  const trx1x = evaluateSymbolEligibility(
+    {
+      symbol: "TRXUSDT",
+      lastPrice: 0.251,
+      minNotional: 5.0,
+      minQty: 1,
+      stepSize: 1,
+      atrPct: 1.1,
+    },
+    {
+      availableUsdt: 4.55,
+      usedMarginUsdt: 0,
+      configuredLeverage: 1,
+      noLeverageMode: true,
+      maxRiskPerTradePct: 1.5,
+      maxExposurePct: 80.0,
+      openSymbols: [],
+    }
+  );
+  assert.equal(trx1x.eligible, false);
+  assert.equal(trx1x.effectiveLeverage, 1);
+  assert.ok(trx1x.minMarginPlusFeesUsdt >= 5.0 && trx1x.minMarginPlusFeesUsdt <= 5.05);
+  assert.ok(trx1x.minCapitalForExposureUsdt >= 6.25 && trx1x.minCapitalForExposureUsdt <= 6.32);
+  assert.match(trx1x.rejectionReason, /Margin\+Fee=/);
+  assert.match(trx1x.rejectionReason, /Exp\(80%\)=/);
+  assert.ok(trx1x.affordableMinLeverage && trx1x.affordableMinLeverage >= 2);
+});
+
+test("BinanceFuturesClient enforces strict 1x leverage rejection and recovers SL/TP -2021 mark slip", async () => {
+  const originalFetch = globalThis.fetch;
+  const client = new BinanceFuturesClient();
+
+  // 1. Refuse silent 20x fallback when 1x is requested
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/fapi/v1/time")) return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+    if (url.includes("/fapi/v1/marginType")) return new Response(JSON.stringify({ code: 200 }), { status: 200 });
+    if (url.includes("/fapi/v1/leverage")) return new Response(JSON.stringify({ symbol: "XRPUSDT", leverage: 20 }), { status: 200 });
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      () => client.setFuturesLeverageAndMargin("k", "s", "TESTNET", "XRPUSDT", 1, "ISOLATED"),
+      /Requested 1x .* returned 20x/i
+    );
+
+    // 2. SL -2021 recovery places sanitized bracket & verifies in openOrders
+    let bracketAttempts = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/fapi/v1/time")) return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+      if (url.includes("/fapi/v1/positionSide/dual")) return new Response(JSON.stringify({ dualSidePosition: false }), { status: 200 });
+      if (url.includes("/fapi/v1/marginType")) return new Response(JSON.stringify({ code: 200 }), { status: 200 });
+      if (url.includes("/fapi/v1/leverage")) return new Response(JSON.stringify({ symbol: "XRPUSDT", leverage: 1 }), { status: 200 });
+      if (url.includes("/fapi/v1/exchangeInfo")) {
+        return new Response(
+          JSON.stringify({
+            symbols: [
+              {
+                symbol: "XRPUSDT",
+                status: "TRADING",
+                contractType: "PERPETUAL",
+                filters: [
+                  { filterType: "LOT_SIZE", stepSize: "0.1", minQty: "0.1", maxQty: "100000" },
+                  { filterType: "PRICE_FILTER", tickSize: "0.0001", minPrice: "0.0001" },
+                  { filterType: "MIN_NOTIONAL", notional: "5" },
+                ],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/premiumIndex")) {
+        return new Response(JSON.stringify({ symbol: "XRPUSDT", markPrice: "2.0000" }), { status: 200 });
+      }
+      if (url.includes("/fapi/v2/account")) {
+        return new Response(JSON.stringify({ canTrade: true, totalWalletBalance: "25", availableBalance: "25", assets: [], positions: [] }), { status: 200 });
+      }
+      if (url.includes("/fapi/v2/positionRisk")) {
+        return new Response(JSON.stringify([{ symbol: "XRPUSDT", positionAmt: "3.0", entryPrice: "2.0000", markPrice: "2.0000", leverage: "1", notional: "6.0" }]), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/order") && init?.method === "POST") {
+        const body = String(init.body || "");
+        if (body.includes("STOP_MARKET")) {
+          bracketAttempts++;
+          if (bracketAttempts === 1) {
+            return new Response(JSON.stringify({ code: -2021, msg: "Order would immediately trigger." }), { status: 400 });
+          }
+          return new Response(JSON.stringify({ orderId: 9102, status: "NEW" }), { status: 200 });
+        }
+        if (body.includes("TAKE_PROFIT_MARKET")) {
+          return new Response(JSON.stringify({ orderId: 9103, status: "NEW" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ orderId: 9101, status: "FILLED", executedQty: "3.0", avgPrice: "2.0", cumQuote: "6.0" }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/order") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ orderId: 9101, status: "FILLED", executedQty: "3.0", avgPrice: "2.0", cumQuote: "6.0" }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/openOrders")) {
+        return new Response(
+          JSON.stringify([
+            { orderId: 9102, symbol: "XRPUSDT", type: "STOP_MARKET", status: "NEW" },
+            { orderId: 9103, symbol: "XRPUSDT", type: "TAKE_PROFIT_MARKET", status: "NEW" },
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const placed = await client.placeFuturesOrder("k", "s", "TESTNET", {
+      symbol: "XRPUSDT",
+      side: "BUY",
+      type: "MARKET",
+      quantity: 3.0,
+      stopLoss: 1.96, // valid relative to pre-fill mark 2.0, triggers mock -2021 on attempt 1 then recovers cleanly on attempt 2
+      takeProfit: 2.08,
+      leverage: 1,
+      noLeverageMode: true,
+    });
+    assert.equal(placed.stopLossOrderId, "9102");
+    assert.equal(placed.stopLossVerified, true);
+    assert.equal(placed.takeProfitVerified, true);
+    assert.equal(bracketAttempts, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Worker /api/v1/ai/analyze-now scans multiple LONG/SHORT markets without pinning TRXUSDT and emits 6 stageLogs", async () => {
+  const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key-1234" });
+  const originalFetch = globalThis.fetch;
+  let geminiUserPrompt = "";
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/fapi/v1/exchangeInfo")) {
+      return new Response(
+        JSON.stringify({
+          symbols: ["TRXUSDT", "ADAUSDT", "DOGEUSDT", "SUIUSDT"].map((s) => ({
+            symbol: s,
+            status: "TRADING",
+            contractType: "PERPETUAL",
+            filters: [
+              { filterType: "LOT_SIZE", stepSize: "1", minQty: "1", maxQty: "100000" },
+              { filterType: "PRICE_FILTER", tickSize: "0.0001", minPrice: "0.0001" },
+              { filterType: "MIN_NOTIONAL", notional: "5" },
+            ],
+          })),
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/ticker/24hr")) {
+      return new Response(
+        JSON.stringify([
+          { symbol: "TRXUSDT", lastPrice: "0.25", priceChangePercent: "0.1", quoteVolume: "120000000", highPrice: "0.251", lowPrice: "0.249" },
+          { symbol: "ADAUSDT", lastPrice: "0.75", priceChangePercent: "6.4", quoteVolume: "450000000", highPrice: "0.78", lowPrice: "0.69" },
+          { symbol: "DOGEUSDT", lastPrice: "0.20", priceChangePercent: "-5.8", quoteVolume: "620000000", highPrice: "0.215", lowPrice: "0.195" },
+          { symbol: "SUIUSDT", lastPrice: "3.10", priceChangePercent: "5.2", quoteVolume: "380000000", highPrice: "3.18", lowPrice: "2.90" },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/klines")) {
+      const m = url.match(/symbol=([A-Z0-9]+)/);
+      const sym = m ? m[1] : "ADAUSDT";
+      const startPx = sym === "DOGEUSDT" ? 0.24 : sym === "ADAUSDT" ? 0.65 : sym === "SUIUSDT" ? 2.7 : 0.25;
+      const dir = sym === "DOGEUSDT" ? -0.0008 : sym === "TRXUSDT" ? 0.00001 : 0.002;
+      const bars = Array.from({ length: 80 }, (_, idx) => {
+        const c = Math.max(0.01, startPx + idx * dir);
+        return [1700000000000 + idx * 3600000, String(c - dir * 0.5), String(c + 0.005), String(Math.max(0.005, c - 0.005)), String(c), String(2000 + idx * 50), 1700003599000 + idx * 3600000];
+      });
+      return new Response(JSON.stringify(bars), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/premiumIndex")) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (url.includes(":generateContent")) {
+      geminiUserPrompt = String(init?.body || "");
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      candidates: [
+                        {
+                          action: "LONG",
+                          symbol: "ADAUSDT",
+                          confidence: 0.85,
+                          entryPrice: 0.75,
+                          stopLoss: 0.73,
+                          takeProfit: 0.79,
+                          positionFraction: 0.5,
+                          setupType: "TREND_CONTINUATION",
+                          recommendedLeverage: 1,
+                          technicalSummary: "Strong ADA trend",
+                          reasoning: "1h + 4h bullish stack",
+                          rejectedPairs: [],
+                        },
+                        {
+                          action: "SHORT",
+                          symbol: "DOGEUSDT",
+                          confidence: 0.83,
+                          entryPrice: 0.20,
+                          stopLoss: 0.206,
+                          takeProfit: 0.188,
+                          positionFraction: 0.5,
+                          setupType: "BREAKOUT",
+                          recommendedLeverage: 1,
+                          technicalSummary: "DOGE bearish momentum",
+                          reasoning: "Lower highs + VWAP breakdown",
+                          rejectedPairs: [],
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers: { Authorization: "Bearer test-worker-secret-token", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbols: ["TRXUSDT"],
+          scanAllMarkets: true,
+          allocatedCapitalUsdt: 20.0,
+          noLeverageMode: true,
+          futuresLeverage: 10,
+          maxRiskPerTradePct: 3.0,
+          tradingMode: "TESTNET",
+          engineRunning: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as {
+      approved: boolean;
+      effectiveLeverage: number;
+      scannedMarketsCount: number;
+      decision: { symbol: string; action: string };
+      stageLogs: Array<{ stage: string; status: string }>;
+      rankedSelection: { validLongCount: number; validShortCount: number };
+    };
+    assert.equal(json.approved, true);
+    assert.equal(json.effectiveLeverage, 1);
+    assert.equal(json.scannedMarketsCount, 4);
+    assert.notEqual(json.decision.symbol, "TRXUSDT");
+    assert.equal(json.decision.symbol, "ADAUSDT");
+    assert.equal(json.stageLogs.length, 6);
+    assert.ok(geminiUserPrompt.includes("DOGEUSDT"));
+    assert.ok(geminiUserPrompt.includes("ADAUSDT"));
+    assert.ok(json.rankedSelection.validLongCount >= 1);
+    assert.ok(json.rankedSelection.validShortCount >= 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 

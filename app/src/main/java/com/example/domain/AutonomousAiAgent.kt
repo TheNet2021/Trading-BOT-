@@ -258,7 +258,7 @@ class AutonomousAiAgent {
         "Strict rules:\n" +
         "1. Trade ONLY Binance USD-M Perpetual Futures (LONG, SHORT, HOLD, or NO_TRADE).\n" +
         "2. Evaluate multi-timeframe confluence: 4h higherTimeframeBias + 1h EMA 9/21/50 alignment, ADX(14) trend strength, VWAP distance %, MACD histogram, RSI(14), Bollinger %B, ATR%, volume ratio, and live 8h Funding Rate squeeze risk.\n" +
-        "3. Capital preservation first — pick NO_TRADE whenever ADX < 18 in chop, 4h opposes 1h without sweep, or R:R < 1.8.\n" +
+        "3. Capital preservation first — pick NO_TRADE whenever ADX < 15 in chop, 4h opposes 1h without BB extreme/MACD flip, or R:R < 1.6.\n" +
         "4. Geometry MUST hold: LONG => StopLoss < EntryPrice < TakeProfit; SHORT => TakeProfit < EntryPrice < StopLoss. Keep SL distance tighter than 70% of isolated liquidation distance.\n" +
         "5. Never fabricate prices or ask for/output API keys or secrets."
     )
@@ -588,7 +588,8 @@ class AutonomousAiAgent {
     defaultSlPct: Double,
     defaultTpPct: Double,
     marketCategory: String = "FUTURES",
-    futuresLeverage: Int = 5
+    futuresLeverage: Int = 5,
+    noLeverageMode: Boolean = false
   ): AiTradeProposal {
     val primaryName = sanitizeSupportedModel(configuredModel)
     val primary = if (primaryName == DEFAULT_PRIMARY_MODEL && temperature == 0.2) {
@@ -602,10 +603,11 @@ class AutonomousAiAgent {
       createStructuredModel(FALLBACK_MODEL, temperature.toFloat())
     }
 
-    val safeLev = futuresLeverage.coerceIn(1, 20)
+    val safeLev = if (noLeverageMode) 1 else futuresLeverage.coerceIn(1, 20)
     val payload = JSONObject().apply {
       put("marketCategory", "FUTURES")
       put("maxFuturesLeverage", safeLev)
+      put("noLeverageMode", noLeverageMode)
       put("allocatedCapitalUsdt", allocatedCapitalUsdt)
       put("usedMarginUsdt", usedCapitalUsdt)
       put("availableMarginUsdt", (allocatedCapitalUsdt - usedCapitalUsdt).coerceAtLeast(0.0))

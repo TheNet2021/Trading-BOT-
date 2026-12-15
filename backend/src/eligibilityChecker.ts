@@ -54,6 +54,7 @@ export interface SymbolEligibilityResult {
   minRequiredCapitalUsdt: number;
   maxAffordableNotionalUsdt: number;
   capitalShortfallUsdt: number;
+  affordableMinLeverage?: number;
   rejectionCode: EligibilityRejectionCode;
   rejectionReason: string;
 }
@@ -78,6 +79,11 @@ export interface EligibilityReport {
 
 function round2(n: number): number {
   return Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+}
+
+function ceil2(n: number): number {
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.ceil((n - 1e-9) * 100) / 100;
 }
 
 function ceilToStep(value: number, step: number): number {
@@ -129,14 +135,14 @@ export function evaluateSymbolEligibility(
       estimatedStopPct,
       maxSafeStopPct,
       liquidationSafe: false,
-      minMarginUsdt: round2(exchangeMinNotional / effectiveLeverage),
-      estimatedFeesUsdt: round2(exchangeMinNotional * ROUND_TRIP_TAKER_FEE_RATE),
-      minMarginPlusFeesUsdt: round2(exchangeMinNotional / effectiveLeverage + exchangeMinNotional * ROUND_TRIP_TAKER_FEE_RATE),
+      minMarginUsdt: ceil2(exchangeMinNotional / effectiveLeverage),
+      estimatedFeesUsdt: ceil2(exchangeMinNotional * ROUND_TRIP_TAKER_FEE_RATE),
+      minMarginPlusFeesUsdt: ceil2(exchangeMinNotional / effectiveLeverage + exchangeMinNotional * ROUND_TRIP_TAKER_FEE_RATE),
       minCapitalForRiskUsdt: 0,
       minCapitalForExposureUsdt: 0,
-      minRequiredCapitalUsdt: round2(exchangeMinNotional / effectiveLeverage + exchangeMinNotional * ROUND_TRIP_TAKER_FEE_RATE),
+      minRequiredCapitalUsdt: ceil2(exchangeMinNotional / effectiveLeverage + exchangeMinNotional * ROUND_TRIP_TAKER_FEE_RATE),
       maxAffordableNotionalUsdt: 0,
-      capitalShortfallUsdt: round2(exchangeMinNotional / effectiveLeverage),
+      capitalShortfallUsdt: ceil2(exchangeMinNotional / effectiveLeverage),
       rejectionCode: "INVALID_MARKET_DATA",
       rejectionReason: `${symbol} skipped: live Futures price unavailable from exchange.`,
     };
@@ -144,31 +150,47 @@ export function evaluateSymbolEligibility(
 
   const requiredQtyByNotional = exchangeMinNotional / lastPrice;
   const minRequiredQty = ceilToStep(Math.max(minQty, requiredQtyByNotional), stepSize);
-  const effectiveMinNotionalUsdt = round2(Math.max(exchangeMinNotional, minRequiredQty * lastPrice));
+  const effectiveMinNotionalUsdt = Math.max(exchangeMinNotional, minRequiredQty * lastPrice);
 
   const minMarginUsdt = effectiveMinNotionalUsdt / effectiveLeverage;
   const estimatedFeesUsdt = effectiveMinNotionalUsdt * ROUND_TRIP_TAKER_FEE_RATE;
   const minMarginPlusFeesUsdt = minMarginUsdt + estimatedFeesUsdt;
 
   const minCapitalForRiskUsdt = (effectiveMinNotionalUsdt * estimatedStopPct) / (maxRiskPct / 100);
-  const minCapitalForExposureUsdt =
-    effectiveMinNotionalUsdt / (effectiveLeverage * (maxExpPct / 100)) + usedMarginUsdt;
-  const minRequiredCapitalUsdt = round2(
+  const expRatio = Math.max(0.05, maxExpPct / 100);
+  const minCapitalForExposureUsdt = (effectiveMinNotionalUsdt / effectiveLeverage + usedMarginUsdt) / expRatio;
+  const minRequiredCapitalUsdt = ceil2(
     Math.max(minMarginPlusFeesUsdt + usedMarginUsdt, minCapitalForRiskUsdt, minCapitalForExposureUsdt)
   );
 
   const remainingWallet = Math.max(0, availableUsdt - usedMarginUsdt);
   const capByMarginAndFees = remainingWallet / (1 / effectiveLeverage + ROUND_TRIP_TAKER_FEE_RATE);
   const capByRisk = (availableUsdt * (maxRiskPct / 100)) / Math.max(estimatedStopPct, 0.002);
-  const capByExposure =
-    Math.max(0, availableUsdt * (maxExpPct / 100) - usedMarginUsdt) * effectiveLeverage;
+  const capByExposure = Math.max(0, availableUsdt * expRatio - usedMarginUsdt) * effectiveLeverage;
   const maxAffordableNotionalUsdt = round2(Math.max(0, Math.min(capByMarginAndFees, capByRisk, capByExposure)));
 
+  // Find lowest leverage (1..symbolMaxLev, capped at 20) where Margin+Fees & Exposure fit (for transparent diagnostics only — never overrides leverage!)
+  let affordableMinLeverage: number | undefined;
+  const searchMaxLev = Math.min(20, symbolMaxLev);
+  for (let lev = 1; lev <= searchMaxLev; lev++) {
+    const reqMarginFeesAtLev = effectiveMinNotionalUsdt * (1 / lev + ROUND_TRIP_TAKER_FEE_RATE);
+    const reqExpAtLev = (effectiveMinNotionalUsdt / lev + usedMarginUsdt) / expRatio;
+    if (remainingWallet + 1e-6 >= reqMarginFeesAtLev && availableUsdt + 1e-6 >= reqExpAtLev) {
+      affordableMinLeverage = lev;
+      break;
+    }
+  }
+
   const liquidationSafe = estimatedStopPct < maxSafeStopPct && estimatedStopPct >= 0.002;
-  const shortfall = round2(Math.max(0, minRequiredCapitalUsdt - availableUsdt));
+  const shortfall = ceil2(Math.max(0, minRequiredCapitalUsdt - availableUsdt));
+  const breakdownSuffix =
+    `Margin+Fee=$${ceil2(minMarginPlusFeesUsdt).toFixed(2)} | Exp(${maxExpPct.toFixed(0)}%)=$${ceil2(minCapitalForExposureUsdt).toFixed(2)} | Risk(${maxRiskPct.toFixed(1)}%)=$${ceil2(minCapitalForRiskUsdt).toFixed(2)}` +
+    (affordableMinLeverage && affordableMinLeverage > effectiveLeverage
+      ? ` (margin+exposure fits @ >=${affordableMinLeverage}x)`
+      : "");
 
   let rejectionCode: EligibilityRejectionCode = "ELIGIBLE";
-  let rejectionReason = `Eligible: $${availableUsdt.toFixed(2)} >= min required $${minRequiredCapitalUsdt.toFixed(2)} USDT (${levLabel}, min order $${effectiveMinNotionalUsdt.toFixed(2)}).`;
+  let rejectionReason = `Eligible: $${availableUsdt.toFixed(2)} >= min required $${minRequiredCapitalUsdt.toFixed(2)} USDT (${levLabel}, min order $${round2(effectiveMinNotionalUsdt).toFixed(2)} | ${breakdownSuffix}).`;
 
   if (cfg.openSymbols.includes(symbol)) {
     rejectionCode = "ALREADY_OPEN";
@@ -178,16 +200,16 @@ export function evaluateSymbolEligibility(
     rejectionReason = `${symbol} skipped: est. stop ${(estimatedStopPct * 100).toFixed(2)}% exceeds ${(maxSafeStopPct * 100).toFixed(2)}% liquidation buffer at ${levLabel} leverage.`;
   } else if (availableUsdt <= 0) {
     rejectionCode = "ZERO_BALANCE";
-    rejectionReason = `${symbol} rejected: available balance is $0.00 USDT; requires min $${minRequiredCapitalUsdt.toFixed(2)} USDT ($${effectiveMinNotionalUsdt.toFixed(2)} min notional at ${levLabel}, ${maxRiskPct}% risk & fees).`;
-  } else if (remainingWallet < minMarginPlusFeesUsdt) {
+    rejectionReason = `${symbol} rejected: available balance is $0.00 USDT; requires min $${minRequiredCapitalUsdt.toFixed(2)} USDT (${breakdownSuffix}).`;
+  } else if (remainingWallet + 1e-6 < minMarginPlusFeesUsdt) {
     rejectionCode = "MARGIN_AND_FEES";
-    rejectionReason = `${symbol} rejected: available $${remainingWallet.toFixed(2)} USDT cannot cover $${minMarginPlusFeesUsdt.toFixed(2)} margin+fees ($${minMarginUsdt.toFixed(2)} margin + $${estimatedFeesUsdt.toFixed(2)} fees for $${effectiveMinNotionalUsdt.toFixed(2)} min notional at ${levLabel}). Min required: $${minRequiredCapitalUsdt.toFixed(2)} USDT.`;
+    rejectionReason = `${symbol} rejected: available $${remainingWallet.toFixed(2)} < $${ceil2(minMarginPlusFeesUsdt).toFixed(2)} margin+fees ($${round2(effectiveMinNotionalUsdt).toFixed(2)} min order @ ${levLabel}). Min required: $${minRequiredCapitalUsdt.toFixed(2)} (${breakdownSuffix}).`;
   } else if (availableUsdt + 1e-6 < minCapitalForExposureUsdt) {
     rejectionCode = "EXPOSURE_LIMIT";
-    rejectionReason = `${symbol} rejected: ${maxExpPct.toFixed(0)}% max exposure caps notional at $${capByExposure.toFixed(2)} < $${effectiveMinNotionalUsdt.toFixed(2)} exchange min. Min required: $${minRequiredCapitalUsdt.toFixed(2)} USDT.`;
+    rejectionReason = `${symbol} rejected: ${maxExpPct.toFixed(0)}% max exposure caps notional at $${capByExposure.toFixed(2)} < $${round2(effectiveMinNotionalUsdt).toFixed(2)} exchange min. Min required: $${minRequiredCapitalUsdt.toFixed(2)} (${breakdownSuffix}).`;
   } else if (availableUsdt + 1e-6 < minCapitalForRiskUsdt) {
     rejectionCode = "RISK_LIMIT";
-    rejectionReason = `${symbol} rejected: ${maxRiskPct.toFixed(2)}% risk limit with ${(estimatedStopPct * 100).toFixed(2)}% stop caps notional at $${capByRisk.toFixed(2)} < $${effectiveMinNotionalUsdt.toFixed(2)} exchange min. Min required: $${minRequiredCapitalUsdt.toFixed(2)} USDT (risk & ${levLabel} preserved).`;
+    rejectionReason = `${symbol} rejected: ${maxRiskPct.toFixed(2)}% risk limit with ${(estimatedStopPct * 100).toFixed(2)}% stop caps notional at $${capByRisk.toFixed(2)} < $${round2(effectiveMinNotionalUsdt).toFixed(2)} exchange min. Min required: $${minRequiredCapitalUsdt.toFixed(2)} (${breakdownSuffix}).`;
   }
 
   return {
@@ -196,7 +218,7 @@ export function evaluateSymbolEligibility(
     lastPrice,
     quantScore,
     exchangeMinNotionalUsdt: round2(exchangeMinNotional),
-    effectiveMinNotionalUsdt,
+    effectiveMinNotionalUsdt: round2(effectiveMinNotionalUsdt),
     minQty,
     effectiveLeverage,
     estimatedStopPct: Number(estimatedStopPct.toFixed(4)),
@@ -204,12 +226,13 @@ export function evaluateSymbolEligibility(
     liquidationSafe,
     minMarginUsdt: round2(minMarginUsdt),
     estimatedFeesUsdt: round2(estimatedFeesUsdt),
-    minMarginPlusFeesUsdt: round2(minMarginPlusFeesUsdt),
-    minCapitalForRiskUsdt: round2(minCapitalForRiskUsdt),
-    minCapitalForExposureUsdt: round2(minCapitalForExposureUsdt),
+    minMarginPlusFeesUsdt: ceil2(minMarginPlusFeesUsdt),
+    minCapitalForRiskUsdt: ceil2(minCapitalForRiskUsdt),
+    minCapitalForExposureUsdt: ceil2(minCapitalForExposureUsdt),
     minRequiredCapitalUsdt,
     maxAffordableNotionalUsdt,
     capitalShortfallUsdt: shortfall,
+    affordableMinLeverage,
     rejectionCode,
     rejectionReason,
   };

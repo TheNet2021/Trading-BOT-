@@ -99,16 +99,19 @@ object StrategyGateEvaluator {
       )
 
       val htfOpposing = (isShort && higherTimeframeBias == "BULLISH") || (!isShort && higherTimeframeBias == "BEARISH")
+      val macdAligned = if (isShort) snap.macdLine <= snap.macdSignal else snap.macdLine >= snap.macdSignal
+      val bbReversal = if (isShort) snap.bbPercentB >= 0.75 else snap.bbPercentB <= 0.25
+      val strongScoreOrVol = (if (isShort) snap.quantScore <= -26 else snap.quantScore >= 26) || snap.volumeRatio >= 1.25
       val trendQualityOk = if (htfOpposing) {
-        // Counter-trend mean reversion allowed only at clean Bollinger band extremes
-        if (isShort) snap.bbPercentB >= 0.85 else snap.bbPercentB <= 0.15
+        // Counter-trend mean reversion / early swing reversal allowed only on BB extreme or lower-ADX momentum flip
+        (bbReversal && macdAligned) || (snap.adx14 < 22.0 && macdAligned)
       } else {
-        snap.adx14 >= 18.0 || (if (isShort) snap.quantScore <= -30 else snap.quantScore >= 30)
+        snap.adx14 >= 18.0 || (snap.adx14 >= 15.0 && strongScoreOrVol)
       }
       checks += StrategyCheckItem(
         label = "Multi-TF Confluence",
         passed = trendQualityOk,
-        detail = "ADX ${"%.1f".format(snap.adx14)}, 4h=$higherTimeframeBias, Score=${snap.quantScore}"
+        detail = "ADX ${"%.1f".format(snap.adx14)}, 4h=$higherTimeframeBias, BB=${"%.2f".format(snap.bbPercentB)}, Score=${snap.quantScore}"
       )
 
       val fundingSafe = if (isShort) fundingRatePct >= -0.08 else fundingRatePct <= 0.08

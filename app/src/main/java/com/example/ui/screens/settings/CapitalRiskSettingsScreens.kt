@@ -273,11 +273,12 @@ fun RiskManagementScreen(
   var tpPct by remember(tradingConfig.takeProfitDefaultPct) { mutableFloatStateOf(tradingConfig.takeProfitDefaultPct.toFloat()) }
   var safetyPolicy by remember(tradingConfig.stopSafetyPolicy) { mutableStateOf(tradingConfig.stopSafetyPolicy) }
 
+  val effLev = if (tradingConfig.noLeverageMode) 1L else tradingConfig.futuresLeverage.coerceIn(1L, 20L)
   val riskDollar = tradingConfig.allocatedCapitalUsdt * (maxRiskPerTrade / 100.0)
   val dailyBreakerDollar = tradingConfig.allocatedCapitalUsdt * (maxDailyLoss / 100.0)
   val estNotionalAtDefaultSl = if (tradingConfig.allocatedCapitalUsdt > 0.0) {
     (riskDollar / (slPct / 100.0).coerceAtLeast(0.005))
-      .coerceAtMost(tradingConfig.allocatedCapitalUsdt * tradingConfig.futuresLeverage * (tradingConfig.maxExposurePct / 100.0))
+      .coerceAtMost(tradingConfig.allocatedCapitalUsdt * effLev * (tradingConfig.maxExposurePct / 100.0))
   } else 0.0
 
   LazyColumn(

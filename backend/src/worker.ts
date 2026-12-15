@@ -703,9 +703,6 @@ export async function runScheduledUserCycle(
     const rankedLiquid = [...allTickers]
       .filter((t) => t.lastPrice > 0 && (reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET"))
       .sort((a, b) => {
-        const aPin = reqSet.has(a.symbol) ? 1 : 0;
-        const bPin = reqSet.has(b.symbol) ? 1 : 0;
-        if (aPin !== bPin) return bPin - aPin;
         return (
           Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10) -
           Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10)
@@ -742,7 +739,7 @@ export async function runScheduledUserCycle(
         maxExposurePct: config.maxExposurePct,
         openSymbols,
       },
-      16
+      24
     );
 
     const klines1hMap = new Map<string, OHLCVCandle[]>();
@@ -792,24 +789,22 @@ export async function runScheduledUserCycle(
     );
     const prelimEligibleSet = new Set(prelimEligibility.results.filter((r) => r.eligible).map((r) => r.symbol));
     const sortedByTech = [...prelimSnapshots].sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore));
+    const topBullHtf = sortedByTech.filter((s) => s.quantScore > 0).slice(0, 3);
+    const topBearHtf = sortedByTech.filter((s) => s.quantScore < 0).slice(0, 3);
     const htfTargets: TechnicalSnapshot[] = [];
     const htfSeen = new Set<string>();
-    for (const s of sortedByTech) {
-      if (htfTargets.length >= 4) break;
-      htfSeen.add(s.symbol.toUpperCase());
-      htfTargets.push(s);
-    }
-    for (const s of sortedByTech) {
-      if (htfTargets.length >= 6) break;
-      if (prelimEligibleSet.has(s.symbol.toUpperCase()) && !htfSeen.has(s.symbol.toUpperCase())) {
-        htfSeen.add(s.symbol.toUpperCase());
+    for (const s of [...topBullHtf, ...topBearHtf, ...sortedByTech]) {
+      if (htfTargets.length >= 8) break;
+      const symKey = s.symbol.toUpperCase();
+      if (!htfSeen.has(symKey) && (htfTargets.length < 6 || prelimEligibleSet.has(symKey))) {
+        htfSeen.add(symKey);
         htfTargets.push(s);
       }
     }
 
     const htfBiasBySym = new Map<string, "BULLISH" | "BEARISH" | "NEUTRAL">();
     const htfEnrichedMap = new Map<string, TechnicalSnapshot>();
-    if (20_000 - (Date.now() - cronStartMs) >= 10_000 && !cronDeadline.signal.aborted && htfTargets.length > 0) {
+    if (20_000 - (Date.now() - cronStartMs) >= 4_500 && !cronDeadline.signal.aborted && htfTargets.length > 0) {
       const htfResults = await mapWithConcurrency(
         htfTargets,
         4,
@@ -1625,6 +1620,9 @@ export default {
             cloudflareCountry: country,
             tradingReachable,
             geoRestrictedDetected: anyGeo451,
+            geminiLatencyMs: geminiCheck.latencyMs,
+            geminiModel: geminiCheck.modelUsed,
+            lastCycleSummary: engineRuntime.lastActionSummary,
             overallReady: !criticalFail && geminiCheck.ok,
             summary: `${checks.filter((c) => c.status === "PASS").length}/10 checks passed`,
             checks,
@@ -1757,7 +1755,8 @@ export default {
         }
         const body = await readJsonBody(request);
         const symbol = validateSymbol(body.symbol);
-        const leverage = Math.min(20, Math.max(1, Math.round(Number(body.leverage || 5))));
+        const noLevMode = body.noLeverageMode === true;
+        const leverage = noLevMode ? 1 : Math.min(20, Math.max(1, Math.round(Number(body.leverage || 5))));
         const marginType = body.marginType === "CROSSED" ? "CROSSED" : "ISOLATED";
         const updated = await binanceClient.setFuturesLeverageAndMargin(
           creds.apiKey,
@@ -1880,8 +1879,12 @@ export default {
         const stopPrice = body.stopPrice !== undefined && Number(body.stopPrice) > 0 ? Number(body.stopPrice) : undefined;
         const stopLoss = body.stopLoss !== undefined && Number(body.stopLoss) > 0 ? Number(body.stopLoss) : undefined;
         const takeProfit = body.takeProfit !== undefined && Number(body.takeProfit) > 0 ? Number(body.takeProfit) : undefined;
-        const noLevMode = body.noLeverageMode === true;
-        const leverage = noLevMode ? 1 : Math.min(20, Math.max(1, Math.round(Number(body.leverage ?? 5))));
+        const storedOrderCfg = await vault.getEngineConfig(uid);
+        const noLevMode =
+          body.noLeverageMode === true || (body.noLeverageMode === undefined && storedOrderCfg.noLeverageMode === true);
+        const leverage = noLevMode
+          ? 1
+          : Math.min(20, Math.max(1, Math.round(Number(body.leverage ?? storedOrderCfg.futuresLeverage ?? 5))));
         const marginType = body.marginType === "CROSSED" ? "CROSSED" : "ISOLATED";
         const reduceOnly = body.reduceOnly === true;
         const positionSide =
@@ -1933,6 +1936,7 @@ export default {
             stopLoss,
             takeProfit,
             leverage,
+            noLeverageMode: noLevMode,
             marginType,
             reduceOnly,
             positionSide,
@@ -2258,9 +2262,6 @@ export default {
             const rankedLiquid = [...allTickers]
               .filter((t) => t.lastPrice > 0 && (reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET"))
               .sort((a, b) => {
-                const aPin = reqSet.has(a.symbol) ? 1 : 0;
-                const bPin = reqSet.has(b.symbol) ? 1 : 0;
-                if (aPin !== bPin) return bPin - aPin;
                 const scoreA = Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10);
                 const scoreB = Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10);
                 return scoreB - scoreA;
@@ -2286,7 +2287,7 @@ export default {
                 maxExposurePct,
                 openSymbols: openPositionSymbols,
               },
-              16
+              24
             );
             stageTimingsMs.preFilterMs = Date.now() - preFilterStart;
             scannedCount = allTickers.length;
@@ -2359,23 +2360,21 @@ export default {
             const sortedByTech = [...prelimSnapshots].sort(
               (a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore)
             );
+            const topBullHtf = sortedByTech.filter((s) => s.quantScore > 0).slice(0, 3);
+            const topBearHtf = sortedByTech.filter((s) => s.quantScore < 0).slice(0, 3);
             const htfTargets: TechnicalSnapshot[] = [];
             const htfSeen = new Set<string>();
-            for (const s of sortedByTech) {
-              if (htfTargets.length >= 4) break;
-              htfSeen.add(s.symbol.toUpperCase());
-              htfTargets.push(s);
-            }
-            for (const s of sortedByTech) {
-              if (htfTargets.length >= 6) break;
-              if (prelimEligSet.has(s.symbol.toUpperCase()) && !htfSeen.has(s.symbol.toUpperCase())) {
-                htfSeen.add(s.symbol.toUpperCase());
+            for (const s of [...topBullHtf, ...topBearHtf, ...sortedByTech]) {
+              if (htfTargets.length >= 8) break;
+              const symKey = s.symbol.toUpperCase();
+              if (!htfSeen.has(symKey) && (htfTargets.length < 6 || prelimEligSet.has(symKey))) {
+                htfSeen.add(symKey);
                 htfTargets.push(s);
               }
             }
 
             const remainingFor4h = CYCLE_DEADLINE_MS - (Date.now() - cycleStartMs);
-            if (remainingFor4h >= 10_000 && !cycleDeadline.signal.aborted && htfTargets.length > 0) {
+            if (remainingFor4h >= 4_500 && !cycleDeadline.signal.aborted && htfTargets.length > 0) {
               const htfStageBudget = linkAbortSignals(3_500, cycleDeadline.signal);
               const htfResults = await mapWithConcurrency(
                 htfTargets,
@@ -2506,6 +2505,44 @@ export default {
             await vault.saveEngineRuntime(runtime);
 
             stageTimingsMs.totalMs = Date.now() - cycleStartMs;
+            const zeroStageLogs = [
+              {
+                stage: "1_AUTH_AND_BALANCE",
+                status: effectiveAvailForCheck > 0 ? "PASS" : "WARN",
+                summary: `Mode=${requestedMode} | Leverage=${futuresLeverage}x${noLeverageMode ? " (NO_LEVERAGE)" : ""} | EffectiveAvail=$${effectiveAvailForCheck.toFixed(2)}`,
+                durationMs: stageTimingsMs.marketDataMs ?? 0,
+              },
+              {
+                stage: "2_MARKET_UNIVERSE_SCAN",
+                status: "PASS",
+                summary: `Scanned ${scannedCount} USD-M perpetual markets; balanced pool=${deepCount}`,
+                durationMs: stageTimingsMs.preFilterMs ?? 0,
+              },
+              {
+                stage: "3_MTF_TECHNICAL_ANALYSIS",
+                status: allEvaluatedSnaps.length > 0 ? "PASS" : "FAIL",
+                summary: `Analyzed ${allEvaluatedSnaps.length} contracts (1h+4h)`,
+                durationMs: stageTimingsMs.klineScanMs ?? 0,
+              },
+              {
+                stage: "4_CAPITAL_ELIGIBILITY_GATE",
+                status: "FAIL",
+                summary: eligibilityReport.summaryReason,
+                durationMs: stageTimingsMs.eligibilityMs ?? 0,
+              },
+              {
+                stage: "5_AI_STRATEGY_GATE",
+                status: "SKIP",
+                summary: "Skipped Gemini invocation because 0 markets met capital/exposure/risk requirements.",
+                durationMs: 0,
+              },
+              {
+                stage: "6_RISK_VALIDATION",
+                status: "FAIL",
+                summary: eligibilityReport.summaryReason,
+                durationMs: 0,
+              },
+            ];
             return jsonResponse(request, env, 200, {
               decision: {
                 action: "NO_TRADE",
@@ -2531,6 +2568,7 @@ export default {
               deepAnalyzedCount: deepCount,
               eligibilityReport,
               rankedSelection: rankedZero.report,
+              stageLogs: zeroStageLogs,
               cycleDurationMs: stageTimingsMs.totalMs,
               stageTimingsMs,
               serverTimestampMs: Date.now(),
@@ -2623,6 +2661,48 @@ export default {
           await vault.saveEngineRuntime(runtime);
 
           stageTimingsMs.totalMs = Date.now() - cycleStartMs;
+          const bullCount = allEvaluatedSnaps.filter((s) => s.quantScore > 0).length;
+          const bearCount = allEvaluatedSnaps.filter((s) => s.quantScore < 0).length;
+          const htfCount = allEvaluatedSnaps.filter((s) => s.htfTrendBias !== "NEUTRAL").length;
+          const stageLogs = [
+            {
+              stage: "1_AUTH_AND_BALANCE",
+              status: effectiveAvailForCheck > 0 ? "PASS" : "WARN",
+              summary: `Mode=${requestedMode} | Leverage=${validation.effectiveLeverage}x${noLeverageMode ? " (NO_LEVERAGE)" : ""} | EffectiveAvail=$${effectiveAvailForCheck.toFixed(2)}`,
+              durationMs: stageTimingsMs.marketDataMs ?? 0,
+            },
+            {
+              stage: "2_MARKET_UNIVERSE_SCAN",
+              status: "PASS",
+              summary: `Scanned ${scannedCount} USD-M perpetual markets; balanced pool=${deepCount}`,
+              durationMs: stageTimingsMs.preFilterMs ?? 0,
+            },
+            {
+              stage: "3_MTF_TECHNICAL_ANALYSIS",
+              status: "PASS",
+              summary: `1h/4h telemetry on ${allEvaluatedSnaps.length} contracts (${bullCount} bullish, ${bearCount} bearish, ${htfCount} non-neutral 4h)`,
+              durationMs: stageTimingsMs.klineScanMs ?? 0,
+            },
+            {
+              stage: "4_CAPITAL_ELIGIBILITY_GATE",
+              status: eligibleSnaps.length > 0 ? "PASS" : "FAIL",
+              summary: `${eligibilityReport.eligibleCount}/${eligibilityReport.totalChecked} eligible | Cheapest=${eligibilityReport.cheapestEligibleSymbol ?? eligibilityReport.cheapestOverallSymbol ?? "N/A"}`,
+              durationMs: stageTimingsMs.eligibilityMs ?? 0,
+            },
+            {
+              stage: "5_AI_STRATEGY_GATE",
+              status: ranked.report.validLongCount + ranked.report.validShortCount > 0 ? "PASS" : "WARN",
+              summary: `Model=${modelUsed} | ${ranked.report.validLongCount}L/${ranked.report.validShortCount}S valid, ${ranked.report.rejectedCount} rejected`,
+              durationMs: stageTimingsMs.geminiMs ?? 0,
+            },
+            {
+              stage: "6_RISK_VALIDATION",
+              status: validation.approved ? "PASS" : "WARN",
+              summary: `${decision.action} ${decision.symbol} @ ${validation.effectiveLeverage}x ($${validation.computedOrderNotionalUsdt.toFixed(2)}): ${validation.reason}`,
+              durationMs: 0,
+            },
+          ];
+
           return jsonResponse(request, env, 200, {
             decision,
             approved: validation.approved,
@@ -2635,6 +2715,7 @@ export default {
             deepAnalyzedCount: deepCount,
             eligibilityReport,
             rankedSelection: ranked.report,
+            stageLogs,
             cycleDurationMs: stageTimingsMs.totalMs,
             stageTimingsMs,
             serverTimestampMs: Date.now(),

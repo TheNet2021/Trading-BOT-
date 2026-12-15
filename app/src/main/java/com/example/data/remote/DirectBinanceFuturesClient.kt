@@ -795,9 +795,19 @@ class DirectBinanceFuturesClient {
           )
         )
         appliedLev = res.optInt("leverage", fallbackLev)
+      } else if (cleanLev == 1) {
+        throw IllegalStateException(
+          "BINANCE LEVERAGE SYNC FAILED: Could not set $cleanSym to 1x (No Leverage Mode): ${e.message}"
+        )
       } else {
         throw e
       }
+    }
+
+    if (cleanLev == 1 && appliedLev != 1) {
+      throw IllegalStateException(
+        "BINANCE LEVERAGE SYNC FAILED: Requested 1x (No Leverage Mode) for $cleanSym, but Binance returned ${appliedLev}x."
+      )
     }
 
     return SetFuturesLeverageResponse(
@@ -892,6 +902,27 @@ class DirectBinanceFuturesClient {
     throw IllegalStateException("USD-M Futures contract $cleanSym not found or inactive on Binance.")
   }
 
+  private fun sanitizeBracketStopPrice(
+    rawStopPrice: Double,
+    markPrice: Double,
+    tickSize: Double,
+    type: String,
+    positionSide: String
+  ): Double {
+    if (markPrice <= 0.0 || rawStopPrice <= 0.0) return rawStopPrice
+    val minBuffer = max(tickSize * 4.0, markPrice * 0.002)
+    val isShortPos = positionSide.equals("SHORT", ignoreCase = true)
+    val shouldBeBelowMark =
+      (!isShortPos && type == "STOP_MARKET") || (isShortPos && type == "TAKE_PROFIT_MARKET")
+    return if (shouldBeBelowMark) {
+      val maxAllowed = markPrice - minBuffer
+      if (rawStopPrice >= maxAllowed) max(tickSize, roundStep(maxAllowed, tickSize)) else rawStopPrice
+    } else {
+      val minAllowed = markPrice + minBuffer
+      if (rawStopPrice <= minAllowed) ceilStep(minAllowed, tickSize) else rawStopPrice
+    }
+  }
+
   private suspend fun placeBracketCloseOrder(
     apiKey: String,
     apiSecret: String,
@@ -905,20 +936,21 @@ class DirectBinanceFuturesClient {
     positionSide: String
   ): String {
     val normEnv = normalizeEnv(env)
-    val params = LinkedHashMap<String, String>().apply {
-      put("symbol", symbol.uppercase())
-      put("side", side)
-      put("type", type)
-      put("stopPrice", formatStep(stopPrice, tickSize))
-      put("closePosition", "true")
-      put("workingType", "MARK_PRICE")
-      put("priceProtect", "TRUE")
-      if (dualSidePosition) {
-        put("positionSide", positionSide)
-      }
-    }
+    var currentStop = stopPrice
     var lastErr: Exception? = null
     for (attempt in 0..1) {
+      val params = LinkedHashMap<String, String>().apply {
+        put("symbol", symbol.uppercase())
+        put("side", side)
+        put("type", type)
+        put("stopPrice", formatStep(currentStop, tickSize))
+        put("closePosition", "true")
+        put("workingType", "MARK_PRICE")
+        put("priceProtect", "TRUE")
+        if (dualSidePosition) {
+          put("positionSide", positionSide)
+        }
+      }
       try {
         val res = JSONObject(
           signedRequestAcrossHosts(
@@ -934,7 +966,15 @@ class DirectBinanceFuturesClient {
         return res.opt("orderId")?.toString().orEmpty()
       } catch (e: Exception) {
         lastErr = e
-        if (attempt == 0 && (e.message.orEmpty().contains("429") || e.message.orEmpty().contains("-1021"))) {
+        val msg = e.message.orEmpty()
+        if (attempt == 0 && msg.contains("-2021")) {
+          val liveMark = getFuturesMarkPrice(symbol, normEnv)
+          if (liveMark > 0.0) {
+            currentStop = sanitizeBracketStopPrice(currentStop, liveMark, tickSize, type, positionSide)
+            continue
+          }
+        }
+        if (attempt == 0 && (msg.contains("429") || msg.contains("-1021"))) {
           delay(450L)
           continue
         }
@@ -984,8 +1024,8 @@ class DirectBinanceFuturesClient {
     val dualSidePosition = getPositionMode(apiKey, apiSecret, normEnv)
 
     var effectiveMargin = req.marginType ?: "ISOLATED"
-    var effectiveLev = (req.leverage ?: 5).coerceIn(1, 20)
-    if (!req.reduceOnly && (req.leverage ?: 0) >= 1) {
+    var effectiveLev = if (req.noLeverageMode) 1 else (req.leverage ?: 5).coerceIn(1, 20)
+    if (!req.reduceOnly) {
       val levRes = setLeverageAndMargin(apiKey, apiSecret, normEnv, cleanSym, effectiveLev, effectiveMargin)
       effectiveLev = levRes.leverage
       effectiveMargin = levRes.marginType
@@ -1001,12 +1041,12 @@ class DirectBinanceFuturesClient {
     }
     var roundedQty = roundStep(qty, filters.stepSize)
     if (!req.reduceOnly && refPrice > 0.0) {
-      val minNeededQty = max(filters.minQty, filters.minNotional / refPrice)
+      val minNeededQty = max(filters.minQty, (filters.minNotional * 1.003) / refPrice)
       if (roundedQty < filters.minQty || roundedQty * refPrice < filters.minNotional) {
         val bumpedQty = ceilStep(minNeededQty, filters.stepSize)
         val bumpedNotional = bumpedQty * refPrice
-        val bumpedMargin = bumpedNotional / effectiveLev.coerceAtLeast(1)
-        if (bumpedQty <= filters.maxQty && account.availableBalance + 1e-6 >= bumpedMargin * 1.001) {
+        val bumpedMargin = bumpedNotional * (1.0 / effectiveLev.coerceAtLeast(1) + 0.001)
+        if (bumpedQty <= filters.maxQty && account.availableBalance + 1e-6 >= bumpedMargin) {
           roundedQty = bumpedQty
         }
       }
@@ -1137,19 +1177,18 @@ class DirectBinanceFuturesClient {
 
     if (!req.reduceOnly && execQty > 0.0) {
       val closeSide = if (cleanSide == "BUY") "SELL" else "BUY"
+      val liveMarkPost = getFuturesMarkPrice(cleanSym, normEnv).takeIf { it > 0.0 } ?: avgPx.takeIf { it > 0.0 } ?: markPrice
       val sl = req.stopLoss
       if (sl != null && sl > 0.0) {
-        val roundedSl = roundStep(sl, filters.tickSize)
+        val roundedSl = sanitizeBracketStopPrice(roundStep(sl, filters.tickSize), liveMarkPost, filters.tickSize, "STOP_MARKET", inferredPosSide)
         runCatching {
-          validateBracketTriggerVsMark("STOP_MARKET", roundedSl, closeSide, avgPx.takeIf { it > 0.0 } ?: markPrice)
           placeBracketCloseOrder(apiKey, apiSecret, normEnv, cleanSym, closeSide, "STOP_MARKET", roundedSl, filters.tickSize, dualSidePosition, inferredPosSide)
         }.onSuccess { slId = it }.onFailure { warnings.add("SL bracket: ${it.message}") }
       }
       val tp = req.takeProfit
       if (tp != null && tp > 0.0) {
-        val roundedTp = roundStep(tp, filters.tickSize)
+        val roundedTp = sanitizeBracketStopPrice(roundStep(tp, filters.tickSize), liveMarkPost, filters.tickSize, "TAKE_PROFIT_MARKET", inferredPosSide)
         runCatching {
-          validateBracketTriggerVsMark("TAKE_PROFIT_MARKET", roundedTp, closeSide, avgPx.takeIf { it > 0.0 } ?: markPrice)
           placeBracketCloseOrder(apiKey, apiSecret, normEnv, cleanSym, closeSide, "TAKE_PROFIT_MARKET", roundedTp, filters.tickSize, dualSidePosition, inferredPosSide)
         }.onSuccess { tpId = it }.onFailure { warnings.add("TP bracket: ${it.message}") }
       }

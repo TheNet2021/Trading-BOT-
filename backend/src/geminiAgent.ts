@@ -592,33 +592,30 @@ export class GeminiAgentClient {
       .filter(Boolean)
       .join("\n");
 
-    const compactSnaps = [...ctx.snapshots]
-      .sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore))
-      .slice(0, 4)
-      .map((s) => ({
-        symbol: s.symbol,
-        lastPrice: s.lastPrice,
-        change24hPct: Number(s.change24hPct.toFixed(2)),
-        quoteVol24hM: Number((s.quoteVolume24h / 1_000_000).toFixed(1)),
-        rsi14: Number(s.rsi14.toFixed(1)),
-        ema9: s.ema9,
-        ema21: s.ema21,
-        ema50: s.ema50,
-        macdHist: Number((s.macdLine - s.macdSignal).toFixed(4)),
-        atr14: s.atr14,
-        atrPct: Number(s.atrPct.toFixed(2)),
-        adx14: Number(s.adx14.toFixed(1)),
-        vwapDistPct: Number(s.vwapDistancePct.toFixed(2)),
-        bbPctB: Number(s.bbPercentB.toFixed(2)),
-        emaAlign: s.emaAlignment,
-        support: s.recentSupport,
-        resistance: s.recentResistance,
-        volSurge: Number(s.volumeSurgeRatio.toFixed(2)),
-        bias1h: s.trendBias,
-        bias4h: s.htfTrendBias,
-        fundingPct: Number(s.fundingRatePct.toFixed(4)),
-        quantScore: s.quantScore,
-      }));
+    const compactSnaps = this.selectBalancedTelemetry(ctx.snapshots, 10).map((s) => ({
+      symbol: s.symbol,
+      lastPrice: s.lastPrice,
+      change24hPct: Number(s.change24hPct.toFixed(2)),
+      quoteVol24hM: Number((s.quoteVolume24h / 1_000_000).toFixed(1)),
+      rsi14: Number(s.rsi14.toFixed(1)),
+      ema9: s.ema9,
+      ema21: s.ema21,
+      ema50: s.ema50,
+      macdHist: Number((s.macdLine - s.macdSignal).toFixed(4)),
+      atr14: s.atr14,
+      atrPct: Number(s.atrPct.toFixed(2)),
+      adx14: Number(s.adx14.toFixed(1)),
+      vwapDistPct: Number(s.vwapDistancePct.toFixed(2)),
+      bbPctB: Number(s.bbPercentB.toFixed(2)),
+      emaAlign: s.emaAlignment,
+      support: s.recentSupport,
+      resistance: s.recentResistance,
+      volSurge: Number(s.volumeSurgeRatio.toFixed(2)),
+      bias1h: s.trendBias,
+      bias4h: s.htfTrendBias,
+      fundingPct: Number(s.fundingRatePct.toFixed(4)),
+      quantScore: s.quantScore,
+    }));
 
     const userPayload = {
       marketCategory: "FUTURES",
@@ -671,9 +668,9 @@ export class GeminiAgentClient {
         : "",
       "Core Quant Playbook:",
       "- Evaluate EVERY market in marketTelemetry independently — DO NOT stop after evaluating only one symbol.",
-      "- Output a ranked `candidates` array (up to 8 entries) sorted in DESCENDING signal quality order (#1 best setup first).",
+      "- Output a ranked `candidates` array (up to 12 entries) sorted in DESCENDING signal quality order (#1 best setup first), evaluating BOTH bullish LONG and bearish SHORT setups fairly.",
       "- Each candidate must specify `action`: LONG (StopLoss < Entry < TakeProfit), SHORT (TakeProfit < Entry < StopLoss), or NO_TRADE.",
-      "- Multi-Market Selectivity: score trend alignment (1h EMA 9/21/50 + 4h htfTrendBias), MACD momentum, ADX14 >= 22 (or BB %B extreme <0.12 or >0.88 for MEAN_REVERSION), VWAP side, volume surge, liquidity, and Funding Rate crowding (avoid longs if fundingPct > +0.05%, shorts if < -0.05%).",
+      "- Multi-Market Selectivity: score trend alignment (1h EMA 9/21/50 + 4h htfTrendBias), MACD momentum, ADX14 >= 22 (or BB %B extreme <0.25 or >0.75 for MEAN_REVERSION), VWAP side, volume surge, liquidity, and Funding Rate crowding (avoid longs if fundingPct > +0.05%, shorts if < -0.05%).",
       `- Structural ATR Risk Geometry: anchor SL at 1.4x–2.2x ATR14 (inside liquidation distance) and TP so Risk/Reward >= ${minRr.toFixed(2)}.`,
       hasCustomStrategies
         ? "- Active Strategy Gate: check all enabled user Strategy Rules per symbol; mark NO_TRADE if rules are not satisfied."
@@ -685,33 +682,30 @@ export class GeminiAgentClient {
       .filter(Boolean)
       .join("\n");
 
-    const compactSnaps = [...ctx.snapshots]
-      .sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore))
-      .slice(0, 8)
-      .map((s) => ({
-        symbol: s.symbol,
-        lastPrice: s.lastPrice,
-        change24hPct: Number(s.change24hPct.toFixed(2)),
-        quoteVol24hM: Number((s.quoteVolume24h / 1_000_000).toFixed(1)),
-        rsi14: Number(s.rsi14.toFixed(1)),
-        ema9: s.ema9,
-        ema21: s.ema21,
-        ema50: s.ema50,
-        macdHist: Number((s.macdLine - s.macdSignal).toFixed(4)),
-        atr14: s.atr14,
-        atrPct: Number(s.atrPct.toFixed(2)),
-        adx14: Number(s.adx14.toFixed(1)),
-        vwapDistPct: Number(s.vwapDistancePct.toFixed(2)),
-        bbPctB: Number(s.bbPercentB.toFixed(2)),
-        emaAlign: s.emaAlignment,
-        support: s.recentSupport,
-        resistance: s.recentResistance,
-        volSurge: Number(s.volumeSurgeRatio.toFixed(2)),
-        bias1h: s.trendBias,
-        bias4h: s.htfTrendBias,
-        fundingPct: Number(s.fundingRatePct.toFixed(4)),
-        quantScore: s.quantScore,
-      }));
+    const compactSnaps = this.selectBalancedTelemetry(ctx.snapshots, 12).map((s) => ({
+      symbol: s.symbol,
+      lastPrice: s.lastPrice,
+      change24hPct: Number(s.change24hPct.toFixed(2)),
+      quoteVol24hM: Number((s.quoteVolume24h / 1_000_000).toFixed(1)),
+      rsi14: Number(s.rsi14.toFixed(1)),
+      ema9: s.ema9,
+      ema21: s.ema21,
+      ema50: s.ema50,
+      macdHist: Number((s.macdLine - s.macdSignal).toFixed(4)),
+      atr14: s.atr14,
+      atrPct: Number(s.atrPct.toFixed(2)),
+      adx14: Number(s.adx14.toFixed(1)),
+      vwapDistPct: Number(s.vwapDistancePct.toFixed(2)),
+      bbPctB: Number(s.bbPercentB.toFixed(2)),
+      emaAlign: s.emaAlignment,
+      support: s.recentSupport,
+      resistance: s.recentResistance,
+      volSurge: Number(s.volumeSurgeRatio.toFixed(2)),
+      bias1h: s.trendBias,
+      bias4h: s.htfTrendBias,
+      fundingPct: Number(s.fundingRatePct.toFixed(4)),
+      quantScore: s.quantScore,
+    }));
 
     const userPayload = {
       marketCategory: "FUTURES",
@@ -744,6 +738,38 @@ export class GeminiAgentClient {
     const decisions = this.extractRankedCandidatesJson(text, maxLev);
     const primary = decisions[0];
     return { decisions, decision: primary, modelUsed, latencyMs };
+  }
+
+  private selectBalancedTelemetry(snapshots: TechnicalSnapshot[], limit: number): TechnicalSnapshot[] {
+    if (snapshots.length <= limit) return snapshots;
+    const bullish = [...snapshots]
+      .filter((s) => s.quantScore > 0)
+      .sort((a, b) => b.quantScore - a.quantScore);
+    const bearish = [...snapshots]
+      .filter((s) => s.quantScore < 0)
+      .sort((a, b) => a.quantScore - b.quantScore);
+    const ordered: TechnicalSnapshot[] = [];
+    const seen = new Set<string>();
+    const half = Math.floor(limit / 2);
+    for (let i = 0; i < half; i++) {
+      if (i < bullish.length && !seen.has(bullish[i].symbol)) {
+        seen.add(bullish[i].symbol);
+        ordered.push(bullish[i]);
+      }
+      if (i < bearish.length && !seen.has(bearish[i].symbol)) {
+        seen.add(bearish[i].symbol);
+        ordered.push(bearish[i]);
+      }
+    }
+    const byStrength = [...snapshots].sort((a, b) => Math.abs(b.quantScore) - Math.abs(a.quantScore));
+    for (const snap of byStrength) {
+      if (ordered.length >= limit) break;
+      if (!seen.has(snap.symbol)) {
+        seen.add(snap.symbol);
+        ordered.push(snap);
+      }
+    }
+    return ordered.slice(0, limit);
   }
 
   private validateDecisionObject(raw: Record<string, unknown>, maxLev = 20, fallbackRejected: string[] = []): AiDecision {

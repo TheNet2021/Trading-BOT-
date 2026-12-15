@@ -177,6 +177,9 @@ data class BinanceDiagnosticsResponse(
   val cloudflareCountry: String = "",
   val tradingReachable: Boolean = false,
   val geoRestrictedDetected: Boolean = false,
+  val geminiLatencyMs: Long? = null,
+  val geminiModel: String? = null,
+  val lastCycleSummary: String? = null,
   val overallReady: Boolean = false,
   val summary: String = "",
   val checks: List<DiagnosticCheckDto> = emptyList(),
@@ -210,6 +213,7 @@ data class BinanceSpotOrderRequest(
   val takeProfit: Double? = null,
   val marketCategory: String = "FUTURES",
   val leverage: Int? = 5,
+  val noLeverageMode: Boolean = false,
   val marginType: String? = "ISOLATED",
   val reduceOnly: Boolean = false
 )
@@ -255,7 +259,8 @@ data class BinanceFuturesAccountResponse(
 data class SetFuturesLeverageRequest(
   val symbol: String,
   val leverage: Int,
-  val marginType: String = "ISOLATED"
+  val marginType: String = "ISOLATED",
+  val noLeverageMode: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -470,6 +475,7 @@ data class SymbolEligibilityDto(
   val minRequiredCapitalUsdt: Double = 0.0,
   val maxAffordableNotionalUsdt: Double = 0.0,
   val capitalShortfallUsdt: Double = 0.0,
+  val affordableMinLeverage: Int? = null,
   val rejectionCode: String = "ELIGIBLE",
   val rejectionReason: String = ""
 )
@@ -805,6 +811,14 @@ data class AnalyzeMarketsDecisionDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class AnalyzeStageLogDto(
+  val stage: String = "",
+  val status: String = "",
+  val summary: String = "",
+  val durationMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
 data class AnalyzeMarketsResponse(
   val decision: AnalyzeMarketsDecisionDto = AnalyzeMarketsDecisionDto(),
   val approved: Boolean = false,
@@ -817,6 +831,7 @@ data class AnalyzeMarketsResponse(
   val deepAnalyzedCount: Int = 0,
   val eligibilityReport: EligibilityReportDto? = null,
   val rankedSelection: RankedSelectionReportDto? = null,
+  val stageLogs: List<AnalyzeStageLogDto> = emptyList(),
   val cycleDurationMs: Long = 0L,
   val serverTimestampMs: Long = 0L
 )

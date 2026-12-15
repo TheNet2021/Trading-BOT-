@@ -624,10 +624,43 @@ class TradingViewModel(
           }
         }.getOrElse { emptyList() }
         val tracked = trackedLivePositions[key]
-        val existingSl = openOrdersForSym.firstOrNull { it.type.contains("STOP", ignoreCase = true) && !it.type.contains("TAKE_PROFIT", ignoreCase = true) }?.stopPrice
-          ?: tracked?.stopLoss ?: 0.0
-        val existingTp = openOrdersForSym.firstOrNull { it.type.contains("TAKE_PROFIT", ignoreCase = true) }?.stopPrice
-          ?: tracked?.takeProfit ?: 0.0
+        val existingSlOrder = openOrdersForSym.firstOrNull { it.type.contains("STOP", ignoreCase = true) && !it.type.contains("TAKE_PROFIT", ignoreCase = true) }
+        val existingTpOrder = openOrdersForSym.firstOrNull { it.type.contains("TAKE_PROFIT", ignoreCase = true) }
+        val existingSl = existingSlOrder?.stopPrice ?: tracked?.stopLoss ?: 0.0
+        val existingTp = existingTpOrder?.stopPrice ?: tracked?.takeProfit ?: 0.0
+        // Re-verify & restore missing exchange SL/TP brackets if position was opened with SL/TP
+        val missingExchangeSl = existingSlOrder == null && (tracked?.stopLoss ?: 0.0) > 0.0
+        val missingExchangeTp = existingTpOrder == null && (tracked?.takeProfit ?: 0.0) > 0.0
+        if (missingExchangeSl || missingExchangeTp) {
+          val restoreReq = UpdateFuturesProtectionRequest(
+            symbol = pos.symbol,
+            positionSide = pos.positionSide,
+            stopLoss = if (missingExchangeSl) tracked?.stopLoss else null,
+            takeProfit = if (missingExchangeTp) tracked?.takeProfit else null
+          )
+          runCatching {
+            if (api != null && tokens != null) {
+              api.updateFuturesProtection(tokens.first, tokens.second, restoreReq)
+            } else {
+              throw IllegalStateException("No Worker")
+            }
+          }.recoverCatching { err ->
+            if (localCreds != null && (api == null || tokens == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
+              directBinanceClient.updateFuturesProtection(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, restoreReq)
+            } else {
+              throw err
+            }
+          }.onSuccess { restored ->
+            lastKeepTrackingAdjustMs[key] = now
+            emitLiveEvent(
+              "KEEP_TRACKING",
+              "Bracket Re-Attached: ${pos.symbol}",
+              "Verified SL=${restored.protection.stopLoss ?: existingSl} • TP=${restored.protection.takeProfit ?: existingTp}",
+              pos.symbol,
+              true
+            )
+          }
+        }
         val curPrice = pos.markPrice.takeIf { it > 0.0 } ?: tickerMap[pos.symbol] ?: snap.lastPrice
         val decision = StrategyGateEvaluator.evaluateKeepTrackingAdjustment(
           positionSide = pos.positionSide,
@@ -966,11 +999,23 @@ class TradingViewModel(
         _futuresAccount.value?.positions?.filter { abs(it.positionAmt) > 0.0 }?.map { it.symbol }.orEmpty()
       ).distinct()
     val binEnv = resolveMarketDataEnv(cfg)
-    val tickerPool = (tickersState.value + explorerTickersState.value).associateBy { it.symbol.uppercase() }
-    val scanList = (listOf(_selectedSymbol.value) + cfg.watchlistPairs + explorerTickersState.value.take(15).map { it.symbol })
-      .map { it.uppercase() }
+    val explorerList = explorerTickersState.value.ifEmpty {
+      withTimeoutOrNull(3_500L) { marketRepo.fetchExplorerMarkets().getOrNull() } ?: emptyList()
+    }
+    val tickerPool = (explorerList + tickersState.value).associateBy { it.symbol.uppercase() }
+    val allPerpSymbols = explorerList
+      .asSequence()
+      .filter {
+        (it.symbol.endsWith("USDT") || it.symbol.endsWith("USDC")) &&
+          it.lastPrice > 0.0 &&
+          it.quoteVolume >= 1_000_000.0
+      }
+      .sortedByDescending { it.quoteVolume }
+      .map { it.symbol.uppercase() }
+      .toList()
+    val scanList = (cfg.watchlistPairs.map { it.uppercase() } + listOf(_selectedSymbol.value.uppercase()) + allPerpSymbols)
       .distinct()
-      .take(20)
+      .take(180)
     val filtersMap = resolveSymbolFiltersForEnv(binEnv)
     val selectedAtrPct = _indicatorSnapshot.value?.atrPct ?: 1.2
     val inputs = scanList.mapNotNull { sym ->
@@ -978,6 +1023,7 @@ class TradingViewModel(
         ?: if (sym == _selectedSymbol.value) _indicatorSnapshot.value?.lastPrice else null
       val validPx = px?.takeIf { it > 0.0 } ?: return@mapNotNull null
       val f = filtersMap[sym]
+      if (f != null && !f.status.equals("TRADING", ignoreCase = true)) return@mapNotNull null
       SymbolEligibilityInput(
         symbol = sym,
         lastPrice = validPx,
@@ -1537,7 +1583,16 @@ class TradingViewModel(
             runCatching {
               if (api != null) {
                 val (b, ac) = authTokens()
-                api.setBinanceFuturesLeverage(b, ac, SetFuturesLeverageRequest(symbol = _selectedSymbol.value, leverage = 1, marginType = cfg.futuresMarginType))
+                api.setBinanceFuturesLeverage(
+                  b,
+                  ac,
+                  SetFuturesLeverageRequest(
+                    symbol = _selectedSymbol.value,
+                    leverage = 1,
+                    marginType = cfg.futuresMarginType,
+                    noLeverageMode = true
+                  )
+                )
               } else if (localCreds != null) {
                 directBinanceClient.setLeverageAndMargin(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, _selectedSymbol.value, 1, cfg.futuresMarginType)
               }
@@ -1658,6 +1713,7 @@ class TradingViewModel(
                 throw IllegalStateException("Unlock Live Mode in Capital Management before placing Live orders.")
               }
               val mappedType = if (typ == "STOP_LIMIT") "STOP" else typ
+              val effLev = if (cfg.noLeverageMode) 1 else lev.coerceIn(1, 20)
               val req = BinanceSpotOrderRequest(
                 symbol = sym,
                 side = s,
@@ -1668,19 +1724,27 @@ class TradingViewModel(
                 stopLoss = slIn.takeIf { it > 0.0 && !red },
                 takeProfit = tpIn.takeIf { it > 0.0 && !red },
                 marketCategory = "FUTURES",
-                leverage = lev,
+                leverage = effLev,
                 marginType = mgn,
-                reduceOnly = red
+                reduceOnly = red,
+                noLeverageMode = cfg.noLeverageMode
               )
               val res = executeFuturesOrderWithFallback(api, req)
               fetchBalancesInternal(false)
               val ord = res.order
               val bracketNote = buildString {
-                if (!ord.stopLossOrderId.isNullOrBlank()) append(" +SL")
-                if (!ord.takeProfitOrderId.isNullOrBlank()) append(" +TP")
+                if (ord.stopLossVerified || !ord.stopLossOrderId.isNullOrBlank()) append(" +SL")
+                if (ord.takeProfitVerified || !ord.takeProfitOrderId.isNullOrBlank()) append(" +TP")
                 if (!ord.bracketWarning.isNullOrBlank()) append(" (${ord.bracketWarning})")
               }
-              "${res.environment} FUTURES ${ord.side} ${ord.symbol} ${ord.status} (ID ${ord.orderId})$bracketNote"
+              emitLiveEvent(
+                "EXECUTED",
+                "Manual ${res.environment} ${ord.side} ${ord.symbol} (${effLev}x)",
+                "Qty ${ord.executedQty} @ ${formatCryptoPrice(ord.avgFillPrice)}$bracketNote",
+                ord.symbol,
+                true
+              )
+              "${res.environment} FUTURES ${ord.side} ${ord.symbol} ${ord.status} (ID ${ord.orderId} • ${effLev}x)$bracketNote"
             }
           }
         )
@@ -1800,10 +1864,19 @@ class TradingViewModel(
       val localCreds = localCredsOrNull()
       val connected = ((binanceStatusState.value as? UiState.Success)?.data?.connected == true) || localCreds != null
       if (connected && cfg.tradingMode != "PAPER" && (api != null || localCreds != null)) {
-        try {
+        val levRes = try {
           if (api != null) {
             val (b, ac) = authTokens()
-            api.setBinanceFuturesLeverage(b, ac, SetFuturesLeverageRequest(symbol = symbol, leverage = cleanLev, marginType = cleanMargin))
+            api.setBinanceFuturesLeverage(
+              b,
+              ac,
+              SetFuturesLeverageRequest(
+                symbol = symbol,
+                leverage = cleanLev,
+                marginType = cleanMargin,
+                noLeverageMode = cfg.noLeverageMode
+              )
+            )
           } else {
             throw IllegalStateException("No Worker")
           }
@@ -1814,8 +1887,12 @@ class TradingViewModel(
             throw err
           }
         }
+        val appliedLev = levRes.leverage.coerceAtLeast(1)
+        if ((cfg.noLeverageMode || cleanLev == 1) && appliedLev != 1) {
+          throw IllegalStateException("Binance leverage sync mismatch on $symbol: requested 1x but exchange applied ${appliedLev}x.")
+        }
         fetchBalancesInternal(false)
-        _actionBanner.value = "Binance Futures $symbol set to ${cleanLev}x ($cleanMargin)."
+        _actionBanner.value = "Binance Futures $symbol synced to ${appliedLev}x (${levRes.marginType})."
       } else {
         refreshEligibilityInternal()
         _actionBanner.value = "Default Futures leverage updated to ${cleanLev}x ($cleanMargin)."
@@ -1862,7 +1939,8 @@ class TradingViewModel(
         val snap = indicatorSnapshot.value
         val funding = fundingRatesState.value.find { it.symbol == (snap?.symbol ?: selectedSymbol.value) }?.fundingRatePct
         val futMargin = realBinanceFreeUsdt.value
-        val ctx = "Mode=${tradingCfg.tradingMode}, Market=USD-M FUTURES (${tradingCfg.futuresLeverage}x ${tradingCfg.futuresMarginType}), Engine=${engine.status}, Capital=${tradingCfg.allocatedCapitalUsdt}, UsedMargin=${engine.allocatedUsedUsdt}, RealFuturesMargin=$futMargin, Focus=${snap?.symbol ?: selectedSymbol.value}, Price=${snap?.lastPrice ?: 0.0}, RSI=${snap?.rsi14?.let { "%.1f".format(it) } ?: "--"}, ADX=${snap?.adx14?.let { "%.1f".format(it) } ?: "--"}, VWAP=${snap?.vwap?.let { formatCryptoPrice(it) } ?: "--"}, Funding=${funding?.let { "%.4f%%".format(it) } ?: "--"}, Bias=${snap?.trendBias ?: "--"}, Regime=${snap?.setupRegime ?: "--"}"
+        val ctxLev = if (tradingCfg.noLeverageMode) "1x (No Leverage)" else "${tradingCfg.futuresLeverage}x"
+        val ctx = "Mode=${tradingCfg.tradingMode}, Market=USD-M FUTURES ($ctxLev ${tradingCfg.futuresMarginType}), Engine=${engine.status}, Capital=${tradingCfg.allocatedCapitalUsdt}, UsedMargin=${engine.allocatedUsedUsdt}, RealFuturesMargin=$futMargin, Focus=${snap?.symbol ?: selectedSymbol.value}, Price=${snap?.lastPrice ?: 0.0}, RSI=${snap?.rsi14?.let { "%.1f".format(it) } ?: "--"}, ADX=${snap?.adx14?.let { "%.1f".format(it) } ?: "--"}, VWAP=${snap?.vwap?.let { formatCryptoPrice(it) } ?: "--"}, Funding=${funding?.let { "%.4f%%".format(it) } ?: "--"}, Bias=${snap?.trendBias ?: "--"}, Regime=${snap?.setupRegime ?: "--"}"
         if (AutonomousAiAgent.isFirebaseAiAvailable()) {
           var lastModel = AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId); var lastText = ""
           aiAgent.streamAnalystQuery(cleanQ, ctx, prev, cfg.modelId).collect { (m, txt) ->
@@ -2244,7 +2322,8 @@ class TradingViewModel(
       if (cfg.tradingMode == "LIVE" && prof?.liveModeUnlocked != true) {
         throw IllegalStateException("Unlock Live Mode in Capital Management first.")
       }
-      emitLiveEvent("STARTING", "Activating Autonomous Engine", "${cfg.tradingMode} • ${cfg.futuresLeverage}x • Initializing...", "", true)
+      val startLevLabel = if (cfg.noLeverageMode) "1x (No Leverage Mode)" else "${cfg.futuresLeverage}x"
+      emitLiveEvent("STARTING", "Activating Autonomous Engine", "${cfg.tradingMode} • $startLevLabel • Initializing...", "", true)
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
       val localCreds = localCredsOrNull()
       if (api != null) {
@@ -2460,16 +2539,21 @@ class TradingViewModel(
       )
 
       val binEnvForFilters = resolveMarketDataEnv(cfg)
+      if (cfg.tradingMode != "PAPER" && _futuresAccount.value == null) {
+        withTimeoutOrNull(6_000L) { fetchBalancesInternal(false) }
+      }
       val liveAvailBalance = _futuresAccount.value?.availableBalance
         ?: _binanceBalances.value.find { it.asset.equals("USDT", ignoreCase = true) }?.free
       val deviceFiltersMap = resolveSymbolFiltersForEnv(binEnvForFilters)
-      val prioritySymbols = (listOf(_selectedSymbol.value, "TRXUSDT", "HOMEUSDT") + cfg.watchlistPairs)
+      val watchlistPriority = (cfg.watchlistPairs + listOf(_selectedSymbol.value))
         .map { it.uppercase() }
         .distinct()
       val prioritizedFilterSummaries = (
-        prioritySymbols.mapNotNull { deviceFiltersMap[it] } +
-          deviceFiltersMap.values.filter { it.symbol !in prioritySymbols }
-        ).distinctBy { it.symbol }.take(150)
+        watchlistPriority.mapNotNull { deviceFiltersMap[it] } +
+          deviceFiltersMap.values
+            .filter { it.symbol !in watchlistPriority && (it.symbol.endsWith("USDT") || it.symbol.endsWith("USDC")) }
+            .sortedBy { it.minNotional }
+        ).distinctBy { it.symbol }.take(200)
       val deviceFilterDtos = prioritizedFilterSummaries.map {
         SymbolFilterSyncDto(
           symbol = it.symbol,
@@ -2528,13 +2612,13 @@ class TradingViewModel(
           if (DirectBinanceFuturesClient.isBinanceCredentialRejection(err)) throw err
           val isTokenError = err is retrofit2.HttpException && err.code() == 401
           if (isTokenError) throw err
-          // Only fall back to device snapshots when Worker hit Binance Edge WAF/geo-restriction (403/451/502/503) — NEVER on timeouts!
           if (!DirectBinanceFuturesClient.isWorkerEdgeBlocked(err)) throw err
 
+          emitLiveEvent("SCANNING", "Worker Edge Blocked -> Building Device Snapshots", "Scanning all liquid USD-M perpetuals directly from device...", "", true)
           val (deviceSnaps, totalScanned) = buildDeviceMarketSnapshotsForWorker(cfg.watchlistPairs, scanAll)
           if (deviceSnaps.isEmpty()) throw err
           val t0 = System.currentTimeMillis()
-          val res = withTimeout(20_000L) {
+          val res = withTimeout(22_000L) {
             api.analyzeMarketsNow(
               b,
               ac,
@@ -2549,11 +2633,17 @@ class TradingViewModel(
         }.onFailure { err ->
           val allowFirebaseFallback = AutonomousAiAgent.isFirebaseAiAvailable() &&
             !DirectBinanceFuturesClient.isBinanceCredentialRejection(err) &&
-            !DirectBinanceFuturesClient.isTimeoutError(err) &&
             !(err is retrofit2.HttpException && err.code() == 401)
           if (!allowFirebaseFallback) {
             throw err
           }
+          emitLiveEvent(
+            "STAGE_FALLBACK",
+            "Worker Fallback -> Direct Multi-Market Scan",
+            "Worker timed out or errored (${formatNetworkThrowable(err)}); running device scan + Firebase AI.",
+            "",
+            false
+          )
         }.getOrNull()
       } else null
 
@@ -2561,6 +2651,18 @@ class TradingViewModel(
         val (tokens, aiCfgReq, pair) = workerScanResult
         val (b, ac) = tokens
         val (liveOpenSyms, res) = pair
+        res.stageLogs.forEach { st ->
+          emitLiveEvent(
+            "STAGE_${st.stage}",
+            "${st.stage}: ${st.status}",
+            buildString {
+              append(st.summary)
+              if (st.durationMs > 0L) append(" (${st.durationMs}ms)")
+            },
+            "",
+            st.status !in listOf("FAIL", "BLOCKED")
+          )
+        }
         res.eligibilityReport?.let { rep ->
           _eligibilityReport.value = rep
           emitLiveEvent(
@@ -2928,13 +3030,15 @@ class TradingViewModel(
                   symbol = candItem.symbol,
                   side = orderSide,
                   type = "MARKET",
+                  quantity = risk.quantity.takeIf { it > 0.0 },
                   notionalUsdt = risk.notionalUsdt,
                   stopLoss = sl,
                   takeProfit = tp,
                   marketCategory = "FUTURES",
                   leverage = lev,
                   marginType = cfg.futuresMarginType,
-                  reduceOnly = false
+                  reduceOnly = false,
+                  noLeverageMode = cfg.noLeverageMode
                 )
               )
             }
@@ -3007,15 +3111,21 @@ class TradingViewModel(
               takeProfit = tp
             )
             fetchBalancesInternal(false)
-            val slTpNote = "SL=${if (placed.order.stopLossVerified) "OK" else "PENDING"} TP=${if (placed.order.takeProfitVerified) "OK" else "PENDING"}"
+            val slTpNote = "SL=${if (placed.order.stopLossVerified) "OK(${placed.order.stopLossOrderId})" else "PENDING"} TP=${if (placed.order.takeProfitVerified) "OK(${placed.order.takeProfitOrderId})" else "PENDING"}${placed.order.bracketWarning?.let { " [$it]" } ?: ""}"
             updateWorkingCandidate(candItem.symbol) { it.copy(status = "EXECUTED", rejectionReason = "") }
             orderCoordinator.recordNotification(
               "AI",
               "AI ${cfg.tradingMode} Futures $posSide ${lev}x",
-              "#${candItem.rank} ${candItem.symbol} ID ${placed.order.orderId} @ ${formatCryptoPrice(winningEntry)} ($slTpNote)",
+              "#${candItem.rank} ${candItem.symbol} ID ${placed.order.orderId} Qty ${placed.order.executedQty} @ ${formatCryptoPrice(winningEntry)} ($slTpNote)",
               candItem.symbol
             )
-            emitLiveEvent("EXECUTED", "Executed ${cfg.tradingMode} $posSide ${lev}x: #${candItem.rank} ${candItem.symbol}", "Fill ${formatCryptoPrice(winningEntry)} • SL ${formatCryptoPrice(sl)} • TP ${formatCryptoPrice(tp)}", candItem.symbol, true)
+            emitLiveEvent(
+              "EXECUTED",
+              "Executed ${cfg.tradingMode} $posSide ${lev}x: #${candItem.rank} ${candItem.symbol}",
+              "Fill ${formatCryptoPrice(winningEntry)} • Qty ${placed.order.executedQty} • $slTpNote",
+              candItem.symbol,
+              true
+            )
             break
           } else {
             winningCand = candItem
@@ -3145,13 +3255,18 @@ class TradingViewModel(
           marketRepo.fetchExplorerMarkets().getOrElse { emptyList() }
         }
         _lastScannedMarketsCount.value = allMarketTickers.size.coerceAtLeast(cfg.watchlistPairs.size)
-        val liquidTop = allMarketTickers
-          .filter { it.quoteVolume >= 10_000_000.0 && (it.symbol.endsWith("USDT") || it.symbol.endsWith("USDC")) }
-          .sortedByDescending { abs(it.priceChangePercent) * kotlin.math.ln(it.quoteVolume.coerceAtLeast(1.0)) }
-          .map { it.symbol }
-        (listOf(_selectedSymbol.value) + cfg.watchlistPairs + liquidTop).distinct().take(12)
+        val perpPool = allMarketTickers.filter {
+          it.quoteVolume >= 5_000_000.0 &&
+            (it.symbol.endsWith("USDT") || it.symbol.endsWith("USDC")) &&
+            it.lastPrice > 0.0
+        }
+        val gainers = perpPool.sortedByDescending { it.priceChangePercent }.take(8).map { it.symbol }
+        val losers = perpPool.sortedBy { it.priceChangePercent }.take(8).map { it.symbol }
+        val topVol = perpPool.sortedByDescending { it.quoteVolume }.take(8).map { it.symbol }
+        val affordable = perpPool.filter { it.lastPrice < 25.0 }.sortedByDescending { it.quoteVolume }.take(8).map { it.symbol }
+        (gainers + losers + topVol + affordable + cfg.watchlistPairs).distinct().take(24)
       } else {
-        val list = (listOf(_selectedSymbol.value) + cfg.watchlistPairs).distinct().take(6)
+        val list = (cfg.watchlistPairs + listOf(_selectedSymbol.value)).distinct().take(10)
         _lastScannedMarketsCount.value = list.size
         list
       }
@@ -3171,11 +3286,17 @@ class TradingViewModel(
       }
       if (initialSnaps.isEmpty()) throw IllegalStateException("No Binance USD-M Futures candles available.")
 
-      val finalists = initialSnaps
-        .sortedByDescending { (sym, _, snap) ->
-          abs(snap.quantScore) + (if (sym == _selectedSymbol.value) 10 else 0)
-        }
+      val bullFinalists = initialSnaps.filter { it.third.quantScore > 0 }
+        .sortedByDescending { it.third.quantScore }
         .take(6)
+      val bearFinalists = initialSnaps.filter { it.third.quantScore < 0 }
+        .sortedBy { it.third.quantScore }
+        .take(6)
+      val finalists = (bullFinalists + bearFinalists)
+        .ifEmpty { initialSnaps.sortedByDescending { abs(it.third.quantScore) }.take(12) }
+        .distinctBy { it.first }
+        .sortedByDescending { abs(it.third.quantScore) }
+        .take(12)
 
       val candidates = coroutineScope {
         finalists.map { (s, _, snap) ->
@@ -3289,7 +3410,8 @@ class TradingViewModel(
         defaultSlPct = cfg.stopLossDefaultPct,
         defaultTpPct = cfg.takeProfitDefaultPct,
         marketCategory = "FUTURES",
-        futuresLeverage = maxLev
+        futuresLeverage = maxLev,
+        noLeverageMode = cfg.noLeverageMode
       )
       val cand = eligibleCandidates.find { it.symbol == prop.symbol } ?: eligibleCandidates.first()
       emitLiveEvent(
@@ -3390,6 +3512,100 @@ class TradingViewModel(
         )
       ).getOrElse { "" }
       val isEntryAction = actionUpper in listOf("BUY", "LONG", "SHORT", "SELL")
+      val eligBySym = eligibilityReport.results.associateBy { it.symbol.uppercase() }
+      val fallbackSelectedSym = if (finalApproved && isEntryAction) cand.symbol else null
+      val fallbackRanked = candidates.mapIndexed { idx, cItem ->
+        val cElig = eligBySym[cItem.symbol.uppercase()]
+        val isChosen = cItem.symbol.equals(cand.symbol, ignoreCase = true)
+        val cDir = when {
+          isChosen && actionUpper in listOf("LONG", "BUY") -> "LONG"
+          isChosen && actionUpper in listOf("SHORT", "SELL") -> "SHORT"
+          cItem.indicators.quantScore >= 0 -> "LONG"
+          else -> "SHORT"
+        }
+        val cTechOk = abs(cItem.indicators.quantScore) >= 24
+        val cStratRes = if (isChosen) gateResult else StrategyGateEvaluator.evaluateStrategyAndMarketGate(
+          action = cDir,
+          symbol = cItem.symbol,
+          confidence = 0.68,
+          entryPrice = cItem.lastPrice,
+          stopLoss = if (cDir == "LONG") cItem.lastPrice * (1.0 - cfg.stopLossDefaultPct / 100.0) else cItem.lastPrice * (1.0 + cfg.stopLossDefaultPct / 100.0),
+          takeProfit = if (cDir == "LONG") cItem.lastPrice * (1.0 + cfg.takeProfitDefaultPct / 100.0) else cItem.lastPrice * (1.0 - cfg.takeProfitDefaultPct / 100.0),
+          snap = cItem.indicators,
+          higherTimeframeBias = cItem.higherTimeframeBias,
+          fundingRatePct = cItem.fundingRatePct,
+          activeStrategies = activeStrategies,
+          candles = barsBySymbol[cItem.symbol] ?: emptyList(),
+          minConfidence = aiCfg.minConfidence,
+          minRiskRewardRatio = cfg.minRiskRewardRatio
+        )
+        val cStatus = when {
+          isChosen && finalApproved && isEntryAction -> if (effectiveStatus == "RUNNING" || cfg.tradingMode == "PAPER") "EXECUTED" else "SELECTED"
+          cElig != null && !cElig.eligible -> "REJECTED_ELIGIBILITY"
+          !cTechOk -> "REJECTED_TECHNICAL"
+          !cStratRes.passed -> "REJECTED_STRATEGY"
+          isChosen && !risk.approved -> "REJECTED_RISK"
+          else -> "STANDBY_VALID"
+        }
+        val cReject = when {
+          cElig != null && !cElig.eligible -> cElig.rejectionReason
+          !cTechOk -> "Weak quant signal (${cItem.indicators.quantScore})"
+          !cStratRes.passed -> cStratRes.summaryReason
+          isChosen && !risk.approved -> risk.reason
+          else -> ""
+        }
+        RankedCandidateDto(
+          rank = idx + 1,
+          symbol = cItem.symbol,
+          direction = cDir,
+          confidence = if (isChosen) prop.confidence else 0.65,
+          signalScore = cItem.indicators.quantScore.toDouble(),
+          entryPrice = if (isChosen) entry else cItem.lastPrice,
+          stopLoss = if (isChosen) sl else 0.0,
+          takeProfit = if (isChosen) tp else 0.0,
+          riskRewardRatio = if (isChosen) risk.riskRewardRatio else 0.0,
+          positionFraction = if (isChosen) prop.positionFraction else 0.0,
+          recommendedLeverage = if (cfg.noLeverageMode) 1 else maxLev,
+          setupType = if (isChosen) prop.setupType.ifBlank { "QUANT" } else cItem.indicators.setupRegime,
+          source = if (isChosen) prop.modelUsed else "DEVICE_QUANT",
+          trendBias = cItem.indicators.trendBias,
+          htfTrendBias = cItem.higherTimeframeBias,
+          adx14 = cItem.indicators.adx14,
+          rsi14 = cItem.indicators.rsi14,
+          atrPct = cItem.indicators.atrPct,
+          fundingRatePct = cItem.fundingRatePct,
+          technicalValid = cTechOk,
+          technicalReason = "Quant ${cItem.indicators.quantScore} • ADX ${"%.1f".format(cItem.indicators.adx14)} • RSI ${"%.1f".format(cItem.indicators.rsi14)}",
+          strategyPassed = cStratRes.passed,
+          strategyReason = cStratRes.summaryReason,
+          executionEligible = cElig?.eligible ?: false,
+          eligibilityReason = cElig?.rejectionReason ?: "",
+          minRequiredCapitalUsdt = cElig?.minRequiredCapitalUsdt ?: 0.0,
+          riskApproved = isChosen && finalApproved,
+          riskReason = if (isChosen) risk.reason else "",
+          status = cStatus,
+          rejectionReason = cReject,
+          technicalSummary = if (isChosen) prop.technicalSummary else cItem.indicators.setupRegime,
+          reasoning = if (isChosen) prop.reasoning else cStratRes.summaryReason
+        )
+      }
+      _rankedSelection.value = RankedSelectionReportDto(
+        totalMarketsAnalyzed = _lastScannedMarketsCount.value,
+        deepAnalyzedCount = fallbackRanked.size,
+        validLongCount = fallbackRanked.count { it.direction == "LONG" && it.technicalValid && it.strategyPassed },
+        validShortCount = fallbackRanked.count { it.direction == "SHORT" && it.technicalValid && it.strategyPassed },
+        rejectedCount = fallbackRanked.count { it.status.startsWith("REJECTED_") },
+        executionStatus = when {
+          finalApproved && isEntryAction && (effectiveStatus == "RUNNING" || cfg.tradingMode == "PAPER") -> "EXECUTED"
+          finalApproved && isEntryAction -> "READY_AWAITING_START"
+          else -> "NO_VALID_CANDIDATE"
+        },
+        selectedSymbol = fallbackSelectedSym,
+        selectedDirection = if (fallbackSelectedSym != null) actionUpper else null,
+        selectedReason = if (finalApproved && isEntryAction) "${cand.symbol} $actionUpper validated (${risk.reason})" else rejectionMsg.ifBlank { prop.reasoning },
+        candidates = fallbackRanked
+      )
+
       if (finalApproved && isEntryAction) {
         val posSide = if (isShort) "SHORT" else "LONG"
         val orderSide = if (isShort) "SELL" else "BUY"
@@ -3411,13 +3627,15 @@ class TradingViewModel(
               symbol = cand.symbol,
               side = orderSide,
               type = "MARKET",
+              quantity = risk.quantity.takeIf { it > 0.0 },
               notionalUsdt = risk.notionalUsdt,
               stopLoss = sl,
               takeProfit = tp,
               marketCategory = "FUTURES",
               leverage = lev,
               marginType = cfg.futuresMarginType,
-              reduceOnly = false
+              reduceOnly = false,
+              noLeverageMode = cfg.noLeverageMode
             )
           )
           val liveKey = "${cand.symbol}_$posSide"
@@ -3440,9 +3658,10 @@ class TradingViewModel(
             takeProfit = tp
           )
           fetchBalancesInternal(false)
-          tradingRepo.updateEngineState(currentUserId, effectiveStatus, cfg.tradingMode, eng.allocatedUsedUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount, eng.cycleCount + 1L, "AI ${cfg.tradingMode} Futures $posSide ${lev}x ${cand.symbol} @ ${formatCryptoPrice(fillPx)}")
-          orderCoordinator.recordNotification("AI", "AI ${cfg.tradingMode} Futures $posSide ${lev}x", "${cand.symbol} ID ${placed.order.orderId} @ ${formatCryptoPrice(fillPx)}", cand.symbol)
-          emitLiveEvent("EXECUTED", "Executed ${cfg.tradingMode} $posSide ${lev}x: ${cand.symbol}", "Fill ${formatCryptoPrice(fillPx)} • SL ${formatCryptoPrice(sl)} • TP ${formatCryptoPrice(tp)}", cand.symbol, true)
+          val slTpNote = "SL=${if (placed.order.stopLossVerified) "OK(${placed.order.stopLossOrderId})" else "PENDING"} TP=${if (placed.order.takeProfitVerified) "OK(${placed.order.takeProfitOrderId})" else "PENDING"}${placed.order.bracketWarning?.let { " [$it]" } ?: ""}"
+          tradingRepo.updateEngineState(currentUserId, effectiveStatus, cfg.tradingMode, eng.allocatedUsedUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount, eng.cycleCount + 1L, "AI ${cfg.tradingMode} Futures $posSide ${lev}x ${cand.symbol} @ ${formatCryptoPrice(fillPx)} ($slTpNote)")
+          orderCoordinator.recordNotification("AI", "AI ${cfg.tradingMode} Futures $posSide ${lev}x", "${cand.symbol} ID ${placed.order.orderId} Qty ${placed.order.executedQty} @ ${formatCryptoPrice(fillPx)} ($slTpNote)", cand.symbol)
+          emitLiveEvent("EXECUTED", "Executed ${cfg.tradingMode} $posSide ${lev}x: ${cand.symbol}", "Fill ${formatCryptoPrice(fillPx)} • Qty ${placed.order.executedQty} • $slTpNote", cand.symbol, true)
         } else {
           tradingRepo.updateEngineState(currentUserId, effectiveStatus, cfg.tradingMode, eng.allocatedUsedUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount, eng.cycleCount + 1L, "${prop.action} ${cand.symbol} • Engine not RUNNING".take(280))
           emitLiveEvent("BLOCKED", "${prop.action} ${cand.symbol} Not Executed", "Engine is $effectiveStatus.", cand.symbol, false)
@@ -3482,13 +3701,18 @@ class TradingViewModel(
     } else emptyList()
     val scannedTotal = if (allTickers.isNotEmpty()) allTickers.size else watchlist.size
     val symbolsPool = if (scanAll && allTickers.isNotEmpty()) {
-      val liquid = allTickers
-        .filter { it.quoteVolume >= 10_000_000.0 && (it.symbol.endsWith("USDT") || it.symbol.endsWith("USDC")) }
-        .sortedByDescending { abs(it.priceChangePercent) * kotlin.math.ln(it.quoteVolume.coerceAtLeast(1.0)) }
-        .map { it.symbol }
-      (listOf(_selectedSymbol.value) + watchlist + liquid).distinct().take(16)
+      val perpPool = allTickers.filter {
+        it.quoteVolume >= 5_000_000.0 &&
+          (it.symbol.endsWith("USDT") || it.symbol.endsWith("USDC")) &&
+          it.lastPrice > 0.0
+      }
+      val gainers = perpPool.sortedByDescending { it.priceChangePercent }.take(8).map { it.symbol }
+      val losers = perpPool.sortedBy { it.priceChangePercent }.take(8).map { it.symbol }
+      val topVol = perpPool.sortedByDescending { it.quoteVolume }.take(8).map { it.symbol }
+      val affordable = perpPool.filter { it.lastPrice < 25.0 }.sortedByDescending { it.quoteVolume }.take(8).map { it.symbol }
+      (gainers + losers + topVol + affordable + watchlist).distinct().take(24)
     } else {
-      (listOf(_selectedSymbol.value) + watchlist).distinct().take(8)
+      (watchlist + listOf(_selectedSymbol.value)).distinct().take(10)
     }
     val tickerBySym = (allTickers + tickersState.value).associateBy { it.symbol }
     val fundingBySym = fundingRatesState.value.associate { it.symbol to it.fundingRatePct }
@@ -3510,7 +3734,13 @@ class TradingViewModel(
     } ?: emptyList()
     if (initial.isEmpty()) return emptyList<BackendTechnicalSnapshotDto>() to scannedTotal
 
-    val topFinalists = initial.sortedByDescending { abs(it.second.quantScore) }.take(8)
+    val bullTop = initial.filter { it.second.quantScore > 0 }.sortedByDescending { it.second.quantScore }.take(6)
+    val bearTop = initial.filter { it.second.quantScore < 0 }.sortedBy { it.second.quantScore }.take(6)
+    val topFinalists = (bullTop + bearTop)
+      .ifEmpty { initial.sortedByDescending { abs(it.second.quantScore) }.take(12) }
+      .distinctBy { it.first }
+      .sortedByDescending { abs(it.second.quantScore) }
+      .take(12)
     val snapshots = withTimeoutOrNull(6_000L) {
       coroutineScope {
         topFinalists.map { (sym, snap) ->

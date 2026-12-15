@@ -1402,7 +1402,7 @@ export class BinanceFuturesClient {
         env,
         { symbol: cleanSym, leverage: cleanLev }
       )) as { symbol?: string; leverage?: number };
-      appliedLev = Number(res.leverage || cleanLev);
+      appliedLev = Number(res.leverage ?? cleanLev);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "";
       if (msg.includes("-4028") && cleanLev > 1) {
@@ -1416,10 +1416,25 @@ export class BinanceFuturesClient {
           env,
           { symbol: cleanSym, leverage: lowerLev }
         )) as { symbol?: string; leverage?: number };
-        appliedLev = Number(res.leverage || lowerLev);
+        appliedLev = Number(res.leverage ?? lowerLev);
+      } else if (cleanLev === 1) {
+        throw new BinanceApiError({
+          message: `BINANCE LEVERAGE SYNC FAILED: Could not set ${cleanSym} to 1x (No Leverage Mode): ${msg}`,
+          component: "BINANCE_LEVERAGE_SYNC",
+          httpStatus: 409,
+          binanceCode: msg.includes("-4028") ? -4028 : null,
+        });
       } else {
         throw err;
       }
+    }
+
+    if (cleanLev === 1 && appliedLev !== 1) {
+      throw new BinanceApiError({
+        message: `BINANCE LEVERAGE SYNC FAILED: Requested 1x (No Leverage Mode) for ${cleanSym}, but Binance returned ${appliedLev}x.`,
+        component: "BINANCE_LEVERAGE_SYNC",
+        httpStatus: 409,
+      });
     }
 
     return {
@@ -1598,6 +1613,27 @@ export class BinanceFuturesClient {
     }));
   }
 
+  private sanitizeBracketStopPrice(
+    rawStopPrice: number,
+    markPrice: number,
+    tickSize: number,
+    type: "STOP_MARKET" | "TAKE_PROFIT_MARKET",
+    positionSide: "LONG" | "SHORT"
+  ): number {
+    if (!(markPrice > 0) || !(rawStopPrice > 0)) return rawStopPrice;
+    const minBuffer = Math.max(tickSize * 4, markPrice * 0.002);
+    const shouldBeBelowMark =
+      (positionSide === "LONG" && type === "STOP_MARKET") ||
+      (positionSide === "SHORT" && type === "TAKE_PROFIT_MARKET");
+    if (shouldBeBelowMark) {
+      const maxAllowed = markPrice - minBuffer;
+      return rawStopPrice >= maxAllowed ? Math.max(tickSize, this.roundStep(maxAllowed, tickSize)) : rawStopPrice;
+    } else {
+      const minAllowed = markPrice + minBuffer;
+      return rawStopPrice <= minAllowed ? this.ceilStep(minAllowed, tickSize) : rawStopPrice;
+    }
+  }
+
   private async placeBracketCloseOrder(
     apiKey: string,
     apiSecret: string,
@@ -1611,21 +1647,22 @@ export class BinanceFuturesClient {
     positionSide: "LONG" | "SHORT"
   ): Promise<string> {
     const hosts = this.getFuturesHosts(env);
-    const params: Record<string, string | number> = {
-      symbol: symbol.toUpperCase(),
-      side,
-      type,
-      stopPrice: this.formatStep(stopPrice, tickSize),
-      closePosition: "true",
-      workingType: "MARK_PRICE",
-      priceProtect: "TRUE",
-    };
-    if (dualSidePosition) {
-      params.positionSide = positionSide;
-    }
+    let currentStopPrice = stopPrice;
 
     let lastErr: Error | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
+      const params: Record<string, string | number> = {
+        symbol: symbol.toUpperCase(),
+        side,
+        type,
+        stopPrice: this.formatStep(currentStopPrice, tickSize),
+        closePosition: "true",
+        workingType: "MARK_PRICE",
+        priceProtect: "TRUE",
+      };
+      if (dualSidePosition) {
+        params.positionSide = positionSide;
+      }
       try {
         const res = (await this.signedRequestAcrossHosts(
           hosts,
@@ -1642,8 +1679,14 @@ export class BinanceFuturesClient {
       } catch (err) {
         lastErr = err instanceof Error ? err : new Error(String(err));
         const msg = lastErr.message;
-        // Retry once only on transient errors (not geometry -2021 / -4061 errors)
-        if (attempt === 0 && !msg.includes("-2021") && !msg.includes("-4061") && !msg.includes("-1111")) {
+        if (attempt === 0 && msg.includes("-2021")) {
+          const liveMark = await this.getFuturesMarkPrice(symbol, env).catch(() => 0);
+          if (liveMark > 0) {
+            currentStopPrice = this.sanitizeBracketStopPrice(currentStopPrice, liveMark, tickSize, type, positionSide);
+            continue;
+          }
+        }
+        if (attempt === 0 && !msg.includes("-4061") && !msg.includes("-1111")) {
           await new Promise((r) => setTimeout(r, 250));
           continue;
         }
@@ -1667,6 +1710,7 @@ export class BinanceFuturesClient {
       stopLoss?: number;
       takeProfit?: number;
       leverage?: number;
+      noLeverageMode?: boolean;
       marginType?: "ISOLATED" | "CROSSED";
       reduceOnly?: boolean;
       positionSide?: "LONG" | "SHORT";
@@ -1687,7 +1731,9 @@ export class BinanceFuturesClient {
         ? "LONG"
         : "SHORT");
 
-    let effectiveLev = Math.min(20, Math.max(1, Math.round(opts.leverage ?? 5)));
+    let effectiveLev = opts.noLeverageMode
+      ? 1
+      : Math.min(20, Math.max(1, Math.round(opts.leverage ?? 5)));
     let effectiveMarginType: string = opts.marginType || "ISOLATED";
     if (!opts.reduceOnly) {
       const levRes = await this.setFuturesLeverageAndMargin(
@@ -1932,8 +1978,17 @@ export class BinanceFuturesClient {
 
     if (!opts.reduceOnly && executedQty > 0) {
       const closeSide: "BUY" | "SELL" = opts.side === "BUY" ? "SELL" : "BUY";
+      const liveMarkPostFill = await this.getFuturesMarkPrice(cleanSym, env).catch(() => avgFillPrice || refPrice);
+      const anchorMark = liveMarkPostFill > 0 ? liveMarkPostFill : avgFillPrice || refPrice;
       if (opts.stopLoss && opts.stopLoss > 0) {
         try {
+          const safeSl = this.sanitizeBracketStopPrice(
+            opts.stopLoss,
+            anchorMark,
+            filters.tickSize,
+            "STOP_MARKET",
+            resolvedPositionSide
+          );
           stopLossOrderId = await this.placeBracketCloseOrder(
             apiKey,
             apiSecret,
@@ -1941,7 +1996,7 @@ export class BinanceFuturesClient {
             cleanSym,
             closeSide,
             "STOP_MARKET",
-            opts.stopLoss,
+            safeSl,
             filters.tickSize,
             dualSidePosition,
             resolvedPositionSide
@@ -1952,6 +2007,13 @@ export class BinanceFuturesClient {
       }
       if (opts.takeProfit && opts.takeProfit > 0) {
         try {
+          const safeTp = this.sanitizeBracketStopPrice(
+            opts.takeProfit,
+            anchorMark,
+            filters.tickSize,
+            "TAKE_PROFIT_MARKET",
+            resolvedPositionSide
+          );
           takeProfitOrderId = await this.placeBracketCloseOrder(
             apiKey,
             apiSecret,
@@ -1959,7 +2021,7 @@ export class BinanceFuturesClient {
             cleanSym,
             closeSide,
             "TAKE_PROFIT_MARKET",
-            opts.takeProfit,
+            safeTp,
             filters.tickSize,
             dualSidePosition,
             resolvedPositionSide
@@ -1973,15 +2035,17 @@ export class BinanceFuturesClient {
         for (let pollIdx = 0; pollIdx < 2; pollIdx++) {
           try {
             const openOrders = await this.getFuturesOpenOrders(apiKey, apiSecret, env, cleanSym);
+            const matchesSide = (o: BinanceOpenOrderDto) =>
+              !dualSidePosition || !o.positionSide || o.positionSide === "BOTH" || o.positionSide.toUpperCase() === resolvedPositionSide;
             if (stopLossOrderId) {
               stopLossVerified =
                 openOrders.some((o) => o.orderId === stopLossOrderId) ||
-                openOrders.some((o) => o.type.includes("STOP") && !o.type.includes("TAKE_PROFIT"));
+                openOrders.some((o) => matchesSide(o) && o.type.includes("STOP") && !o.type.includes("TAKE_PROFIT"));
             }
             if (takeProfitOrderId) {
               takeProfitVerified =
                 openOrders.some((o) => o.orderId === takeProfitOrderId) ||
-                openOrders.some((o) => o.type.includes("TAKE_PROFIT"));
+                openOrders.some((o) => matchesSide(o) && o.type.includes("TAKE_PROFIT"));
             }
             const needSl = Boolean(stopLossOrderId) && !stopLossVerified;
             const needTp = Boolean(takeProfitOrderId) && !takeProfitVerified;

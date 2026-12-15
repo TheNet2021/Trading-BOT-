@@ -42,6 +42,9 @@ object MinimumOrderEligibilityChecker {
   private fun round2(n: Double): Double =
     if (!n.isFinite()) 0.0 else round(n * 100.0) / 100.0
 
+  private fun ceil2(n: Double): Double =
+    if (!n.isFinite() || n <= 0.0) 0.0 else ceil((n - 1e-9) * 100.0) / 100.0
+
   private fun round4(n: Double): Double =
     if (!n.isFinite()) 0.0 else round(n * 10_000.0) / 10_000.0
 
@@ -82,8 +85,8 @@ object MinimumOrderEligibilityChecker {
     }
 
     if (lastPrice <= 0.0) {
-      val minMargin = round2(exchangeMinNotional / effectiveLeverage)
-      val estFee = round2(exchangeMinNotional * ROUND_TRIP_TAKER_FEE_RATE)
+      val minMargin = ceil2(exchangeMinNotional / effectiveLeverage)
+      val estFee = ceil2(exchangeMinNotional * ROUND_TRIP_TAKER_FEE_RATE)
       return SymbolEligibilityDto(
         symbol = symbol,
         eligible = false,
@@ -98,12 +101,13 @@ object MinimumOrderEligibilityChecker {
         liquidationSafe = false,
         minMarginUsdt = minMargin,
         estimatedFeesUsdt = estFee,
-        minMarginPlusFeesUsdt = round2(minMargin + estFee),
+        minMarginPlusFeesUsdt = ceil2(exchangeMinNotional / effectiveLeverage + exchangeMinNotional * ROUND_TRIP_TAKER_FEE_RATE),
         minCapitalForRiskUsdt = 0.0,
         minCapitalForExposureUsdt = 0.0,
-        minRequiredCapitalUsdt = round2(minMargin + estFee),
+        minRequiredCapitalUsdt = ceil2(exchangeMinNotional / effectiveLeverage + exchangeMinNotional * ROUND_TRIP_TAKER_FEE_RATE),
         maxAffordableNotionalUsdt = 0.0,
         capitalShortfallUsdt = minMargin,
+        affordableMinLeverage = null,
         rejectionCode = "INVALID_MARKET_DATA",
         rejectionReason = "$symbol skipped: live Futures price unavailable from exchange."
       )
@@ -111,33 +115,51 @@ object MinimumOrderEligibilityChecker {
 
     val requiredQtyByNotional = exchangeMinNotional / lastPrice
     val minRequiredQty = ceilToStep(max(minQty, requiredQtyByNotional), stepSize)
-    val effectiveMinNotionalUsdt = round2(max(exchangeMinNotional, minRequiredQty * lastPrice))
+    val effectiveMinNotionalUsdt = max(exchangeMinNotional, minRequiredQty * lastPrice)
 
     val minMarginUsdt = effectiveMinNotionalUsdt / effectiveLeverage
     val estimatedFeesUsdt = effectiveMinNotionalUsdt * ROUND_TRIP_TAKER_FEE_RATE
     val minMarginPlusFeesUsdt = minMarginUsdt + estimatedFeesUsdt
 
+    val expRatio = max(0.05, maxExpPct / 100.0)
     val minCapitalForRiskUsdt = (effectiveMinNotionalUsdt * estimatedStopPct) / (maxRiskPct / 100.0)
-    val minCapitalForExposureUsdt =
-      effectiveMinNotionalUsdt / (effectiveLeverage * (maxExpPct / 100.0)) + usedMarginUsdt
-    val minRequiredCapitalUsdt = round2(
+    val minCapitalForExposureUsdt = (effectiveMinNotionalUsdt / effectiveLeverage + usedMarginUsdt) / expRatio
+    val minRequiredCapitalUsdt = ceil2(
       max(minMarginPlusFeesUsdt + usedMarginUsdt, max(minCapitalForRiskUsdt, minCapitalForExposureUsdt))
     )
 
     val remainingWallet = max(0.0, availableUsdt - usedMarginUsdt)
     val capByMarginAndFees = remainingWallet / (1.0 / effectiveLeverage + ROUND_TRIP_TAKER_FEE_RATE)
     val capByRisk = (availableUsdt * (maxRiskPct / 100.0)) / max(estimatedStopPct, 0.002)
-    val capByExposure = max(0.0, availableUsdt * (maxExpPct / 100.0) - usedMarginUsdt) * effectiveLeverage
+    val capByExposure = max(0.0, availableUsdt * expRatio - usedMarginUsdt) * effectiveLeverage
     val maxAffordableNotionalUsdt = round2(max(0.0, min(capByMarginAndFees, min(capByRisk, capByExposure))))
 
+    // Diagnostic-only minimum leverage where Margin+Fees & Exposure fit (never overrides user's configured leverage)
+    var affordableMinLev: Int? = null
+    val searchMaxLev = min(20, symbolMaxLev)
+    for (lev in 1..searchMaxLev) {
+      val reqMarginFeesAtLev = effectiveMinNotionalUsdt * (1.0 / lev + ROUND_TRIP_TAKER_FEE_RATE)
+      val reqExpAtLev = (effectiveMinNotionalUsdt / lev + usedMarginUsdt) / expRatio
+      if (remainingWallet + 1e-6 >= reqMarginFeesAtLev && availableUsdt + 1e-6 >= reqExpAtLev) {
+        affordableMinLev = lev
+        break
+      }
+    }
+
     val liquidationSafe = estimatedStopPct < maxSafeStopPct && estimatedStopPct >= 0.002
-    val shortfall = round2(max(0.0, minRequiredCapitalUsdt - availableUsdt))
+    val shortfall = ceil2(max(0.0, minRequiredCapitalUsdt - availableUsdt))
     val openUpper = cfg.openSymbols.map { it.trim().uppercase(Locale.US) }
 
     val levLabel = if (cfg.noLeverageMode) "1x (No Leverage)" else "${effectiveLeverage}x"
+    val levHint = if (affordableMinLev != null && affordableMinLev > effectiveLeverage) {
+      " (margin+exposure fits @ >=${affordableMinLev}x)"
+    } else ""
+    val breakdownSuffix =
+      "Margin+Fee=$${fmt2(ceil2(minMarginPlusFeesUsdt))} | Exp(${maxExpPct.toInt()}%)=$${fmt2(ceil2(minCapitalForExposureUsdt))} | Risk(${String.format(Locale.US, "%.1f", maxRiskPct)}%)=$${fmt2(ceil2(minCapitalForRiskUsdt))} | ${effectiveLeverage}x leverage preserved$levHint"
+
     var rejectionCode = "ELIGIBLE"
     var rejectionReason =
-      "Eligible: $${fmt2(availableUsdt)} >= min required $${fmt2(minRequiredCapitalUsdt)} USDT ($levLabel, min order $${fmt2(effectiveMinNotionalUsdt)})."
+      "Eligible: $${fmt2(availableUsdt)} >= min required $${fmt2(minRequiredCapitalUsdt)} USDT ($levLabel, min order $${fmt2(round2(effectiveMinNotionalUsdt))} | $breakdownSuffix)."
 
     if (symbol in openUpper) {
       rejectionCode = "ALREADY_OPEN"
@@ -149,19 +171,19 @@ object MinimumOrderEligibilityChecker {
     } else if (availableUsdt <= 0.0) {
       rejectionCode = "ZERO_BALANCE"
       rejectionReason =
-        "$symbol rejected: available balance is $0.00 USDT; requires min $${fmt2(minRequiredCapitalUsdt)} USDT ($${fmt2(effectiveMinNotionalUsdt)} min notional at $levLabel, ${maxRiskPct}% risk & fees)."
-    } else if (remainingWallet < minMarginPlusFeesUsdt) {
+        "$symbol rejected: available balance is $0.00 USDT; requires min $${fmt2(minRequiredCapitalUsdt)} USDT ($breakdownSuffix)."
+    } else if (remainingWallet + 1e-6 < minMarginPlusFeesUsdt) {
       rejectionCode = "MARGIN_AND_FEES"
       rejectionReason =
-        "$symbol rejected: available $${fmt2(remainingWallet)} USDT cannot cover $${fmt2(minMarginPlusFeesUsdt)} margin+fees ($${fmt2(minMarginUsdt)} margin + $${fmt2(estimatedFeesUsdt)} fees for $${fmt2(effectiveMinNotionalUsdt)} min notional at $levLabel). Min required: $${fmt2(minRequiredCapitalUsdt)} USDT."
+        "$symbol rejected: available $${fmt2(remainingWallet)} < $${fmt2(ceil2(minMarginPlusFeesUsdt))} margin+fees ($${fmt2(round2(effectiveMinNotionalUsdt))} min order @ $levLabel). Min required: $${fmt2(minRequiredCapitalUsdt)} ($breakdownSuffix)."
     } else if (availableUsdt + 1e-6 < minCapitalForExposureUsdt) {
       rejectionCode = "EXPOSURE_LIMIT"
       rejectionReason =
-        "$symbol rejected: ${maxExpPct.toInt()}% max exposure caps notional at $${fmt2(capByExposure)} < $${fmt2(effectiveMinNotionalUsdt)} exchange min. Min required: $${fmt2(minRequiredCapitalUsdt)} USDT ($levLabel)."
+        "$symbol rejected: ${maxExpPct.toInt()}% max exposure caps notional at $${fmt2(capByExposure)} < $${fmt2(round2(effectiveMinNotionalUsdt))} exchange min. Min required: $${fmt2(minRequiredCapitalUsdt)} ($breakdownSuffix)."
     } else if (availableUsdt + 1e-6 < minCapitalForRiskUsdt) {
       rejectionCode = "RISK_LIMIT"
       rejectionReason =
-        "$symbol rejected: ${fmt2(maxRiskPct)}% risk limit with ${fmt2(estimatedStopPct * 100.0)}% stop caps notional at $${fmt2(capByRisk)} < $${fmt2(effectiveMinNotionalUsdt)} exchange min. Min required: $${fmt2(minRequiredCapitalUsdt)} USDT (risk & ${effectiveLeverage}x leverage preserved)."
+        "$symbol rejected: ${fmt2(maxRiskPct)}% risk limit with ${fmt2(estimatedStopPct * 100.0)}% stop caps notional at $${fmt2(capByRisk)} < $${fmt2(round2(effectiveMinNotionalUsdt))} exchange min. Min required: $${fmt2(minRequiredCapitalUsdt)} ($breakdownSuffix)."
     }
 
     return SymbolEligibilityDto(
@@ -170,7 +192,7 @@ object MinimumOrderEligibilityChecker {
       lastPrice = lastPrice,
       quantScore = quantScore,
       exchangeMinNotionalUsdt = round2(exchangeMinNotional),
-      effectiveMinNotionalUsdt = effectiveMinNotionalUsdt,
+      effectiveMinNotionalUsdt = round2(effectiveMinNotionalUsdt),
       minQty = minQty,
       effectiveLeverage = effectiveLeverage,
       estimatedStopPct = round4(estimatedStopPct),
@@ -178,12 +200,13 @@ object MinimumOrderEligibilityChecker {
       liquidationSafe = liquidationSafe,
       minMarginUsdt = round2(minMarginUsdt),
       estimatedFeesUsdt = round2(estimatedFeesUsdt),
-      minMarginPlusFeesUsdt = round2(minMarginPlusFeesUsdt),
-      minCapitalForRiskUsdt = round2(minCapitalForRiskUsdt),
-      minCapitalForExposureUsdt = round2(minCapitalForExposureUsdt),
+      minMarginPlusFeesUsdt = ceil2(minMarginPlusFeesUsdt),
+      minCapitalForRiskUsdt = ceil2(minCapitalForRiskUsdt),
+      minCapitalForExposureUsdt = ceil2(minCapitalForExposureUsdt),
       minRequiredCapitalUsdt = minRequiredCapitalUsdt,
       maxAffordableNotionalUsdt = maxAffordableNotionalUsdt,
       capitalShortfallUsdt = shortfall,
+      affordableMinLeverage = affordableMinLev,
       rejectionCode = rejectionCode,
       rejectionReason = rejectionReason
     )

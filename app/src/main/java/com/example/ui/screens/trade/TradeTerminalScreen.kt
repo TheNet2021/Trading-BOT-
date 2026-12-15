@@ -204,7 +204,7 @@ fun TradeTerminalScreen(
             value = pairSearchQuery,
             onValueChange = { pairSearchQuery = it },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            placeholder = { Text("Search TRXUSDT, HOMEUSDT, BTC...") },
+            placeholder = { Text("Search BTCUSDT, ETHUSDT, SOLUSDT...") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("trade_pair_search_input")
           )
@@ -349,7 +349,7 @@ fun TradeTerminalScreen(
               selected = marginType == k,
               onClick = {
                 marginType = k
-                onSetFuturesLeverage(selectedSymbol, leverage, k)
+                onSetFuturesLeverage(selectedSymbol, effectiveLev, k)
               },
               label = { Text(label) },
               modifier = Modifier.testTag("futures_margin_$k")
@@ -361,8 +361,10 @@ fun TradeTerminalScreen(
               selected = effectiveLev == lev,
               enabled = enabledLev,
               onClick = {
-                leverage = lev
-                onSetFuturesLeverage(selectedSymbol, lev, marginType)
+                if (enabledLev) {
+                  leverage = lev
+                  onSetFuturesLeverage(selectedSymbol, lev, marginType)
+                }
               },
               label = { Text(if (tradingConfig.noLeverageMode && lev == 1) "1x (No Lev)" else "${lev}x") },
               modifier = Modifier.testTag("futures_lev_${lev}x")

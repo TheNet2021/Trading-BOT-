@@ -73,7 +73,37 @@ data class BinanceRestrictionsDto(
   val futuresRestrictionReason: String? = null
 )
 
+@JsonClass(generateAdapter = true)
+data class BinanceExchangeFilterDto(
+  val filterType: String = "",
+  val stepSize: String? = null,
+  val minQty: String? = null,
+  val maxQty: String? = null,
+  val tickSize: String? = null,
+  val notional: String? = null,
+  val minNotional: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceExchangeSymbolDto(
+  val symbol: String = "",
+  val status: String = "",
+  val contractType: String = "",
+  val baseAsset: String = "",
+  val quoteAsset: String = "",
+  val filters: List<BinanceExchangeFilterDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceExchangeInfoDto(
+  val serverTime: Long = 0L,
+  val symbols: List<BinanceExchangeSymbolDto> = emptyList()
+)
+
 interface PublicBinanceFuturesApi {
+  @GET("fapi/v1/exchangeInfo")
+  suspend fun getExchangeInfo(): BinanceExchangeInfoDto
+
   @GET("fapi/v1/ticker/24hr")
   suspend fun getAllTickers24h(): List<BinanceTicker24hDto>
 
@@ -112,7 +142,8 @@ data class BackendHealthDto(
   val binanceSecretsConfigured: Boolean = false,
   val geminiConfigured: Boolean = false,
   val workerTokenConfigured: Boolean = false,
-  val appCheckEnforced: Boolean = false
+  val appCheckEnforced: Boolean = false,
+  val serverTimestampMs: Long = 0L
 )
 
 @JsonClass(generateAdapter = true)
@@ -321,6 +352,7 @@ data class EngineConfigSyncDto(
   val liveModeUnlocked: Boolean = false,
   val allocatedCapitalUsdt: Double = 0.0,
   val futuresLeverage: Int = 5,
+  val noLeverageMode: Boolean = false,
   val futuresMarginType: String = "ISOLATED",
   val maxRiskPerTradePct: Double = 1.5,
   val maxDailyLossPct: Double = 5.0,
@@ -448,6 +480,7 @@ data class EligibilityReportDto(
   val availableUsdt: Double = 0.0,
   val usedMarginUsdt: Double = 0.0,
   val configuredLeverage: Int = 5,
+  val noLeverageMode: Boolean = false,
   val maxRiskPerTradePct: Double = 1.5,
   val maxExposurePct: Double = 80.0,
   val totalChecked: Int = 0,
@@ -470,6 +503,7 @@ data class EligibilityCheckRequest(
   val maxExposurePct: Double = 80.0,
   val tradingMode: String = "PAPER",
   val futuresLeverage: Int = 5,
+  val noLeverageMode: Boolean = false,
   val marketSnapshots: List<BackendTechnicalSnapshotDto>? = null,
   val symbolFilters: List<SymbolFilterSyncDto>? = null
 )
@@ -493,6 +527,7 @@ data class AnalyzeMarketsRequest(
   val liveModeUnlocked: Boolean = false,
   val marketCategory: String = "FUTURES",
   val futuresLeverage: Int = 5,
+  val noLeverageMode: Boolean = false,
   val marketSnapshots: List<BackendTechnicalSnapshotDto>? = null,
   val scannedMarketsCount: Int? = null,
   val availableUsdt: Double? = null,
@@ -513,6 +548,9 @@ data class BackendTickerItemDto(
 @JsonClass(generateAdapter = true)
 data class BackendTickersResponse(
   val market: String = "FUTURES",
+  val totalCount: Int = 0,
+  val filteredCount: Int = 0,
+  val serverTimestampMs: Long = 0L,
   val tickers: List<BackendTickerItemDto> = emptyList()
 )
 
@@ -641,6 +679,17 @@ data class RankedCandidateDto(
   val eligibilityReason: String = "",
   val minRequiredCapitalUsdt: Double = 0.0,
   val estimatedNotionalUsdt: Double = 0.0,
+  val computedNotionalUsdt: Double = 0.0,
+  val computedQuantity: Double = 0.0,
+  val minNotional: Double = 5.0,
+  val minQty: Double = 0.0,
+  val stepSize: Double = 0.001,
+  val atrPct: Double = 1.0,
+  val adx14: Double = 20.0,
+  val rsi14: Double = 50.0,
+  val trendBias: String = "NEUTRAL",
+  val htfTrendBias: String = "NEUTRAL",
+  val fundingRatePct: Double = 0.0,
   val riskApproved: Boolean = false,
   val riskReason: String = "",
   val status: String = "REJECTED_TECHNICAL",
@@ -714,7 +763,8 @@ data class EngineConfigSyncResponse(
 @JsonClass(generateAdapter = true)
 data class EngineStatusResponse(
   val runtime: WorkerRuntimeDto = WorkerRuntimeDto(),
-  val pendingNotifications: List<WorkerNotificationDto> = emptyList()
+  val pendingNotifications: List<WorkerNotificationDto> = emptyList(),
+  val serverTimestampMs: Long = 0L
 )
 
 @JsonClass(generateAdapter = true)
@@ -762,11 +812,13 @@ data class AnalyzeMarketsResponse(
   val modelUsed: String = "",
   val computedNotionalUsdt: Double = 0.0,
   val effectiveLeverage: Int = 5,
+  val noLeverageMode: Boolean = false,
   val scannedMarketsCount: Int = 0,
   val deepAnalyzedCount: Int = 0,
   val eligibilityReport: EligibilityReportDto? = null,
   val rankedSelection: RankedSelectionReportDto? = null,
-  val cycleDurationMs: Long = 0L
+  val cycleDurationMs: Long = 0L,
+  val serverTimestampMs: Long = 0L
 )
 
 @JsonClass(generateAdapter = true)
@@ -922,7 +974,10 @@ interface NemotradeBackendApi {
   suspend fun getExplorerMarkets(
     @Header("Authorization") bearer: String,
     @Header("X-Firebase-AppCheck") appCheck: String?,
-    @Query("env") env: String = "MAINNET"
+    @Query("env") env: String = "MAINNET",
+    @Query("limit") limit: Int? = null,
+    @Query("offset") offset: Int? = null,
+    @Query("search") search: String? = null
   ): BackendTickersResponse
 
   @GET("api/v1/markets/klines")

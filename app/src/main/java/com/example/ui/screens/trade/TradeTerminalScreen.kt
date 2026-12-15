@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -100,8 +102,19 @@ fun TradeTerminalScreen(
   onCancelOrder: (String) -> Unit,
   onCreatePriceAlert: (Double, String, String) -> Unit
 ) {
-  val allPairs = remember(tradingConfig.watchlistPairs, explorerTickers, selectedSymbol) {
-    (listOf(selectedSymbol) + tradingConfig.watchlistPairs + explorerTickers.map { it.symbol }.take(25)).distinct()
+  val tickerMap = remember(tickers, explorerTickers) {
+    val map = linkedMapOf<String, CachedTickerEntity>()
+    tickers.forEach { map[it.symbol] = it }
+    explorerTickers.forEach { existing ->
+      if (!map.containsKey(existing.symbol)) map[existing.symbol] = existing
+    }
+    map
+  }
+  val allPairs = remember(tradingConfig.watchlistPairs, explorerTickers, tickers, selectedSymbol) {
+    (listOf(selectedSymbol) + tradingConfig.watchlistPairs + explorerTickers.map { it.symbol } + tickers.map { it.symbol })
+      .map { it.trim().uppercase() }
+      .filter { it.isNotBlank() }
+      .distinct()
   }
   val ticker = (tickers.find { it.symbol == selectedSymbol } ?: explorerTickers.find { it.symbol == selectedSymbol })
   val livePrice = ticker?.lastPrice ?: candles.lastOrNull()?.close ?: 0.0
@@ -112,8 +125,9 @@ fun TradeTerminalScreen(
   }
 
   var pairMenuOpen by remember { mutableStateOf(false) }
-  var leverage by remember(tradingConfig.futuresLeverage) {
-    mutableIntStateOf(tradingConfig.futuresLeverage.toInt().coerceIn(1, 20))
+  var pairSearchQuery by remember { mutableStateOf("") }
+  var leverage by remember(tradingConfig.futuresLeverage, tradingConfig.noLeverageMode) {
+    mutableIntStateOf(if (tradingConfig.noLeverageMode) 1 else tradingConfig.futuresLeverage.toInt().coerceIn(1, 20))
   }
   var marginType by remember(tradingConfig.futuresMarginType) {
     mutableStateOf(if (tradingConfig.futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED")
@@ -151,7 +165,7 @@ fun TradeTerminalScreen(
     tpInput = "%.4f".format(tp)
   }
 
-  val effectiveLev = leverage.coerceIn(1, 20)
+  val effectiveLev = if (tradingConfig.noLeverageMode) 1 else leverage.coerceIn(1, 20)
   val availableUsdt = (tradingConfig.allocatedCapitalUsdt - engineState.allocatedUsedUsdt).coerceAtLeast(0.0)
   val parsedNotional = notionalInput.toDoubleOrNull() ?: 0.0
   val effectivePrice = if (orderType == "MARKET") livePrice else (limitPriceInput.toDoubleOrNull() ?: livePrice)
@@ -177,6 +191,67 @@ fun TradeTerminalScreen(
     positions.firstOrNull { it.symbol == selectedSymbol && it.status == "OPEN" }
   }
 
+  if (pairMenuOpen) {
+    val q = pairSearchQuery.trim().uppercase()
+    val filteredPairs = allPairs.filter { q.isBlank() || it.contains(q) }.take(120)
+    AlertDialog(
+      onDismissRequest = { pairMenuOpen = false },
+      containerColor = DarkNavySurface,
+      title = { Text("Select USD-M Perpetual (${allPairs.size})", color = TextPrimary) },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = pairSearchQuery,
+            onValueChange = { pairSearchQuery = it },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            placeholder = { Text("Search TRXUSDT, HOMEUSDT, BTC...") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("trade_pair_search_input")
+          )
+          LazyColumn(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            items(filteredPairs, key = { it }) { sym ->
+              val t = tickerMap[sym]
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(ObsidianSurface)
+                  .clickable {
+                    pairMenuOpen = false
+                    pairSearchQuery = ""
+                    onSelectSymbolAndInterval(sym, selectedInterval)
+                  }
+                  .padding(horizontal = 12.dp, vertical = 10.dp)
+                  .testTag("trade_pair_option_$sym"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Text(sym, style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
+                if (t != null && t.lastPrice > 0.0) {
+                  val pos = t.priceChangePercent >= 0
+                  Column(horizontalAlignment = Alignment.End) {
+                    Text(formatCryptoPrice(t.lastPrice), style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                    Text(
+                      "${if (pos) "+" else ""}${"%.2f".format(t.priceChangePercent)}%",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = if (pos) ProfitEmerald else LossCrimson
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { pairMenuOpen = false }) { Text("Close", color = ElectricBlue) }
+      }
+    )
+  }
+
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
@@ -195,25 +270,15 @@ fun TradeTerminalScreen(
               modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
                 .clickable { pairMenuOpen = true }
-                .padding(vertical = 4.dp),
+                .padding(vertical = 4.dp)
+                .testTag("trade_pair_selector_button"),
               verticalAlignment = Alignment.CenterVertically
             ) {
               Text(selectedSymbol, style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
               Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Pair", tint = ElectricBlue)
             }
-            DropdownMenu(expanded = pairMenuOpen, onDismissRequest = { pairMenuOpen = false }) {
-              allPairs.forEach { sym ->
-                DropdownMenuItem(
-                  text = { Text(sym) },
-                  onClick = {
-                    pairMenuOpen = false
-                    onSelectSymbolAndInterval(sym, selectedInterval)
-                  }
-                )
-              }
-            }
             Text(
-              text = "USD-M Perpetual ${effectiveLev}x $marginType • ${tradingConfig.tradingMode}",
+              text = "USD-M Perpetual ${effectiveLev}x${if (tradingConfig.noLeverageMode) " (No Leverage)" else ""} $marginType • ${tradingConfig.tradingMode}",
               style = MaterialTheme.typography.labelSmall,
               color = TextMuted
             )
@@ -291,13 +356,15 @@ fun TradeTerminalScreen(
             )
           }
           listOf(1, 3, 5, 10, 20).forEach { lev ->
+            val enabledLev = !tradingConfig.noLeverageMode || lev == 1
             FilterChip(
-              selected = leverage == lev,
+              selected = effectiveLev == lev,
+              enabled = enabledLev,
               onClick = {
                 leverage = lev
                 onSetFuturesLeverage(selectedSymbol, lev, marginType)
               },
-              label = { Text("${lev}x") },
+              label = { Text(if (tradingConfig.noLeverageMode && lev == 1) "1x (No Lev)" else "${lev}x") },
               modifier = Modifier.testTag("futures_lev_${lev}x")
             )
           }

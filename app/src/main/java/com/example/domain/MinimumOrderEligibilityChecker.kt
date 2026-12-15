@@ -24,6 +24,7 @@ data class EligibilityAccountConfig(
   val availableUsdt: Double,
   val usedMarginUsdt: Double = 0.0,
   val configuredLeverage: Int = 5,
+  val noLeverageMode: Boolean = false,
   val maxRiskPerTradePct: Double = 1.5,
   val maxExposurePct: Double = 80.0,
   val openSymbols: List<String> = emptyList()
@@ -63,8 +64,9 @@ object MinimumOrderEligibilityChecker {
     val minQty = max(0.0, if (sym.minQty.isFinite()) sym.minQty else 0.0)
     val stepSize = max(0.0, if (sym.stepSize.isFinite()) sym.stepSize else 0.001)
     val symbolMaxLev = sym.symbolMaxLeverage.coerceIn(1, 125)
-    // Clamp DOWN only: never raise leverage above user's configured limit
-    val effectiveLeverage = min(symbolMaxLev, cfg.configuredLeverage.coerceIn(1, 20))
+    // Clamp DOWN only: never raise leverage above user's configured limit; lock strictly to 1x in No Leverage Mode
+    val targetLev = if (cfg.noLeverageMode) 1 else cfg.configuredLeverage.coerceIn(1, 20)
+    val effectiveLeverage = min(symbolMaxLev, targetLev)
     val maxRiskPct = cfg.maxRiskPerTradePct.coerceIn(0.1, 50.0)
     val maxExpPct = cfg.maxExposurePct.coerceIn(5.0, 100.0)
     val availableUsdt = max(0.0, if (cfg.availableUsdt.isFinite()) cfg.availableUsdt else 0.0)
@@ -132,9 +134,10 @@ object MinimumOrderEligibilityChecker {
     val shortfall = round2(max(0.0, minRequiredCapitalUsdt - availableUsdt))
     val openUpper = cfg.openSymbols.map { it.trim().uppercase(Locale.US) }
 
+    val levLabel = if (cfg.noLeverageMode) "1x (No Leverage)" else "${effectiveLeverage}x"
     var rejectionCode = "ELIGIBLE"
     var rejectionReason =
-      "Eligible: $${fmt2(availableUsdt)} >= min required $${fmt2(minRequiredCapitalUsdt)} USDT (${effectiveLeverage}x, min order $${fmt2(effectiveMinNotionalUsdt)})."
+      "Eligible: $${fmt2(availableUsdt)} >= min required $${fmt2(minRequiredCapitalUsdt)} USDT ($levLabel, min order $${fmt2(effectiveMinNotionalUsdt)})."
 
     if (symbol in openUpper) {
       rejectionCode = "ALREADY_OPEN"
@@ -142,19 +145,19 @@ object MinimumOrderEligibilityChecker {
     } else if (!liquidationSafe) {
       rejectionCode = "LIQUIDATION_SAFETY"
       rejectionReason =
-        "$symbol skipped: est. stop ${fmt2(estimatedStopPct * 100.0)}% exceeds ${fmt2(maxSafeStopPct * 100.0)}% liquidation buffer at ${effectiveLeverage}x leverage."
+        "$symbol skipped: est. stop ${fmt2(estimatedStopPct * 100.0)}% exceeds ${fmt2(maxSafeStopPct * 100.0)}% liquidation buffer at $levLabel leverage."
     } else if (availableUsdt <= 0.0) {
       rejectionCode = "ZERO_BALANCE"
       rejectionReason =
-        "$symbol rejected: available balance is $0.00 USDT; requires min $${fmt2(minRequiredCapitalUsdt)} USDT ($${fmt2(effectiveMinNotionalUsdt)} min notional at ${effectiveLeverage}x, ${maxRiskPct}% risk & fees)."
+        "$symbol rejected: available balance is $0.00 USDT; requires min $${fmt2(minRequiredCapitalUsdt)} USDT ($${fmt2(effectiveMinNotionalUsdt)} min notional at $levLabel, ${maxRiskPct}% risk & fees)."
     } else if (remainingWallet < minMarginPlusFeesUsdt) {
       rejectionCode = "MARGIN_AND_FEES"
       rejectionReason =
-        "$symbol rejected: available $${fmt2(remainingWallet)} USDT cannot cover $${fmt2(minMarginPlusFeesUsdt)} margin+fees ($${fmt2(minMarginUsdt)} margin + $${fmt2(estimatedFeesUsdt)} fees for $${fmt2(effectiveMinNotionalUsdt)} min notional at ${effectiveLeverage}x). Min required: $${fmt2(minRequiredCapitalUsdt)} USDT."
+        "$symbol rejected: available $${fmt2(remainingWallet)} USDT cannot cover $${fmt2(minMarginPlusFeesUsdt)} margin+fees ($${fmt2(minMarginUsdt)} margin + $${fmt2(estimatedFeesUsdt)} fees for $${fmt2(effectiveMinNotionalUsdt)} min notional at $levLabel). Min required: $${fmt2(minRequiredCapitalUsdt)} USDT."
     } else if (availableUsdt + 1e-6 < minCapitalForExposureUsdt) {
       rejectionCode = "EXPOSURE_LIMIT"
       rejectionReason =
-        "$symbol rejected: ${maxExpPct.toInt()}% max exposure caps notional at $${fmt2(capByExposure)} < $${fmt2(effectiveMinNotionalUsdt)} exchange min. Min required: $${fmt2(minRequiredCapitalUsdt)} USDT."
+        "$symbol rejected: ${maxExpPct.toInt()}% max exposure caps notional at $${fmt2(capByExposure)} < $${fmt2(effectiveMinNotionalUsdt)} exchange min. Min required: $${fmt2(minRequiredCapitalUsdt)} USDT ($levLabel)."
     } else if (availableUsdt + 1e-6 < minCapitalForRiskUsdt) {
       rejectionCode = "RISK_LIMIT"
       rejectionReason =
@@ -199,12 +202,14 @@ object MinimumOrderEligibilityChecker {
     val cheapestOverall = sortedByCost.firstOrNull()
     val cheapestEligible = eligible.minByOrNull { it.minRequiredCapitalUsdt }
 
+    val effReportLev = if (cfg.noLeverageMode) 1 else cfg.configuredLeverage.coerceIn(1, 20)
+    val summaryLevLabel = if (cfg.noLeverageMode) "1x (No Leverage)" else "${effReportLev}x"
     val summaryReason = when {
       results.isEmpty() ->
         "No candidate markets provided for Minimum Order Eligibility Check."
       eligible.isEmpty() -> {
         val cheapestDesc = if (cheapestOverall != null) {
-          "Lowest requirement is ${cheapestOverall.symbol} ($${fmt2(cheapestOverall.minRequiredCapitalUsdt)} USDT for $${fmt2(cheapestOverall.effectiveMinNotionalUsdt)} min notional at ${cheapestOverall.effectiveLeverage}x / ${cfg.maxRiskPerTradePct}% risk)."
+          "Lowest requirement is ${cheapestOverall.symbol} ($${fmt2(cheapestOverall.minRequiredCapitalUsdt)} USDT for $${fmt2(cheapestOverall.effectiveMinNotionalUsdt)} min notional at $summaryLevLabel / ${cfg.maxRiskPerTradePct}% risk)."
         } else {
           "No market met exchange minimum notional and risk limits."
         }
@@ -214,7 +219,7 @@ object MinimumOrderEligibilityChecker {
         val minReqNote = cheapestEligible?.let {
           ", min req from $${fmt2(it.minRequiredCapitalUsdt)} USDT on ${it.symbol}"
         }.orEmpty()
-        "${eligible.size}/${results.size} markets eligible at ${cfg.configuredLeverage}x • ${cfg.maxRiskPerTradePct}% risk (Avail $${fmt2(cfg.availableUsdt)} USDT$minReqNote)."
+        "${eligible.size}/${results.size} markets eligible at $summaryLevLabel • ${cfg.maxRiskPerTradePct}% risk (Avail $${fmt2(cfg.availableUsdt)} USDT$minReqNote)."
       }
     }
 
@@ -222,7 +227,8 @@ object MinimumOrderEligibilityChecker {
       checkedAtMs = nowMs,
       availableUsdt = round2(cfg.availableUsdt),
       usedMarginUsdt = round2(cfg.usedMarginUsdt),
-      configuredLeverage = cfg.configuredLeverage.coerceIn(1, 20),
+      configuredLeverage = effReportLev,
+      noLeverageMode = cfg.noLeverageMode,
       maxRiskPerTradePct = cfg.maxRiskPerTradePct,
       maxExposurePct = cfg.maxExposurePct,
       totalChecked = results.size,

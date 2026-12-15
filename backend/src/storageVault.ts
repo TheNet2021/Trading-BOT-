@@ -289,6 +289,7 @@ export class FreePlanStorageVault {
       liveModeUnlocked: false,
       allocatedCapitalUsdt: 0,
       futuresLeverage: 5,
+      noLeverageMode: false,
       futuresMarginType: "ISOLATED",
       maxRiskPerTradePct: 1.5,
       maxDailyLossPct: 5.0,

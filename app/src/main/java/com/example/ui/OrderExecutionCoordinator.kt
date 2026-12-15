@@ -64,7 +64,7 @@ class OrderExecutionCoordinator(
       return
     }
 
-    val cleanLev = leverage.coerceIn(1, 20)
+    val cleanLev = if (cfg.noLeverageMode) 1 else leverage.coerceIn(1, 20)
     val cleanMargin = if (marginType.equals("CROSSED", ignoreCase = true)) "CROSSED" else "ISOLATED"
     val minNotional = 5.0
 

@@ -9,6 +9,7 @@ export interface RiskConfig {
   liveModeUnlocked: boolean;
   marketCategory?: "FUTURES" | string;
   futuresLeverage?: number;
+  noLeverageMode?: boolean;
   maxRiskPerTradePct: number;
   maxDailyLossPct: number;
   maxOpenPositions: number;
@@ -16,6 +17,7 @@ export interface RiskConfig {
   minRiskRewardRatio: number;
   minNotionalUsdt?: number;
   minQty?: number;
+  stepSize?: number;
   liveAvailableBalanceUsdt?: number;
 }
 
@@ -64,9 +66,16 @@ export class DeterministicRiskEngine {
       };
     }
 
-    const leverage = Math.min(20, Math.max(1, Math.round(decision.recommendedLeverage || config.futuresLeverage || 5)));
+    const configuredLev = config.noLeverageMode
+      ? 1
+      : Math.min(20, Math.max(1, Math.round(config.futuresLeverage ?? 5)));
+    // Strictly clamp DOWN only: never allow AI recommendation to raise leverage above user's ceiling or 1x in No Leverage Mode.
+    const leverage = config.noLeverageMode
+      ? 1
+      : Math.min(configuredLev, Math.max(1, Math.round(decision.recommendedLeverage || configuredLev)));
     const minNotionalUsdt = Math.max(1.0, config.minNotionalUsdt ?? 5.0);
     const minQty = Math.max(0.0, config.minQty ?? 0.0);
+    const stepSize = Math.max(0.0, config.stepSize ?? 0.0);
 
     // Strictly respect configured capital and never inflate capital/risk to bypass exchange minimums.
     const effectiveCapital =
@@ -157,28 +166,63 @@ export class DeterministicRiskEngine {
     const maxExposureMargin = effectiveCapital * (config.maxExposurePct / 100);
     const remainingExposureNotional = Math.max(0, maxExposureMargin - runtime.allocatedUsedUsdt) * leverage;
 
-    const aiRequestedNotional =
-      effectiveCapital * leverage * Math.min(Math.max(decision.positionFraction, 0.05), 0.75);
+    const ceilStep = (val: number, step: number): number => {
+      if (step <= 0 || !Number.isFinite(val) || val <= 0) return Number(val.toFixed(6));
+      const prec = Math.max(0, Math.min(8, Math.round(-Math.log10(step))));
+      return Number((Math.ceil((val - 1e-12) / step) * step).toFixed(prec));
+    };
+    const floorStep = (val: number, step: number): number => {
+      if (step <= 0 || !Number.isFinite(val) || val <= 0) return Number(val.toFixed(6));
+      const prec = Math.max(0, Math.min(8, Math.round(-Math.log10(step))));
+      return Number((Math.floor((val + 1e-12) / step) * step).toFixed(prec));
+    };
 
-    const cappedNotional = Math.min(
+    const stepAlignedMinQty =
+      stepSize > 0
+        ? ceilStep(Math.max(minQty, minNotionalUsdt / decision.entryPrice), stepSize)
+        : Number(Math.max(minQty, minNotionalUsdt / decision.entryPrice).toFixed(6));
+    const effectiveMinNotionalUsdt = Math.max(minNotionalUsdt, stepAlignedMinQty * decision.entryPrice);
+
+    const maxSafeNotional = Math.min(
       riskSizedNotional,
-      aiRequestedNotional,
       remainingMarginNotional,
       remainingExposureNotional
     );
 
-    const quantity = Number((cappedNotional / decision.entryPrice).toFixed(6));
-
-    if (cappedNotional < minNotionalUsdt || (minQty > 0 && quantity < minQty)) {
+    if (maxSafeNotional + 1e-6 < effectiveMinNotionalUsdt) {
       return this.reject(
-        `INSUFFICIENT BALANCE — TRADE SKIPPED (capped notional ${cappedNotional.toFixed(2)} USDT @ ${leverage}x below Binance minimum ${minNotionalUsdt} USDT without altering risk)`
+        `INSUFFICIENT BALANCE — TRADE SKIPPED (max safe notional $${maxSafeNotional.toFixed(2)} USDT @ ${leverage}x${config.noLeverageMode ? " No-Leverage" : ""} is below exchange minimum $${effectiveMinNotionalUsdt.toFixed(2)} USDT without altering risk)`
+      );
+    }
+
+    const aiRequestedNotional =
+      effectiveCapital * leverage * Math.min(Math.max(decision.positionFraction, 0.05), 0.75);
+    // Critical fix: do not let AI positionFraction shrink a risk- and margin-safe trade below Binance MIN_NOTIONAL.
+    const targetNotional = Math.max(
+      effectiveMinNotionalUsdt,
+      Math.min(maxSafeNotional, aiRequestedNotional)
+    );
+
+    let quantity =
+      stepSize > 0
+        ? floorStep(targetNotional / decision.entryPrice, stepSize)
+        : Number((targetNotional / decision.entryPrice).toFixed(6));
+
+    if (quantity < minQty || quantity * decision.entryPrice + 1e-6 < minNotionalUsdt) {
+      quantity = stepAlignedMinQty;
+    }
+
+    const finalNotional = quantity * decision.entryPrice;
+    if (finalNotional > remainingMarginNotional + 1e-6 || finalNotional < minNotionalUsdt - 1e-6) {
+      return this.reject(
+        `INSUFFICIENT BALANCE — TRADE SKIPPED (step-aligned notional $${finalNotional.toFixed(2)} USDT @ ${leverage}x exceeds safe margin capacity $${remainingMarginNotional.toFixed(2)} USDT)`
       );
     }
 
     return {
       approved: true,
-      reason: `USD-M Futures ${isLongEntry ? "LONG" : "SHORT"} ${leverage}x risk, liquidation buffer, and R:R (${rr.toFixed(2)}) approved.`,
-      computedOrderNotionalUsdt: Number(cappedNotional.toFixed(2)),
+      reason: `USD-M Futures ${isLongEntry ? "LONG" : "SHORT"} ${leverage}x${config.noLeverageMode ? " (No Leverage)" : ""} risk, step precision, liquidation buffer, and R:R (${rr.toFixed(2)}) approved.`,
+      computedOrderNotionalUsdt: Number(finalNotional.toFixed(2)),
       computedQuantity: quantity,
       riskRewardRatio: Number(rr.toFixed(2)),
       effectiveLeverage: leverage,

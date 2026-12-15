@@ -72,12 +72,14 @@ import com.example.data.model.SpotPosition
 import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.model.UserProfile
+import com.example.data.remote.BinanceFuturesPositionDto
 import com.example.data.remote.EligibilityReportDto
 import com.example.data.remote.RankedSelectionReportDto
 import com.example.domain.AppStrings
 import com.example.domain.LiveEngineEvent
 import com.example.domain.formatCryptoPrice
 import com.example.domain.formatSyncAgeLabel
+import kotlin.math.abs
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -122,6 +124,8 @@ fun HomeDashboardScreen(
   realBinanceEquityUsdt: Double,
   lastMarketSyncMs: Long,
   isWebSocketConnected: Boolean,
+  workerLatencyMs: Long? = null,
+  liveFuturesPositions: List<BinanceFuturesPositionDto> = emptyList(),
   currencyDisplay: String,
   widgetOrder: List<String>,
   hiddenWidgets: Set<String>,
@@ -139,6 +143,7 @@ fun HomeDashboardScreen(
   onEmergencyStop: () -> Unit,
   onSelectMode: (String) -> Unit,
   onSelectLeverage: (Int) -> Unit = {},
+  onToggleNoLeverageMode: (Boolean) -> Unit = {},
   onToggleKeepTracking: (Boolean) -> Unit = {},
   onToggleScanAllMarkets: (Boolean) -> Unit = {},
   onAnalyzeNow: () -> Unit,
@@ -217,6 +222,9 @@ fun HomeDashboardScreen(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+          if (workerLatencyMs != null) {
+            StatusPill("${workerLatencyMs}ms", ElectricBlue)
+          }
           LiveStreamPill(isWebSocketConnected, formatSyncAgeLabel(lastMarketSyncMs, nowMs))
           IconButton(
             onClick = { showCustomizeDialog = true },
@@ -266,6 +274,7 @@ fun HomeDashboardScreen(
               onEmergencyStop = onEmergencyStop,
               onSelectMode = onSelectMode,
               onSelectLeverage = onSelectLeverage,
+              onToggleNoLeverageMode = onToggleNoLeverageMode,
               onToggleKeepTracking = onToggleKeepTracking,
               onToggleScanAllMarkets = onToggleScanAllMarkets,
               onAnalyzeNow = onAnalyzeNow
@@ -292,6 +301,7 @@ fun HomeDashboardScreen(
         DashboardWidgetIds.POSITIONS_ORDERS -> {
           PositionsAndOrdersWidget(
             openPositions = openPos,
+            liveFuturesPositions = liveFuturesPositions,
             openOrders = pendingOrders,
             onOpenTrade = { onNavigateRoute("trade") },
             onOpenPortfolio = { onNavigateRoute("portfolio") }
@@ -478,6 +488,7 @@ private fun EngineControlWidget(
   onEmergencyStop: () -> Unit,
   onSelectMode: (String) -> Unit,
   onSelectLeverage: (Int) -> Unit,
+  onToggleNoLeverageMode: (Boolean) -> Unit,
   onToggleKeepTracking: (Boolean) -> Unit,
   onToggleScanAllMarkets: (Boolean) -> Unit,
   onAnalyzeNow: () -> Unit
@@ -498,7 +509,8 @@ private fun EngineControlWidget(
       Column(modifier = Modifier.weight(1f)) {
         Text("Autonomous AI Engine", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         val scanBadge = if (lastScannedMarketsCount > 0) " • $lastScannedMarketsCount mkts" else ""
-        Text("${aiConfig.modelId} • USD-M ${tradingConfig.futuresLeverage}x • Cycle #${engineState.cycleCount}$scanBadge", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
+        val levLabel = if (tradingConfig.noLeverageMode) "1x (No Leverage)" else "${tradingConfig.futuresLeverage}x"
+        Text("${aiConfig.modelId} • USD-M $levLabel • Cycle #${engineState.cycleCount}$scanBadge", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
       }
       StatusPill(engineState.status, statusColor)
     }
@@ -525,10 +537,18 @@ private fun EngineControlWidget(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
-      Text("Leverage:", style = MaterialTheme.typography.labelMedium, color = TextMuted)
+      FilterChip(
+        selected = tradingConfig.noLeverageMode,
+        onClick = { onToggleNoLeverageMode(!tradingConfig.noLeverageMode) },
+        label = { Text(if (tradingConfig.noLeverageMode) "No Leverage (1x ON)" else "No Leverage (1x)") },
+        modifier = Modifier.testTag("home_no_leverage_chip")
+      )
+      val activeLev = if (tradingConfig.noLeverageMode) 1 else tradingConfig.futuresLeverage.toInt()
       listOf(1, 3, 5, 10, 20).forEach { lev ->
+        val levEnabled = !tradingConfig.noLeverageMode || lev == 1
         FilterChip(
-          selected = tradingConfig.futuresLeverage.toInt() == lev,
+          selected = activeLev == lev,
+          enabled = levEnabled,
           onClick = { onSelectLeverage(lev) },
           label = { Text("${lev}x") },
           modifier = Modifier.testTag("home_lev_chip_${lev}x")
@@ -672,25 +692,51 @@ private fun QuickToolsStrip(onNavigateRoute: (String) -> Unit) {
 @Composable
 private fun PositionsAndOrdersWidget(
   openPositions: List<SpotPosition>,
+  liveFuturesPositions: List<BinanceFuturesPositionDto>,
   openOrders: List<OpenOrder>,
   onOpenTrade: () -> Unit,
   onOpenPortfolio: () -> Unit
 ) {
+  val activeLive = liveFuturesPositions.filter { abs(it.positionAmt) > 0.0 }
+  val totalOpen = activeLive.size + openPositions.size
   TerminalCard {
     SectionHeaderRow(
       title = "Active Positions & Open Orders",
-      subtitle = "${openPositions.size} open • ${openOrders.size} pending orders",
+      subtitle = "$totalOpen open • ${openOrders.size} pending orders",
       trailing = {
         TextButton(onClick = onOpenTrade) { Text("Trade", color = ElectricBlue) }
       }
     )
-    if (openPositions.isEmpty() && openOrders.isEmpty()) {
+    if (totalOpen == 0 && openOrders.isEmpty()) {
       Text(
         "No open Futures positions or pending orders. Use Futures Terminal or START AI to trade USD-M Perpetuals.",
         style = MaterialTheme.typography.bodyMedium,
         color = TextMuted
       )
     } else {
+      activeLive.take(3).forEach { pos ->
+        val sideLabel = if (pos.positionAmt < 0) "SHORT" else "LONG"
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(ObsidianSurface)
+            .clickable(onClick = onOpenPortfolio)
+            .padding(10.dp),
+          horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+          Column {
+            Text("${pos.symbol} ($sideLabel ${pos.leverage}x • BINANCE)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Text("Entry ${formatCryptoPrice(pos.entryPrice)} • Mark ${formatCryptoPrice(pos.markPrice)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+          }
+          Text(
+            text = "${if (pos.unrealizedProfit >= 0) "+" else ""}${"%.2f".format(pos.unrealizedProfit)} USDT",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (pos.unrealizedProfit >= 0) ProfitEmerald else LossCrimson,
+            fontWeight = FontWeight.Bold
+          )
+        }
+      }
       openPositions.take(3).forEach { pos ->
         Row(
           modifier = Modifier

@@ -89,6 +89,7 @@ export interface StoredEngineConfig {
   liveModeUnlocked: boolean;
   allocatedCapitalUsdt: number;
   futuresLeverage: number;
+  noLeverageMode?: boolean;
   futuresMarginType: "ISOLATED" | "CROSSED";
   maxRiskPerTradePct: number;
   maxDailyLossPct: number;

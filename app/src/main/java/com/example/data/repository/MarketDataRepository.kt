@@ -3,6 +3,9 @@ package com.example.data.repository
 import android.util.Log
 import com.example.data.local.CachedTickerDao
 import com.example.data.local.CachedTickerEntity
+import com.example.data.remote.BinanceExchangeInfoDto
+import com.example.data.remote.BinanceExchangeSymbolDto
+import com.example.data.remote.BinanceTicker24hDto
 import com.example.data.remote.NemotradeBackendApi
 import com.example.data.remote.NetworkFactory
 import com.example.domain.CandleBar
@@ -202,9 +205,77 @@ class MarketDataRepository(
   )
 
   private val klinesCache = ConcurrentHashMap<String, CachedKlinesEntry>()
+  @Volatile
+  private var cachedExchangeSymbols: List<BinanceExchangeSymbolDto> = emptyList()
+  @Volatile
+  private var cachedExchangeSymbolsAtMs: Long = 0L
 
   @Volatile
   private var lastRoomFlushMs = 0L
+
+  companion object {
+    fun filterAndMergePerpetualMarkets(
+      exchangeSymbols: List<BinanceExchangeSymbolDto>,
+      tickers: List<BinanceTicker24hDto>,
+      nowMs: Long = System.currentTimeMillis()
+    ): List<CachedTickerEntity> {
+      val tickerMap = tickers.associateBy { it.symbol.trim().uppercase() }
+      val validPerpetuals = exchangeSymbols.filter { s ->
+        val sym = s.symbol.trim().uppercase()
+        s.status.equals("TRADING", ignoreCase = true) &&
+          s.contractType.equals("PERPETUAL", ignoreCase = true) &&
+          s.quoteAsset.equals("USDT", ignoreCase = true) &&
+          sym.endsWith("USDT") &&
+          !sym.contains("_")
+      }
+      if (validPerpetuals.isNotEmpty()) {
+        return validPerpetuals
+          .map { symInfo ->
+            val sym = symInfo.symbol.trim().uppercase()
+            val dto = tickerMap[sym]
+            val last = dto?.lastPrice?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0
+            val vol = dto?.quoteVolume?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+            CachedTickerEntity(
+              symbol = sym,
+              lastPrice = last,
+              priceChangePercent = dto?.priceChangePercent?.toDoubleOrNull() ?: 0.0,
+              quoteVolume = vol,
+              highPrice = dto?.highPrice?.toDoubleOrNull() ?: last,
+              lowPrice = dto?.lowPrice?.toDoubleOrNull() ?: last,
+              updatedAtMs = nowMs
+            )
+          }
+          .distinctBy { it.symbol }
+          .sortedWith(
+            compareByDescending<CachedTickerEntity> { it.lastPrice > 0.0 }
+              .thenByDescending { it.quoteVolume }
+              .thenBy { it.symbol }
+          )
+      }
+      // Fallback if exchangeInfo is unavailable: keep all non-delivery USDT tickers without artificial volume/60 cap
+      return tickers
+        .asSequence()
+        .mapNotNull { dto ->
+          val sym = dto.symbol.trim().uppercase()
+          if (!sym.endsWith("USDT") || sym.contains("_")) return@mapNotNull null
+          val last = dto.lastPrice.toDoubleOrNull() ?: return@mapNotNull null
+          if (last <= 0.0) return@mapNotNull null
+          val vol = dto.quoteVolume.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+          CachedTickerEntity(
+            symbol = sym,
+            lastPrice = last,
+            priceChangePercent = dto.priceChangePercent.toDoubleOrNull() ?: 0.0,
+            quoteVolume = vol,
+            highPrice = dto.highPrice.toDoubleOrNull() ?: last,
+            lowPrice = dto.lowPrice.toDoubleOrNull() ?: last,
+            updatedAtMs = nowMs
+          )
+        }
+        .distinctBy { it.symbol }
+        .sortedByDescending { it.quoteVolume }
+        .toList()
+    }
+  }
 
   init {
     ioScope.launch {
@@ -253,6 +324,11 @@ class MarketDataRepository(
             BinanceStreamParser.parseTickerStreamMessage(text)?.let { entity ->
               memoryTickers[entity.symbol] = entity
               _liveTickers.value = memoryTickers.values.sortedByDescending { it.quoteVolume }
+              if (_explorerTickers.value.isNotEmpty()) {
+                _explorerTickers.value = _explorerTickers.value.map { cur ->
+                  if (cur.symbol == entity.symbol) entity else cur
+                }
+              }
               _liveStreamTickMs.value = now
               _lastFeedError.value = null
               if (now - lastRoomFlushMs >= 1500L) {
@@ -328,6 +404,15 @@ class MarketDataRepository(
           }
         entities.forEach { memoryTickers[it.symbol] = it }
         _liveTickers.value = memoryTickers.values.sortedByDescending { it.quoteVolume }
+        val explorerAll = if (cachedExchangeSymbols.isNotEmpty()) {
+          filterAndMergePerpetualMarkets(cachedExchangeSymbols, dtos, now)
+        } else emptyList()
+        if (explorerAll.isNotEmpty()) {
+          _explorerTickers.value = explorerAll
+        } else if (_explorerTickers.value.isNotEmpty()) {
+          val updatedMap = entities.associateBy { it.symbol }
+          _explorerTickers.value = _explorerTickers.value.map { cur -> updatedMap[cur.symbol] ?: cur }
+        }
         _liveStreamTickMs.value = now
         tickerDao.upsertAll(entities)
         if (!_isWebSocketConnected.value) {
@@ -368,6 +453,10 @@ class MarketDataRepository(
         }
         entities.forEach { memoryTickers[it.symbol] = it }
         _liveTickers.value = memoryTickers.values.sortedByDescending { it.quoteVolume }
+        if (_explorerTickers.value.isNotEmpty()) {
+          val updatedMap = entities.associateBy { it.symbol }
+          _explorerTickers.value = _explorerTickers.value.map { cur -> updatedMap[cur.symbol] ?: cur }
+        }
         _liveStreamTickMs.value = now
         tickerDao.upsertAll(entities)
         _activeFeedHost.value = "cloud-futures-proxy"
@@ -392,31 +481,32 @@ class MarketDataRepository(
     for ((host, api) in NetworkFactory.publicFuturesApis(testnet = false)) {
       try {
         val now = System.currentTimeMillis()
-        val rawTickers = withTimeoutOrNull(5_000L) { api.getAllTickers24h() }
+        val exchangeSymbols = if (cachedExchangeSymbols.isNotEmpty() && now - cachedExchangeSymbolsAtMs < 300_000L) {
+          cachedExchangeSymbols
+        } else {
+          withTimeoutOrNull(6_000L) { api.getExchangeInfo().symbols }?.also { fetched ->
+            if (fetched.isNotEmpty()) {
+              cachedExchangeSymbols = fetched
+              cachedExchangeSymbolsAtMs = now
+            }
+          } ?: cachedExchangeSymbols
+        }
+        val rawTickers = withTimeoutOrNull(6_000L) { api.getAllTickers24h() }
           ?: throw java.net.SocketTimeoutException("Binance explorer request timed out on $host")
-        val topUsdt = rawTickers
-          .asSequence()
-          .filter { it.symbol.endsWith("USDT") && !it.symbol.contains("_") }
-          .mapNotNull { dto ->
-            val last = dto.lastPrice.toDoubleOrNull() ?: return@mapNotNull null
-            val vol = dto.quoteVolume.toDoubleOrNull() ?: 0.0
-            if (last <= 0.0 || vol < 2_000_000.0) return@mapNotNull null
-            CachedTickerEntity(
-              symbol = dto.symbol,
-              lastPrice = last,
-              priceChangePercent = dto.priceChangePercent.toDoubleOrNull() ?: 0.0,
-              quoteVolume = vol,
-              highPrice = dto.highPrice.toDoubleOrNull() ?: last,
-              lowPrice = dto.lowPrice.toDoubleOrNull() ?: last,
-              updatedAtMs = now
-            )
+
+        val allPerpetuals = filterAndMergePerpetualMarkets(
+          exchangeSymbols = exchangeSymbols,
+          tickers = rawTickers,
+          nowMs = now
+        )
+        if (allPerpetuals.isNotEmpty()) {
+          _explorerTickers.value = allPerpetuals
+          _liveStreamTickMs.value = now
+          if (!_isWebSocketConnected.value) {
+            _activeFeedHost.value = host.removePrefix("https://").trimEnd('/')
           }
-          .sortedByDescending { it.quoteVolume }
-          .take(60)
-          .toList()
-        if (topUsdt.isNotEmpty()) {
-          _explorerTickers.value = topUsdt
-          return Result.success(topUsdt)
+          _lastFeedError.value = null
+          return Result.success(allPerpetuals)
         }
       } catch (e: CancellationException) {
         throw e
@@ -431,7 +521,9 @@ class MarketDataRepository(
         val res = backendApi.getExplorerMarkets(
           bearer = tokens.first,
           appCheck = tokens.second,
-          env = "MAINNET"
+          env = "MAINNET",
+          limit = 1000,
+          offset = 0
         )
         val now = System.currentTimeMillis()
         val list = res.tickers.map { dto ->
@@ -447,6 +539,7 @@ class MarketDataRepository(
         }
         if (list.isNotEmpty()) {
           _explorerTickers.value = list
+          _liveStreamTickMs.value = now
           return Result.success(list)
         }
       } catch (e: CancellationException) {

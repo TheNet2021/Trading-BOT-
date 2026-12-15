@@ -67,6 +67,7 @@ export interface BinanceAccountTradeDto {
 export interface SymbolFilters {
   symbol: string;
   status: string;
+  contractType: string;
   baseAsset: string;
   quoteAsset: string;
   stepSize: number;
@@ -817,15 +818,28 @@ export class BinanceFuturesClient {
       allUsdtTickers = cached.data;
     } else {
       const hosts = this.getFuturesHosts(env);
-      const raw = (await this.requestAcrossHosts(
-        hosts,
-        `/fapi/v1/ticker/24hr`,
-        {},
-        { timeoutMs: 5_500, maxRetries: 0, maxHosts: 2, ...budget },
-        env
-      )) as Array<Record<string, string>>;
+      const [raw, filtersMap] = await Promise.all([
+        this.requestAcrossHosts(
+          hosts,
+          `/fapi/v1/ticker/24hr`,
+          {},
+          { timeoutMs: 5_500, maxRetries: 0, maxHosts: 2, ...budget },
+          env
+        ) as Promise<Array<Record<string, string>>>,
+        this.getAllFuturesSymbolFiltersMap(env, false, budget).catch(() => new Map<string, SymbolFilters>()),
+      ]);
+      const enforceExchangeInfo = filtersMap.size > 0;
       allUsdtTickers = raw
-        .filter((row) => String(row.symbol || "").toUpperCase().endsWith("USDT"))
+        .filter((row) => {
+          const sym = String(row.symbol || "").toUpperCase();
+          if (!sym.endsWith("USDT") || sym.includes("_")) return false;
+          if (enforceExchangeInfo) {
+            const f = filtersMap.get(sym);
+            if (!f) return false;
+            return f.status === "TRADING" && f.contractType === "PERPETUAL" && f.quoteAsset === "USDT";
+          }
+          return true;
+        })
         .map((row) => ({
           symbol: String(row.symbol).toUpperCase(),
           lastPrice: Number(row.lastPrice || 0),
@@ -834,6 +848,7 @@ export class BinanceFuturesClient {
           highPrice: Number(row.highPrice || 0),
           lowPrice: Number(row.lowPrice || 0),
         }))
+        .filter((t) => t.lastPrice > 0 || t.quoteVolume > 0)
         .sort((a, b) => b.quoteVolume - a.quoteVolume);
       if (allUsdtTickers.length >= 20) {
         this.tickers24hCache.set(env, { data: allUsdtTickers, cachedAtMs: now });
@@ -844,7 +859,18 @@ export class BinanceFuturesClient {
     if (set.size > 0) {
       return allUsdtTickers.filter((t) => set.has(t.symbol));
     }
-    return allUsdtTickers.filter((t) => t.quoteVolume > 100_000).slice(0, 60);
+    return allUsdtTickers;
+  }
+
+  async getTradableUsdtPerpetualSymbols(
+    env: BinanceEnvironment = "MAINNET",
+    budget: RequestBudgetOptions = {}
+  ): Promise<string[]> {
+    const map = await this.getAllFuturesSymbolFiltersMap(env, false, budget);
+    return Array.from(map.values())
+      .filter((f) => f.status === "TRADING" && f.contractType === "PERPETUAL" && f.quoteAsset === "USDT")
+      .map((f) => f.symbol)
+      .sort();
   }
 
   async getFuturesKlines(
@@ -1038,6 +1064,7 @@ export class BinanceFuturesClient {
       result.set(cleanSym, {
         symbol: cleanSym,
         status: sym.status || "TRADING",
+        contractType: String(sym.contractType || "PERPETUAL").toUpperCase(),
         baseAsset: sym.baseAsset || cleanSym.replace("USDT", ""),
         quoteAsset: sym.quoteAsset || "USDT",
         stepSize: Number(lot?.stepSize || "0.001"),
@@ -1660,7 +1687,7 @@ export class BinanceFuturesClient {
         ? "LONG"
         : "SHORT");
 
-    let effectiveLev = Math.min(20, Math.max(1, Math.round(opts.leverage || 5)));
+    let effectiveLev = Math.min(20, Math.max(1, Math.round(opts.leverage ?? 5)));
     let effectiveMarginType: string = opts.marginType || "ISOLATED";
     if (!opts.reduceOnly) {
       const levRes = await this.setFuturesLeverageAndMargin(
@@ -1676,7 +1703,22 @@ export class BinanceFuturesClient {
     }
 
     const filters = await this.getFuturesSymbolFilters(cleanSym, env);
-    const roundedQty = this.roundStep(opts.quantity, filters.stepSize);
+    const mappedType = opts.type === "STOP_LOSS_LIMIT" ? "STOP" : opts.type;
+    const refPrice =
+      opts.price && opts.price > 0
+        ? opts.price
+        : await this.getFuturesMarkPrice(cleanSym, env).catch(() => 0);
+
+    let roundedQty = this.roundStep(opts.quantity, filters.stepSize);
+    if (!opts.reduceOnly && refPrice > 0 && (roundedQty < filters.minQty || roundedQty * refPrice < filters.minNotional)) {
+      const ceilMinQty = this.ceilStep(
+        Math.max(filters.minQty, (filters.minNotional * 1.005) / refPrice),
+        filters.stepSize
+      );
+      if (ceilMinQty * refPrice <= Math.max(filters.minNotional * 1.2, opts.quantity * refPrice * 1.2)) {
+        roundedQty = ceilMinQty;
+      }
+    }
     if (roundedQty < filters.minQty) {
       throw new BinanceApiError({
         message: `INSUFFICIENT BALANCE — TRADE SKIPPED (Quantity ${roundedQty} below Binance Futures minQty ${filters.minQty} for ${cleanSym}).`,
@@ -1691,12 +1733,6 @@ export class BinanceFuturesClient {
         httpStatus: 400,
       });
     }
-
-    const mappedType = opts.type === "STOP_LOSS_LIMIT" ? "STOP" : opts.type;
-    const refPrice =
-      opts.price && opts.price > 0
-        ? opts.price
-        : await this.getFuturesMarkPrice(cleanSym, env).catch(() => 0);
 
     if (!opts.reduceOnly && refPrice > 0) {
       const notional = roundedQty * refPrice;
@@ -1934,26 +1970,31 @@ export class BinanceFuturesClient {
       }
 
       if (stopLossOrderId || takeProfitOrderId) {
-        try {
-          const openOrders = await this.getFuturesOpenOrders(apiKey, apiSecret, env, cleanSym);
-          if (stopLossOrderId) {
-            stopLossVerified =
-              openOrders.some((o) => o.orderId === stopLossOrderId) ||
-              openOrders.some((o) => o.type.includes("STOP") && !o.type.includes("TAKE_PROFIT"));
-            if (!stopLossVerified && openOrders.length > 0) {
-              warnings.push(`SL order ${stopLossOrderId} not yet visible in openOrders.`);
-            } else if (openOrders.length === 0) {
-              // Bracket was accepted by /fapi/v1/order; keep stopLossVerified true only if confirmed in openOrders or accepted ID exists when openOrders returned empty mock
-              stopLossVerified = false;
+        for (let pollIdx = 0; pollIdx < 2; pollIdx++) {
+          try {
+            const openOrders = await this.getFuturesOpenOrders(apiKey, apiSecret, env, cleanSym);
+            if (stopLossOrderId) {
+              stopLossVerified =
+                openOrders.some((o) => o.orderId === stopLossOrderId) ||
+                openOrders.some((o) => o.type.includes("STOP") && !o.type.includes("TAKE_PROFIT"));
             }
+            if (takeProfitOrderId) {
+              takeProfitVerified =
+                openOrders.some((o) => o.orderId === takeProfitOrderId) ||
+                openOrders.some((o) => o.type.includes("TAKE_PROFIT"));
+            }
+            const needSl = Boolean(stopLossOrderId) && !stopLossVerified;
+            const needTp = Boolean(takeProfitOrderId) && !takeProfitVerified;
+            if (!needSl && !needTp) break;
+            if (pollIdx === 0) {
+              await new Promise((r) => setTimeout(r, 200));
+            } else if (needSl && openOrders.length > 0) {
+              warnings.push(`SL order ${stopLossOrderId} not yet visible in openOrders.`);
+            }
+          } catch {
+            // Non-fatal; stopLossVerified / takeProfitVerified remain false if openOrders could not verify
+            break;
           }
-          if (takeProfitOrderId) {
-            takeProfitVerified =
-              openOrders.some((o) => o.orderId === takeProfitOrderId) ||
-              openOrders.some((o) => o.type.includes("TAKE_PROFIT"));
-          }
-        } catch {
-          // Non-fatal; stopLossVerified / takeProfitVerified remain false if openOrders could not verify
         }
       }
     }
@@ -2161,6 +2202,13 @@ export class BinanceFuturesClient {
     if (stepSize <= 0 || !Number.isFinite(value)) return value;
     const precision = Math.max(0, Math.round(-Math.log10(stepSize)));
     const stepped = Math.floor(value / stepSize + 1e-9) * stepSize;
+    return Number(stepped.toFixed(precision));
+  }
+
+  ceilStep(value: number, stepSize: number): number {
+    if (stepSize <= 0 || !Number.isFinite(value)) return value;
+    const precision = Math.max(0, Math.round(-Math.log10(stepSize)));
+    const stepped = Math.ceil(Math.max(0, value / stepSize - 1e-9)) * stepSize;
     return Number(stepped.toFixed(precision));
   }
 

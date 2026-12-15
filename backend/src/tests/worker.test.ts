@@ -692,8 +692,21 @@ test("Worker /api/binance/futures/update-protection replaces SL/TP and analyze-n
         JSON.stringify({
           symbols: [
             {
+              symbol: "BTCUSDT",
+              status: "TRADING",
+              contractType: "PERPETUAL",
+              baseAsset: "BTC",
+              quoteAsset: "USDT",
+              filters: [
+                { filterType: "LOT_SIZE", stepSize: "0.001", minQty: "0.001", maxQty: "1000" },
+                { filterType: "PRICE_FILTER", tickSize: "0.10", minPrice: "0.10" },
+                { filterType: "MIN_NOTIONAL", notional: "5" },
+              ],
+            },
+            {
               symbol: "SOLUSDT",
               status: "TRADING",
+              contractType: "PERPETUAL",
               baseAsset: "SOL",
               quoteAsset: "USDT",
               filters: [
@@ -2673,3 +2686,349 @@ test("Worker CORS preflight, X-Worker-Token auth, /api/v1/ai/test, and fast /api
     globalThis.fetch = originalFetch;
   }
 });
+
+test("Dynamic USD-M perpetual markets list includes >60 pairs (TRXUSDT, HOMEUSDT), excludes delivery/settling, and supports search + pagination", async () => {
+  const originalFetch = globalThis.fetch;
+
+  const symbolsPayload = [
+    ...Array.from({ length: 70 }, (_, idx) => ({
+      symbol: `PAIR${String(idx + 1).padStart(2, "0")}USDT`,
+      status: "TRADING",
+      contractType: "PERPETUAL",
+      baseAsset: `PAIR${idx + 1}`,
+      quoteAsset: "USDT",
+      filters: [
+        { filterType: "LOT_SIZE", stepSize: "0.1", minQty: "0.1", maxQty: "100000" },
+        { filterType: "PRICE_FILTER", tickSize: "0.001", minPrice: "0.001" },
+        { filterType: "MIN_NOTIONAL", notional: "5" },
+      ],
+    })),
+    {
+      symbol: "TRXUSDT",
+      status: "TRADING",
+      contractType: "PERPETUAL",
+      baseAsset: "TRX",
+      quoteAsset: "USDT",
+      filters: [
+        { filterType: "LOT_SIZE", stepSize: "1", minQty: "1", maxQty: "1000000" },
+        { filterType: "PRICE_FILTER", tickSize: "0.00001", minPrice: "0.00001" },
+        { filterType: "MIN_NOTIONAL", notional: "5" },
+      ],
+    },
+    {
+      symbol: "HOMEUSDT",
+      status: "TRADING",
+      contractType: "PERPETUAL",
+      baseAsset: "HOME",
+      quoteAsset: "USDT",
+      filters: [
+        { filterType: "LOT_SIZE", stepSize: "1", minQty: "1", maxQty: "1000000" },
+        { filterType: "PRICE_FILTER", tickSize: "0.0001", minPrice: "0.0001" },
+        { filterType: "MIN_NOTIONAL", notional: "5" },
+      ],
+    },
+    {
+      symbol: "BTCUSDT_260626",
+      status: "TRADING",
+      contractType: "CURRENT_QUARTER",
+      baseAsset: "BTC",
+      quoteAsset: "USDT",
+      filters: [],
+    },
+    {
+      symbol: "OLDUSDT",
+      status: "SETTLING",
+      contractType: "PERPETUAL",
+      baseAsset: "OLD",
+      quoteAsset: "USDT",
+      filters: [],
+    },
+  ];
+
+  const tickersPayload = [
+    ...Array.from({ length: 70 }, (_, idx) => ({
+      symbol: `PAIR${String(idx + 1).padStart(2, "0")}USDT`,
+      lastPrice: String(10 + idx),
+      priceChangePercent: "1.5",
+      quoteVolume: String(50_000_000 - idx * 500_000),
+      highPrice: String(11 + idx),
+      lowPrice: String(9 + idx),
+    })),
+    { symbol: "TRXUSDT", lastPrice: "0.2485", priceChangePercent: "2.1", quoteVolume: "1800000", highPrice: "0.252", lowPrice: "0.241" },
+    { symbol: "HOMEUSDT", lastPrice: "0.0325", priceChangePercent: "8.4", quoteVolume: "450000", highPrice: "0.035", lowPrice: "0.029" },
+    { symbol: "BTCUSDT_260626", lastPrice: "96000", priceChangePercent: "0.5", quoteVolume: "90000000", highPrice: "97000", lowPrice: "95000" },
+    { symbol: "OLDUSDT", lastPrice: "1.2", priceChangePercent: "-2.0", quoteVolume: "900000", highPrice: "1.3", lowPrice: "1.1" },
+  ];
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/fapi/v1/exchangeInfo")) {
+      return new Response(JSON.stringify({ symbols: symbolsPayload }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/ticker/24hr")) {
+      return new Response(JSON.stringify(tickersPayload), { status: 200 });
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const env = makeEnv();
+    const allRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/markets/explorer?env=MAINNET", {
+        headers: { "X-Worker-Token": "test-worker-secret-token" },
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(allRes.status, 200);
+    const allJson = (await allRes.json()) as {
+      totalCount: number;
+      filteredCount: number;
+      serverTimestampMs: number;
+      tickers: Array<{ symbol: string }>;
+    };
+    assert.equal(allJson.totalCount, 72);
+    assert.ok(allJson.tickers.length > 60);
+    assert.ok(allJson.serverTimestampMs > 0);
+    assert.ok(allJson.tickers.some((t) => t.symbol === "TRXUSDT"));
+    assert.ok(allJson.tickers.some((t) => t.symbol === "HOMEUSDT"));
+    assert.ok(!allJson.tickers.some((t) => t.symbol === "BTCUSDT_260626"));
+    assert.ok(!allJson.tickers.some((t) => t.symbol === "OLDUSDT"));
+
+    // Search specifically for HOMEUSDT
+    const searchRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/markets/explorer?env=MAINNET&search=HOME", {
+        headers: { "X-Worker-Token": "test-worker-secret-token" },
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(searchRes.status, 200);
+    const searchJson = (await searchRes.json()) as {
+      totalCount: number;
+      filteredCount: number;
+      tickers: Array<{ symbol: string }>;
+    };
+    assert.equal(searchJson.totalCount, 72);
+    assert.equal(searchJson.filteredCount, 1);
+    assert.equal(searchJson.tickers[0]?.symbol, "HOMEUSDT");
+
+    // Pagination page 2 (offset=50, limit=50)
+    const pageRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/markets/explorer?env=MAINNET&offset=50&limit=50", {
+        headers: { "X-Worker-Token": "test-worker-secret-token" },
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(pageRes.status, 200);
+    const pageJson = (await pageRes.json()) as { tickers: Array<{ symbol: string }>; totalCount: number };
+    assert.equal(pageJson.totalCount, 72);
+    assert.equal(pageJson.tickers.length, 22);
+    assert.ok(pageJson.tickers.some((t) => t.symbol === "TRXUSDT"));
+    assert.ok(pageJson.tickers.some((t) => t.symbol === "HOMEUSDT"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("RiskEngine + Worker execution resolves positionFraction below MIN_NOTIONAL and enforces strict No Leverage Mode (1x)", async () => {
+  const originalFetch = globalThis.fetch;
+  const leverageCalls: string[] = [];
+  const orderCalls: string[] = [];
+  const { runScheduledUserCycle } = await import("../worker");
+  const { FreePlanStorageVault } = await import("../storageVault");
+
+  const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key" });
+  const vault = new FreePlanStorageVault(env);
+  const uid = "u_no_lev_exec";
+
+  await vault.saveEncryptedCredentials(
+    uid,
+    "test_api_key_123456",
+    "test_api_secret_123456",
+    "TESTNET",
+    1,
+    true,
+    15.0,
+    15.0
+  );
+  await vault.saveEngineConfig({
+    userId: uid,
+    tradingMode: "TESTNET",
+    liveModeUnlocked: false,
+    allocatedCapitalUsdt: 15.0,
+    futuresLeverage: 10,
+    noLeverageMode: true,
+    futuresMarginType: "ISOLATED",
+    maxRiskPerTradePct: 2.0,
+    maxDailyLossPct: 6.0,
+    maxOpenPositions: 3,
+    maxExposurePct: 80,
+    minRiskRewardRatio: 1.5,
+    minConfidence: 0.72,
+    allowNoTrade: true,
+    keepTrackingEnabled: true,
+    scanAllMarkets: false,
+    watchlistPairs: ["SOLUSDT"],
+    strategyRules: [],
+    updatedAtIso: new Date().toISOString(),
+  });
+  await vault.saveEngineRuntime({
+    userId: uid,
+    status: "RUNNING",
+    activeMode: "TESTNET",
+    allocatedCapitalUsdt: 15.0,
+    allocatedUsedUsdt: 0,
+    dailyPnlUsdt: 0,
+    totalRealizedPnlUsdt: 0,
+    openPositionsCount: 0,
+    cycleCount: 0,
+    lastCycleTimestampMs: 0,
+    lastActionSummary: "",
+    recentOrderTimestampsMs: {},
+  });
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/fapi/v1/time")) {
+      return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+    }
+    if (url.includes("/fapi/v2/account")) {
+      return new Response(
+        JSON.stringify({
+          canTrade: true,
+          totalWalletBalance: "15.0",
+          availableBalance: "15.0",
+          assets: [{ asset: "USDT", walletBalance: "15.0", availableBalance: "15.0" }],
+          positions: [],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v2/positionRisk")) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/positionSide/dual")) {
+      return new Response(JSON.stringify({ dualSidePosition: false }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/exchangeInfo")) {
+      return new Response(
+        JSON.stringify({
+          symbols: [
+            {
+              symbol: "SOLUSDT",
+              status: "TRADING",
+              contractType: "PERPETUAL",
+              baseAsset: "SOL",
+              quoteAsset: "USDT",
+              filters: [
+                { filterType: "LOT_SIZE", stepSize: "0.01", minQty: "0.01", maxQty: "10000" },
+                { filterType: "PRICE_FILTER", tickSize: "0.01", minPrice: "0.01" },
+                { filterType: "MIN_NOTIONAL", notional: "5" },
+              ],
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/ticker/24hr")) {
+      return new Response(
+        JSON.stringify([
+          { symbol: "SOLUSDT", lastPrice: "150.0", priceChangePercent: "4.2", quoteVolume: "900000000", highPrice: "155", lowPrice: "145" },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/klines")) {
+      const bars = makeCandles(80, 145).map((c) => [
+        c.openTime, String(c.open), String(c.high), String(c.low), String(c.close), String(c.volume), c.closeTime,
+      ]);
+      return new Response(JSON.stringify(bars), { status: 200 });
+    }
+    if (url.includes(":generateContent")) {
+      // AI suggests small positionFraction (0.15 => $2.25 < $5 MIN_NOTIONAL!) and higher leverage (5x)
+      const aiPayload = JSON.stringify({
+        candidates: [
+          {
+            action: "LONG",
+            symbol: "SOLUSDT",
+            confidence: 0.87,
+            entryPrice: 150.0,
+            stopLoss: 146.5,
+            takeProfit: 158.5,
+            positionFraction: 0.15,
+            setupType: "TREND_CONTINUATION",
+            recommendedLeverage: 5,
+            technicalSummary: "Strong upward structure",
+            reasoning: "Clean breakout",
+            rejectedPairs: [],
+          },
+        ],
+      });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: aiPayload }] } }] }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/leverage")) {
+      leverageCalls.push(`${url}::${String(init?.body || "")}`);
+      return new Response(JSON.stringify({ leverage: 1 }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/marginType")) {
+      return new Response(JSON.stringify({ code: 200, msg: "success" }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/order") && init?.method === "POST") {
+      const bodyStr = String(init.body || url);
+      orderCalls.push(bodyStr);
+      if (url.includes("STOP_MARKET") || bodyStr.includes("STOP_MARKET")) {
+        return new Response(JSON.stringify({ orderId: 77002, symbol: "SOLUSDT", status: "NEW", type: "STOP_MARKET" }), { status: 200 });
+      }
+      if (url.includes("TAKE_PROFIT_MARKET") || bodyStr.includes("TAKE_PROFIT_MARKET")) {
+        return new Response(JSON.stringify({ orderId: 77003, symbol: "SOLUSDT", status: "NEW", type: "TAKE_PROFIT_MARKET" }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({ orderId: 77001, symbol: "SOLUSDT", status: "FILLED", executedQty: "0.04", avgPrice: "150.0", cumQuote: "6.00" }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/order") && (!init?.method || init.method === "GET")) {
+      return new Response(
+        JSON.stringify({ orderId: 77001, symbol: "SOLUSDT", status: "FILLED", executedQty: "0.04", avgPrice: "150.0", cumQuote: "6.00" }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/fapi/v1/openOrders")) {
+      return new Response(
+        JSON.stringify([
+          { orderId: 77002, symbol: "SOLUSDT", type: "STOP_MARKET", status: "NEW" },
+          { orderId: 77003, symbol: "SOLUSDT", type: "TAKE_PROFIT_MARKET", status: "NEW" },
+        ]),
+        { status: 200 }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    await runScheduledUserCycle(uid, env, vault);
+    const runtime = await vault.getEngineRuntime(uid);
+    const tracked = await vault.getTrackedPositions(uid);
+    const report = runtime.lastRankedSelection as {
+      executionStatus: string;
+      selectedSymbol: string;
+      candidates: Array<{ symbol: string; status: string; effectiveLeverage?: number }>;
+    };
+
+    assert.equal(report.executionStatus, "EXECUTED");
+    assert.equal(report.selectedSymbol, "SOLUSDT");
+    assert.ok(leverageCalls.some((c) => c.includes("leverage=1")));
+    assert.ok(!leverageCalls.some((c) => c.includes("leverage=5") || c.includes("leverage=10")));
+    assert.ok(orderCalls.length >= 3);
+    assert.equal(tracked.length, 1);
+    assert.equal(tracked[0]?.leverage, 1);
+    assert.equal(tracked[0]?.stopLossVerified, true);
+    assert.equal(tracked[0]?.takeProfitVerified, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+

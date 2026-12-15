@@ -80,7 +80,8 @@ object LocalPinTradingStore {
       stopLossDefaultPct = cfg.stopLossDefaultPct.coerceIn(0.3, 15.0),
       takeProfitDefaultPct = cfg.takeProfitDefaultPct.coerceIn(0.5, 50.0),
       marketCategory = "FUTURES",
-      futuresLeverage = cfg.futuresLeverage.coerceIn(1L, 20L),
+      futuresLeverage = if (cfg.noLeverageMode) 1L else cfg.futuresLeverage.coerceIn(1L, 20L),
+      noLeverageMode = cfg.noLeverageMode,
       futuresMarginType = if (cfg.futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED",
       watchlistPairs = cfg.watchlistPairs.ifEmpty { listOf("BTCUSDT") }.take(15),
       updatedAt = Timestamp.now()

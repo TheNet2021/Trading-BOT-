@@ -211,6 +211,7 @@ private fun AuthenticatedAppShell(
   val backendUrl by vm.backendUrlState.collectAsStateWithLifecycle()
   val workerToken by vm.workerTokenState.collectAsStateWithLifecycle()
   val workerHealthSummary by vm.workerHealthSummary.collectAsStateWithLifecycle()
+  val workerLatencyMs by vm.workerLatencyMs.collectAsStateWithLifecycle()
   val binanceDiagnostics by vm.binanceDiagnostics.collectAsStateWithLifecycle()
   val hasLocalBinanceCreds by vm.hasLocalBinanceCredsState.collectAsStateWithLifecycle()
   val accentPresetId by vm.accentPresetState.collectAsStateWithLifecycle()
@@ -474,6 +475,8 @@ private fun AuthenticatedAppShell(
                         realBinanceEquityUsdt = realBinanceEquityUsdt,
                         lastMarketSyncMs = lastMarketSyncMs,
                         isWebSocketConnected = isWebSocketConnected,
+                        workerLatencyMs = workerLatencyMs,
+                        liveFuturesPositions = futuresAccount?.positions.orEmpty(),
                         currencyDisplay = currencyDisplay,
                         widgetOrder = widgetOrder,
                         hiddenWidgets = hiddenWidgets,
@@ -494,6 +497,7 @@ private fun AuthenticatedAppShell(
                         onEmergencyStop = { vm.stopAiEngine(true) },
                         onSelectMode = { mode -> vm.updateTradingConfig(tradingConfig.copy(tradingMode = mode)) },
                         onSelectLeverage = { lev -> vm.setFuturesLeverage(selectedSymbol, lev, tradingConfig.futuresMarginType) },
+                        onToggleNoLeverageMode = { enabled -> vm.setNoLeverageMode(enabled) },
                         onToggleKeepTracking = { enabled -> vm.setKeepTrackingEnabled(enabled) },
                         onToggleScanAllMarkets = { enabled -> vm.setScanAllMarkets(enabled) },
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
@@ -737,7 +741,8 @@ private fun AuthenticatedAppShell(
                         onValidationError = { msg -> vm.showBannerMessage(msg) },
                         eligibilityReport = eligibilityReport,
                         isBusy = isBusy,
-                        onCheckEligibility = { vm.checkOrderEligibilityNow() }
+                        onCheckEligibility = { vm.checkOrderEligibilityNow() },
+                        onToggleNoLeverageMode = { enabled -> vm.setNoLeverageMode(enabled) }
                       )
                     }
                     composable("risk") {

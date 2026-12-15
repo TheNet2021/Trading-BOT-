@@ -1,7 +1,10 @@
 package com.example.domain
 
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.round
 
 data class RiskEvaluationInput(
   val action: String,
@@ -27,8 +30,10 @@ data class RiskEvaluationInput(
   val minConfidence: Double = 0.65,
   val marketCategory: String = "FUTURES",
   val futuresLeverage: Int = 5,
+  val noLeverageMode: Boolean = false,
   val minNotionalUsdt: Double = 5.0,
-  val minQty: Double = 0.0
+  val minQty: Double = 0.0,
+  val stepSize: Double = 0.0
 )
 
 data class RiskEvaluationOutput(
@@ -115,7 +120,8 @@ object DeterministicRiskValidator {
       return RiskEvaluationOutput(false, "AI selected $action; margin preserved.", 0.0, 0.0, 0.0)
     }
 
-    val leverage = input.futuresLeverage.coerceIn(1, 20)
+    val leverage = if (input.noLeverageMode) 1 else input.futuresLeverage.coerceIn(1, 20)
+    val levTag = if (input.noLeverageMode) "1x (No Leverage Mode)" else "${leverage}x"
     val minNotional = input.minNotionalUsdt.coerceAtLeast(5.0)
 
     if (input.allocatedCapitalUsdt <= 0.0) {
@@ -178,8 +184,8 @@ object DeterministicRiskValidator {
         return reject("Stop-loss distance (${"%.2f".format(stopDistPct * 100)}%) exceeds 15.0% safety ceiling.")
       }
 
-      val maxSafeSlPct = min(0.15, 0.80 / leverage.toDouble())
-      if (stopDistPct >= maxSafeSlPct) {
+      val maxSafeSlPct = if (leverage > 1) min(0.15, 0.80 / leverage.toDouble()) else 0.15
+      if (leverage > 1 && stopDistPct >= maxSafeSlPct) {
         return reject(
           "Stop-loss (${"%.2f".format(stopDistPct * 100)}%) too wide for ${leverage}x leverage — hits before liquidation safety buffer (${"%.2f".format(maxSafeSlPct * 100)}%)."
         )
@@ -196,32 +202,67 @@ object DeterministicRiskValidator {
       val remainingMargin = max(0.0, input.allocatedCapitalUsdt - input.usedCapitalUsdt)
       val remainingAllocNotional = remainingMargin * leverage
       val remainingExp = max(0.0, maxExposureUsdt - input.usedCapitalUsdt * leverage)
-      val requested = input.allocatedCapitalUsdt * leverage * min(max(input.positionFraction, 0.05), 0.85)
-      val cappedNotional = min(min(riskSizedNotional, requested), min(remainingAllocNotional, remainingExp))
+      val maxSafeNotional = min(riskSizedNotional, min(remainingAllocNotional, remainingExp))
 
-      if (cappedNotional < minNotional) {
+      val rawMinQty = max(input.minQty, minNotional / input.entryPrice)
+      val stepAlignedMinQty = if (input.stepSize > 0.0) ceilToStep(rawMinQty, input.stepSize) else rawMinQty
+      val effectiveMinNotionalUsdt = max(minNotional, stepAlignedMinQty * input.entryPrice)
+
+      if (maxSafeNotional + 1e-6 < effectiveMinNotionalUsdt) {
+        val minQtyNote = if (input.minQty > 0.0 && stepAlignedMinQty * input.entryPrice > minNotional + 1e-6) {
+          " (minQty ${input.minQty})"
+        } else ""
         return reject(
-          "INSUFFICIENT BALANCE — TRADE SKIPPED (Capped notional $${"%.2f".format(cappedNotional)} USDT is below $${"%.2f".format(minNotional)} USDT Binance USD-M Futures minimum; risk limits and ${leverage}x leverage preserved)."
+          "INSUFFICIENT BALANCE — TRADE SKIPPED (Max safe notional $${"%.2f".format(maxSafeNotional)} USDT is below $${"%.2f".format(effectiveMinNotionalUsdt)} USDT Binance ${input.symbol} minimum$minQtyNote; risk limits and $levTag leverage preserved)."
         )
       }
 
-      val qty = cappedNotional / input.entryPrice
-      if (input.minQty > 0.0 && qty < input.minQty) {
+      val requested = input.allocatedCapitalUsdt * leverage * min(max(input.positionFraction, 0.05), 0.85)
+      // Resolve conservative AI positionFraction cleanly up to effectiveMinNotionalUsdt when safe risk/exposure bounds already support it.
+      var finalNotional = max(effectiveMinNotionalUsdt, min(maxSafeNotional, requested))
+      var qty = finalNotional / input.entryPrice
+      if (input.stepSize > 0.0) {
+        qty = max(stepAlignedMinQty, floorToStep(qty, input.stepSize))
+        finalNotional = qty * input.entryPrice
+      }
+
+      val requiredMargin = finalNotional / leverage.toDouble()
+      if (remainingMargin + 1e-6 < requiredMargin * 0.99) {
         return reject(
-          "INSUFFICIENT BALANCE — TRADE SKIPPED (Computed quantity ${"%.6f".format(qty)} is below Binance ${input.symbol} minQty ${input.minQty}; risk limits and ${leverage}x leverage preserved)."
+          "INSUFFICIENT BALANCE — TRADE SKIPPED (Need ~$${"%.2f".format(requiredMargin)} margin at $levTag, available $${"%.2f".format(remainingMargin)} USDT; ${leverage}x leverage preserved)."
+        )
+      }
+
+      if (input.minQty > 0.0 && qty + 1e-12 < input.minQty) {
+        return reject(
+          "INSUFFICIENT BALANCE — TRADE SKIPPED (Computed quantity ${"%.6f".format(qty)} is below Binance ${input.symbol} minQty ${input.minQty}; risk limits and $levTag leverage preserved)."
         )
       }
 
       return RiskEvaluationOutput(
         approved = true,
-        reason = "Approved by deterministic USD-M Futures (${leverage}x) risk engine.",
-        notionalUsdt = cappedNotional,
+        reason = "Approved by deterministic USD-M Futures ($levTag) risk engine.",
+        notionalUsdt = finalNotional,
         quantity = qty,
         riskRewardRatio = rr
       )
     }
 
     return reject("Unsupported action $action")
+  }
+
+  private fun floorToStep(value: Double, step: Double): Double {
+    if (!value.isFinite() || value <= 0.0) return 0.0
+    if (!step.isFinite() || step <= 0.0) return value
+    val units = floor((value + 1e-12) / step)
+    return round((units * step) * 100_000_000.0) / 100_000_000.0
+  }
+
+  private fun ceilToStep(value: Double, step: Double): Double {
+    if (!value.isFinite() || value <= 0.0) return 0.0
+    if (!step.isFinite() || step <= 0.0) return value
+    val units = ceil((value - 1e-12) / step)
+    return round((units * step) * 100_000_000.0) / 100_000_000.0
   }
 
   private fun reject(reason: String) = RiskEvaluationOutput(false, reason, 0.0, 0.0, 0.0)

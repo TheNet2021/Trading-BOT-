@@ -39,6 +39,17 @@ export interface RankedCandidateEvaluation {
   eligibilityReason: string;
   minRequiredCapitalUsdt: number;
   estimatedNotionalUsdt: number;
+  computedOrderNotionalUsdt?: number;
+  computedQuantity?: number;
+  minNotional?: number;
+  minQty?: number;
+  stepSize?: number;
+  atrPct?: number;
+  adx14?: number;
+  rsi14?: number;
+  trendBias?: string;
+  htfTrendBias?: string;
+  fundingRatePct?: number;
   riskApproved: boolean;
   riskReason: string;
   status: CandidateStatus;
@@ -82,7 +93,8 @@ export function selectBroadScanPool<
   eligibilityCfg: EligibilityAccountConfig,
   maxCandidates = 16
 ): T[] {
-  const screened = rankedTickers.slice(0, 60);
+  // Screen ALL loaded valid TRADING perpetual markets dynamically without a hardcoded 60-market cap.
+  const screened = rankedTickers;
   if (screened.length === 0) return [];
   if (screened.length <= maxCandidates) return screened;
 
@@ -96,15 +108,15 @@ export function selectBroadScanPool<
     picked.push(t);
   };
 
-  // 1. Top momentum & liquidity movers across all 60 screened markets
+  // 1. Top momentum & liquidity movers across all screened perpetual markets
   for (const t of screened.slice(0, Math.min(10, maxCandidates))) {
     addTicker(t);
   }
 
-  // 2. Include lowest-capital-requirement contracts so small balances still have affordable candidates scanned
+  // 2. Include lowest-capital-requirement contracts across all screened liquid pairs so small balances find affordable candidates
   if (filtersMap.size > 0 && picked.length < maxCandidates) {
     const prelim = evaluateMarketEligibilityBatch(
-      screened.slice(0, 30).map((t) => {
+      screened.map((t) => {
         const f = filtersMap.get(t.symbol.toUpperCase());
         return {
           symbol: t.symbol,
@@ -476,11 +488,12 @@ export function evaluateRankedCandidatesPipeline(params: {
   strategyRules: StrategyRulePromptDto[];
   klines1hMap: Map<string, OHLCVCandle[]>;
   riskEngine: DeterministicRiskEngine;
-  riskConfigBase: Omit<RiskConfig, "minNotionalUsdt" | "minQty">;
+  riskConfigBase: Omit<RiskConfig, "minNotionalUsdt" | "minQty" | "stepSize">;
   runtimeSnapshot: EngineRuntimeSnapshot;
   minConfidence: number;
   minRiskRewardRatio: number;
   futuresLeverage: number;
+  noLeverageMode?: boolean;
   nowMs?: number;
 }): RankedPipelineResult {
   const {
@@ -498,9 +511,11 @@ export function evaluateRankedCandidatesPipeline(params: {
     minConfidence,
     minRiskRewardRatio,
     futuresLeverage,
+    noLeverageMode = false,
     nowMs = Date.now(),
   } = params;
 
+  const effectiveCeilingLev = noLeverageMode ? 1 : Math.min(20, Math.max(1, Math.round(futuresLeverage || 5)));
   const snapBySym = new Map(allSnapshots.map((s) => [s.symbol.toUpperCase(), s]));
   const eligBySym = new Map(eligibilityReport.results.map((r) => [r.symbol.toUpperCase(), r]));
   const merged = new Map<string, { decision: AiDecision; source: "AI" | "QUANT" }>();
@@ -508,14 +523,15 @@ export function evaluateRankedCandidatesPipeline(params: {
   for (const d of aiDecisions) {
     const sym = d.symbol.toUpperCase();
     if (!merged.has(sym)) {
-      merged.set(sym, { decision: { ...d, symbol: sym }, source: "AI" });
+      const clampedLev = noLeverageMode ? 1 : Math.min(effectiveCeilingLev, Math.max(1, d.recommendedLeverage || effectiveCeilingLev));
+      merged.set(sym, { decision: { ...d, symbol: sym, recommendedLeverage: clampedLev }, source: "AI" });
     }
   }
   for (const s of allSnapshots) {
     const sym = s.symbol.toUpperCase();
     if (!merged.has(sym)) {
       merged.set(sym, {
-        decision: buildQuantCandidateFromSnapshot(s, futuresLeverage, minConfidence, minRiskRewardRatio),
+        decision: buildQuantCandidateFromSnapshot(s, effectiveCeilingLev, minConfidence, minRiskRewardRatio),
         source: "QUANT",
       });
     }
@@ -579,6 +595,7 @@ export function evaluateRankedCandidatesPipeline(params: {
       exactElig,
       filterMinNotional: f?.minNotional ?? exactElig.exchangeMinNotionalUsdt,
       filterMinQty: f?.minQty ?? exactElig.minQty,
+      filterStepSize: f?.stepSize ?? 0.001,
       signalScore,
     };
   });
@@ -614,7 +631,7 @@ export function evaluateRankedCandidatesPipeline(params: {
 
   const evaluated: RankedCandidateEvaluation[] = preliminary.map((item, idx) => {
     const rank = idx + 1;
-    const { decision, source, tech, exactElig, filterMinNotional, filterMinQty, signalScore } = item;
+    const { decision, source, snap, tech, exactElig, filterMinNotional, filterMinQty, filterStepSize, signalScore } = item;
 
     let riskRes: RiskValidationResult = {
       approved: false,
@@ -622,7 +639,7 @@ export function evaluateRankedCandidatesPipeline(params: {
       computedOrderNotionalUsdt: 0,
       computedQuantity: 0,
       riskRewardRatio: tech.rr,
-      effectiveLeverage: decision.recommendedLeverage || futuresLeverage,
+      effectiveLeverage: effectiveCeilingLev,
     };
 
     let status: CandidateStatus;
@@ -645,8 +662,11 @@ export function evaluateRankedCandidatesPipeline(params: {
         },
         {
           ...riskConfigBase,
+          futuresLeverage: effectiveCeilingLev,
+          noLeverageMode,
           minNotionalUsdt: filterMinNotional,
           minQty: filterMinQty,
+          stepSize: filterStepSize,
         },
         runtimeSnapshot,
         nowMs
@@ -675,7 +695,7 @@ export function evaluateRankedCandidatesPipeline(params: {
       takeProfit: decision.takeProfit,
       riskRewardRatio: tech.rr,
       positionFraction: decision.positionFraction,
-      recommendedLeverage: decision.recommendedLeverage || futuresLeverage,
+      recommendedLeverage: noLeverageMode ? 1 : decision.recommendedLeverage || effectiveCeilingLev,
       setupType: decision.setupType || "NONE",
       source,
       technicalValid: tech.technicalValid,
@@ -689,6 +709,17 @@ export function evaluateRankedCandidatesPipeline(params: {
         riskRes.computedOrderNotionalUsdt > 0
           ? riskRes.computedOrderNotionalUsdt
           : exactElig.maxAffordableNotionalUsdt,
+      computedOrderNotionalUsdt: riskRes.computedOrderNotionalUsdt,
+      computedQuantity: riskRes.computedQuantity,
+      minNotional: filterMinNotional,
+      minQty: filterMinQty,
+      stepSize: filterStepSize,
+      atrPct: snap?.atrPct,
+      adx14: snap?.adx14,
+      rsi14: snap?.rsi14,
+      trendBias: snap?.trendBias,
+      htfTrendBias: snap?.htfTrendBias,
+      fundingRatePct: snap?.fundingRatePct,
       riskApproved: riskRes.approved,
       riskReason: riskRes.reason,
       status,

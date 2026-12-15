@@ -44,6 +44,7 @@ export interface AiPromptContext {
   minRiskRewardRatio?: number;
   allowNoTrade: boolean;
   futuresLeverage?: number;
+  noLeverageMode?: boolean;
   scannedMarketsCount?: number;
   strategyRules?: StrategyRulePromptDto[];
   rejectedForEligibility?: string[];
@@ -566,11 +567,14 @@ export class GeminiAgentClient {
       throw new Error("Server GEMINI_API_KEY secret is not configured on Cloudflare Worker.");
     }
 
-    const maxLev = Math.min(20, Math.max(1, ctx.futuresLeverage || 5));
+    const maxLev = ctx.noLeverageMode ? 1 : Math.min(20, Math.max(1, ctx.futuresLeverage ?? 5));
     const minRr = Math.max(1.0, ctx.minRiskRewardRatio || 1.8);
     const hasCustomStrategies = Array.isArray(ctx.strategyRules) && ctx.strategyRules.length > 0;
     const systemPrompt = [
-      `You are the Autonomous AI Quant Engine for NEMOTRADE AI — an institutional Binance USD-M Perpetual Futures strategist (user max leverage ${maxLev}x).`,
+      `You are the Autonomous AI Quant Engine for NEMOTRADE AI — an institutional Binance USD-M Perpetual Futures strategist (user max leverage ${maxLev}x${ctx.noLeverageMode || maxLev === 1 ? " — NO LEVERAGE MODE" : ""}).`,
+      maxLev === 1
+        ? "- NO LEVERAGE MODE (1x) IS ACTIVE: recommendedLeverage MUST be strictly 1. Never escalate leverage."
+        : "",
       "Core Quant Playbook:",
       "- USD-M Perpetual Futures ONLY: output LONG (bullish: StopLoss < Entry < TakeProfit), SHORT (bearish: TakeProfit < Entry < StopLoss), HOLD, or NO_TRADE.",
       "- Multi-Market Selectivity: from all scanned markets, select ONLY the single highest-probability opportunity where 1h EMA 9/21/50 stack, 4h Higher-Timeframe trendBias (htfTrendBias), MACD momentum, VWAP side (vwapDistancePct), and quantScore align cleanly.",
@@ -657,11 +661,14 @@ export class GeminiAgentClient {
       throw new Error("Server GEMINI_API_KEY secret is not configured on Cloudflare Worker.");
     }
 
-    const maxLev = Math.min(20, Math.max(1, ctx.futuresLeverage || 5));
+    const maxLev = ctx.noLeverageMode ? 1 : Math.min(20, Math.max(1, ctx.futuresLeverage ?? 5));
     const minRr = Math.max(1.0, ctx.minRiskRewardRatio || 1.8);
     const hasCustomStrategies = Array.isArray(ctx.strategyRules) && ctx.strategyRules.length > 0;
     const systemPrompt = [
-      `You are the Autonomous Multi-Candidate AI Quant Engine for NEMOTRADE AI — an institutional Binance USD-M Perpetual Futures strategist (user max leverage ${maxLev}x).`,
+      `You are the Autonomous Multi-Candidate AI Quant Engine for NEMOTRADE AI — an institutional Binance USD-M Perpetual Futures strategist (user max leverage ${maxLev}x${ctx.noLeverageMode || maxLev === 1 ? " — NO LEVERAGE MODE" : ""}).`,
+      maxLev === 1
+        ? "- NO LEVERAGE MODE (1x) IS ACTIVE: recommendedLeverage MUST be strictly 1 for all candidates. Never increase leverage."
+        : "",
       "Core Quant Playbook:",
       "- Evaluate EVERY market in marketTelemetry independently — DO NOT stop after evaluating only one symbol.",
       "- Output a ranked `candidates` array (up to 8 entries) sorted in DESCENDING signal quality order (#1 best setup first).",

@@ -28,6 +28,7 @@ export interface EligibilityAccountConfig {
   availableUsdt: number;
   usedMarginUsdt: number;
   configuredLeverage: number;
+  noLeverageMode?: boolean;
   maxRiskPerTradePct: number;
   maxExposurePct: number;
   openSymbols: string[];
@@ -62,6 +63,7 @@ export interface EligibilityReport {
   availableUsdt: number;
   usedMarginUsdt: number;
   configuredLeverage: number;
+  noLeverageMode: boolean;
   maxRiskPerTradePct: number;
   maxExposurePct: number;
   totalChecked: number;
@@ -95,8 +97,11 @@ export function evaluateSymbolEligibility(
   const minQty = Math.max(0, Number.isFinite(sym.minQty) ? sym.minQty : 0);
   const stepSize = Math.max(0, Number.isFinite(sym.stepSize) ? sym.stepSize : 0.001);
   const symbolMaxLev = Math.min(125, Math.max(1, Math.round(sym.symbolMaxLeverage || 20)));
-  // Clamp DOWN only: never raise leverage above user's configured limit
-  const effectiveLeverage = Math.min(symbolMaxLev, Math.min(20, Math.max(1, Math.round(cfg.configuredLeverage || 5))));
+  // Clamp DOWN only: never raise leverage above user's configured limit; lock 1x in No Leverage Mode.
+  const effectiveLeverage = cfg.noLeverageMode
+    ? 1
+    : Math.min(symbolMaxLev, Math.min(20, Math.max(1, Math.round(cfg.configuredLeverage ?? 5))));
+  const levLabel = cfg.noLeverageMode ? "1x (No Leverage)" : `${effectiveLeverage}x`;
   const maxRiskPct = Math.min(50, Math.max(0.1, cfg.maxRiskPerTradePct || 1.5));
   const maxExpPct = Math.min(100, Math.max(5, cfg.maxExposurePct || 80));
   const availableUsdt = Math.max(0, Number.isFinite(cfg.availableUsdt) ? cfg.availableUsdt : 0);
@@ -163,26 +168,26 @@ export function evaluateSymbolEligibility(
   const shortfall = round2(Math.max(0, minRequiredCapitalUsdt - availableUsdt));
 
   let rejectionCode: EligibilityRejectionCode = "ELIGIBLE";
-  let rejectionReason = `Eligible: $${availableUsdt.toFixed(2)} >= min required $${minRequiredCapitalUsdt.toFixed(2)} USDT (${effectiveLeverage}x, min order $${effectiveMinNotionalUsdt.toFixed(2)}).`;
+  let rejectionReason = `Eligible: $${availableUsdt.toFixed(2)} >= min required $${minRequiredCapitalUsdt.toFixed(2)} USDT (${levLabel}, min order $${effectiveMinNotionalUsdt.toFixed(2)}).`;
 
   if (cfg.openSymbols.includes(symbol)) {
     rejectionCode = "ALREADY_OPEN";
     rejectionReason = `${symbol} skipped: active position already open (duplicate position guard).`;
   } else if (!liquidationSafe) {
     rejectionCode = "LIQUIDATION_SAFETY";
-    rejectionReason = `${symbol} skipped: est. stop ${(estimatedStopPct * 100).toFixed(2)}% exceeds ${(maxSafeStopPct * 100).toFixed(2)}% liquidation buffer at ${effectiveLeverage}x leverage.`;
+    rejectionReason = `${symbol} skipped: est. stop ${(estimatedStopPct * 100).toFixed(2)}% exceeds ${(maxSafeStopPct * 100).toFixed(2)}% liquidation buffer at ${levLabel} leverage.`;
   } else if (availableUsdt <= 0) {
     rejectionCode = "ZERO_BALANCE";
-    rejectionReason = `${symbol} rejected: available balance is $0.00 USDT; requires min $${minRequiredCapitalUsdt.toFixed(2)} USDT ($${effectiveMinNotionalUsdt.toFixed(2)} min notional at ${effectiveLeverage}x, ${maxRiskPct}% risk & fees).`;
+    rejectionReason = `${symbol} rejected: available balance is $0.00 USDT; requires min $${minRequiredCapitalUsdt.toFixed(2)} USDT ($${effectiveMinNotionalUsdt.toFixed(2)} min notional at ${levLabel}, ${maxRiskPct}% risk & fees).`;
   } else if (remainingWallet < minMarginPlusFeesUsdt) {
     rejectionCode = "MARGIN_AND_FEES";
-    rejectionReason = `${symbol} rejected: available $${remainingWallet.toFixed(2)} USDT cannot cover $${minMarginPlusFeesUsdt.toFixed(2)} margin+fees ($${minMarginUsdt.toFixed(2)} margin + $${estimatedFeesUsdt.toFixed(2)} fees for $${effectiveMinNotionalUsdt.toFixed(2)} min notional at ${effectiveLeverage}x). Min required: $${minRequiredCapitalUsdt.toFixed(2)} USDT.`;
+    rejectionReason = `${symbol} rejected: available $${remainingWallet.toFixed(2)} USDT cannot cover $${minMarginPlusFeesUsdt.toFixed(2)} margin+fees ($${minMarginUsdt.toFixed(2)} margin + $${estimatedFeesUsdt.toFixed(2)} fees for $${effectiveMinNotionalUsdt.toFixed(2)} min notional at ${levLabel}). Min required: $${minRequiredCapitalUsdt.toFixed(2)} USDT.`;
   } else if (availableUsdt + 1e-6 < minCapitalForExposureUsdt) {
     rejectionCode = "EXPOSURE_LIMIT";
     rejectionReason = `${symbol} rejected: ${maxExpPct.toFixed(0)}% max exposure caps notional at $${capByExposure.toFixed(2)} < $${effectiveMinNotionalUsdt.toFixed(2)} exchange min. Min required: $${minRequiredCapitalUsdt.toFixed(2)} USDT.`;
   } else if (availableUsdt + 1e-6 < minCapitalForRiskUsdt) {
     rejectionCode = "RISK_LIMIT";
-    rejectionReason = `${symbol} rejected: ${maxRiskPct.toFixed(2)}% risk limit with ${(estimatedStopPct * 100).toFixed(2)}% stop caps notional at $${capByRisk.toFixed(2)} < $${effectiveMinNotionalUsdt.toFixed(2)} exchange min. Min required: $${minRequiredCapitalUsdt.toFixed(2)} USDT (risk & ${effectiveLeverage}x leverage preserved).`;
+    rejectionReason = `${symbol} rejected: ${maxRiskPct.toFixed(2)}% risk limit with ${(estimatedStopPct * 100).toFixed(2)}% stop caps notional at $${capByRisk.toFixed(2)} < $${effectiveMinNotionalUsdt.toFixed(2)} exchange min. Min required: $${minRequiredCapitalUsdt.toFixed(2)} USDT (risk & ${levLabel} preserved).`;
   }
 
   return {
@@ -225,23 +230,27 @@ export function evaluateMarketEligibilityBatch(
   const cheapestOverall = sortedByCost[0];
   const cheapestEligible = [...eligible].sort((a, b) => a.minRequiredCapitalUsdt - b.minRequiredCapitalUsdt)[0];
 
+  const effectiveConfiguredLev = cfg.noLeverageMode ? 1 : Math.min(20, Math.max(1, Math.round(cfg.configuredLeverage ?? 5)));
+  const levDesc = cfg.noLeverageMode ? "1x (No Leverage)" : `${effectiveConfiguredLev}x`;
+
   let summaryReason: string;
   if (results.length === 0) {
     summaryReason = "No candidate markets provided for Minimum Order Eligibility Check.";
   } else if (eligible.length === 0) {
     const cheapestDesc = cheapestOverall
-      ? `Lowest requirement is ${cheapestOverall.symbol} ($${cheapestOverall.minRequiredCapitalUsdt.toFixed(2)} USDT for $${cheapestOverall.effectiveMinNotionalUsdt.toFixed(2)} min notional at ${cheapestOverall.effectiveLeverage}x / ${cfg.maxRiskPerTradePct}% risk).`
+      ? `Lowest requirement is ${cheapestOverall.symbol} ($${cheapestOverall.minRequiredCapitalUsdt.toFixed(2)} USDT for $${cheapestOverall.effectiveMinNotionalUsdt.toFixed(2)} min notional at ${levDesc} / ${cfg.maxRiskPerTradePct}% risk).`
       : "No market met exchange minimum notional and risk limits.";
-    summaryReason = `INSUFFICIENT BALANCE — TRADE SKIPPED: 0/${results.length} markets eligible with $${cfg.availableUsdt.toFixed(2)} USDT. ${cheapestDesc}`;
+    summaryReason = `INSUFFICIENT BALANCE — TRADE SKIPPED: 0/${results.length} markets eligible with $${cfg.availableUsdt.toFixed(2)} USDT at ${levDesc}. ${cheapestDesc}`;
   } else {
-    summaryReason = `${eligible.length}/${results.length} markets eligible at ${cfg.configuredLeverage}x • ${cfg.maxRiskPerTradePct}% risk (Avail $${cfg.availableUsdt.toFixed(2)} USDT${cheapestEligible ? `, min req from $${cheapestEligible.minRequiredCapitalUsdt.toFixed(2)} USDT on ${cheapestEligible.symbol}` : ""}).`;
+    summaryReason = `${eligible.length}/${results.length} markets eligible at ${levDesc} • ${cfg.maxRiskPerTradePct}% risk (Avail $${cfg.availableUsdt.toFixed(2)} USDT${cheapestEligible ? `, min req from $${cheapestEligible.minRequiredCapitalUsdt.toFixed(2)} USDT on ${cheapestEligible.symbol}` : ""}).`;
   }
 
   return {
     checkedAtMs: nowMs,
     availableUsdt: round2(cfg.availableUsdt),
     usedMarginUsdt: round2(cfg.usedMarginUsdt),
-    configuredLeverage: cfg.configuredLeverage,
+    configuredLeverage: effectiveConfiguredLev,
+    noLeverageMode: Boolean(cfg.noLeverageMode),
     maxRiskPerTradePct: cfg.maxRiskPerTradePct,
     maxExposurePct: cfg.maxExposurePct,
     totalChecked: results.length,

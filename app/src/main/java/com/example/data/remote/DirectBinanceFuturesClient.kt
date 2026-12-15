@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.max
@@ -33,7 +34,10 @@ class DirectBinanceFuturesClient {
     val minQty: Double,
     val maxQty: Double,
     val tickSize: Double,
-    val minNotional: Double
+    val minNotional: Double,
+    val contractType: String = "PERPETUAL",
+    val status: String = "TRADING",
+    val quoteAsset: String = "USDT"
   )
 
   private data class SymbolFilters(
@@ -824,10 +828,14 @@ class DirectBinanceFuturesClient {
     val parsed = HashMap<String, PublicSymbolFilterSummary>(symbols.length())
     for (i in 0 until symbols.length()) {
       val s = symbols.optJSONObject(i) ?: continue
-      val status = s.optString("status", "TRADING")
+      val status = s.optString("status", "TRADING").uppercase()
+      val contractType = s.optString("contractType", "").uppercase()
+      val quoteAsset = s.optString("quoteAsset", "").uppercase()
       if (status != "TRADING") continue
+      if (contractType.isNotBlank() && contractType != "PERPETUAL") continue
+      if (quoteAsset.isNotBlank() && quoteAsset != "USDT") continue
       val sym = s.optString("symbol").uppercase()
-      if (sym.isBlank()) continue
+      if (sym.isBlank() || !sym.endsWith("USDT") || sym.contains("_")) continue
       var stepSize = 0.001
       var minQty = 0.001
       var maxQty = 1_000_000.0
@@ -852,7 +860,17 @@ class DirectBinanceFuturesClient {
       }
       val entry = SymbolFilters(sym, stepSize, minQty, maxQty, tickSize, minNotional, now)
       symbolFilterCache["${normEnv}_$sym"] = entry
-      parsed[sym] = PublicSymbolFilterSummary(sym, stepSize, minQty, maxQty, tickSize, minNotional)
+      parsed[sym] = PublicSymbolFilterSummary(
+        symbol = sym,
+        stepSize = stepSize,
+        minQty = minQty,
+        maxQty = maxQty,
+        tickSize = tickSize,
+        minNotional = minNotional,
+        contractType = contractType.ifBlank { "PERPETUAL" },
+        status = status,
+        quoteAsset = quoteAsset.ifBlank { "USDT" }
+      )
     }
     if (parsed.size >= 10) {
       bulkExchangeInfoTimestampMs[normEnv] = now
@@ -981,7 +999,18 @@ class DirectBinanceFuturesClient {
     if (qty <= 0.0 && (req.notionalUsdt ?: 0.0) > 0.0) {
       if (refPrice > 0.0) qty = (req.notionalUsdt ?: 0.0) / refPrice
     }
-    val roundedQty = roundStep(qty, filters.stepSize)
+    var roundedQty = roundStep(qty, filters.stepSize)
+    if (!req.reduceOnly && refPrice > 0.0) {
+      val minNeededQty = max(filters.minQty, filters.minNotional / refPrice)
+      if (roundedQty < filters.minQty || roundedQty * refPrice < filters.minNotional) {
+        val bumpedQty = ceilStep(minNeededQty, filters.stepSize)
+        val bumpedNotional = bumpedQty * refPrice
+        val bumpedMargin = bumpedNotional / effectiveLev.coerceAtLeast(1)
+        if (bumpedQty <= filters.maxQty && account.availableBalance + 1e-6 >= bumpedMargin * 1.001) {
+          roundedQty = bumpedQty
+        }
+      }
+    }
     if (roundedQty < filters.minQty) {
       throw IllegalStateException(
         "INSUFFICIENT BALANCE — TRADE SKIPPED (Rounded qty $roundedQty below $cleanSym minQty ${filters.minQty})."
@@ -1126,9 +1155,19 @@ class DirectBinanceFuturesClient {
       }
 
       if (!slId.isNullOrBlank() || !tpId.isNullOrBlank()) {
-        val liveOpen = runCatching { getOpenOrders(apiKey, apiSecret, normEnv, cleanSym) }.getOrDefault(emptyList())
+        var liveOpen = runCatching { getOpenOrders(apiKey, apiSecret, normEnv, cleanSym) }.getOrDefault(emptyList())
         slVerified = !slId.isNullOrBlank() && liveOpen.any { it.orderId == slId || (it.type.contains("STOP", true) && !it.type.contains("TAKE_PROFIT", true)) }
         tpVerified = !tpId.isNullOrBlank() && liveOpen.any { it.orderId == tpId || it.type.contains("TAKE_PROFIT", true) }
+        if ((!slId.isNullOrBlank() && !slVerified) || (!tpId.isNullOrBlank() && !tpVerified)) {
+          delay(220L)
+          liveOpen = runCatching { getOpenOrders(apiKey, apiSecret, normEnv, cleanSym) }.getOrDefault(emptyList())
+          if (!slVerified && !slId.isNullOrBlank()) {
+            slVerified = liveOpen.any { it.orderId == slId || (it.type.contains("STOP", true) && !it.type.contains("TAKE_PROFIT", true)) }
+          }
+          if (!tpVerified && !tpId.isNullOrBlank()) {
+            tpVerified = liveOpen.any { it.orderId == tpId || it.type.contains("TAKE_PROFIT", true) }
+          }
+        }
       }
     }
 
@@ -1363,6 +1402,14 @@ class DirectBinanceFuturesClient {
       if (stepSize <= 0.0 || !value.isFinite()) return value
       val precision = max(0, (-log10(stepSize)).roundToInt())
       val stepped = floor(value / stepSize + 1e-9) * stepSize
+      val factor = Math.pow(10.0, precision.toDouble())
+      return kotlin.math.round(stepped * factor) / factor
+    }
+
+    fun ceilStep(value: Double, stepSize: Double): Double {
+      if (stepSize <= 0.0 || !value.isFinite() || value <= 0.0) return value
+      val precision = max(0, (-log10(stepSize)).roundToInt())
+      val stepped = ceil((value - 1e-12) / stepSize) * stepSize
       val factor = Math.pow(10.0, precision.toDouble())
       return kotlin.math.round(stepped * factor) / factor
     }

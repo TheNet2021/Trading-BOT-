@@ -196,7 +196,8 @@ class TradingRepository(
         "takeProfitDefaultPct" to config.takeProfitDefaultPct.coerceIn(0.5, 50.0),
         "stopSafetyPolicy" to config.stopSafetyPolicy,
         "marketCategory" to "FUTURES",
-        "futuresLeverage" to config.futuresLeverage.coerceIn(1L, 20L),
+        "futuresLeverage" to if (config.noLeverageMode) 1L else config.futuresLeverage.coerceIn(1L, 20L),
+        "noLeverageMode" to config.noLeverageMode,
         "futuresMarginType" to if (config.futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED",
         "watchlistPairs" to config.watchlistPairs.ifEmpty { listOf("BTCUSDT") }.take(15),
         "updatedAt" to FieldValue.serverTimestamp()

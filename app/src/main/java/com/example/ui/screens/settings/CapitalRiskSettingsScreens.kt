@@ -74,13 +74,17 @@ fun CapitalManagementScreen(
   onValidationError: (String) -> Unit,
   eligibilityReport: EligibilityReportDto? = null,
   isBusy: Boolean = false,
-  onCheckEligibility: () -> Unit = {}
+  onCheckEligibility: () -> Unit = {},
+  onToggleNoLeverageMode: (Boolean) -> Unit = {}
 ) {
   var allocationText by remember(tradingConfig.allocatedCapitalUsdt) {
     mutableStateOf(if (tradingConfig.allocatedCapitalUsdt <= 0.0) "0" else "%.2f".format(tradingConfig.allocatedCapitalUsdt).trimEnd('0').trimEnd('.'))
   }
   var maxExposurePct by remember(tradingConfig.maxExposurePct) { mutableFloatStateOf(tradingConfig.maxExposurePct.toFloat()) }
-  var futuresLeverage by remember(tradingConfig.futuresLeverage) { mutableStateOf(tradingConfig.futuresLeverage.toInt().coerceIn(1, 20)) }
+  var noLeverageMode by remember(tradingConfig.noLeverageMode) { mutableStateOf(tradingConfig.noLeverageMode) }
+  var futuresLeverage by remember(tradingConfig.futuresLeverage, tradingConfig.noLeverageMode) {
+    mutableStateOf(if (tradingConfig.noLeverageMode) 1 else tradingConfig.futuresLeverage.toInt().coerceIn(1, 20))
+  }
   var futuresMarginType by remember(tradingConfig.futuresMarginType) { mutableStateOf(if (tradingConfig.futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED") }
 
   LazyColumn(
@@ -155,7 +159,8 @@ fun CapitalManagementScreen(
                 allocatedCapitalUsdt = parsed.coerceIn(0.0, 10_000_000.0),
                 maxExposurePct = maxExposurePct.toDouble(),
                 marketCategory = "FUTURES",
-                futuresLeverage = futuresLeverage.toLong(),
+                noLeverageMode = noLeverageMode,
+                futuresLeverage = if (noLeverageMode) 1L else futuresLeverage.toLong(),
                 futuresMarginType = futuresMarginType
               )
             )
@@ -173,16 +178,45 @@ fun CapitalManagementScreen(
     }
 
     item {
-      TerminalCard {
+      TerminalCard(borderColor = if (noLeverageMode) ProfitEmerald.copy(alpha = 0.5f) else ElectricBlue.copy(alpha = 0.25f)) {
         Text("USD-M Futures Margin & Leverage Defaults", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-        Text("Default Margin Mode & Leverage (1x–20x)", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("No Leverage Mode (Strict 1x)", style = MaterialTheme.typography.titleSmall, color = if (noLeverageMode) ProfitEmerald else TextPrimary, fontWeight = FontWeight.Bold)
+            Text(
+              "Locks leverage strictly to 1x with zero automatic leverage increases across AI, eligibility, and Binance execution.",
+              style = MaterialTheme.typography.labelSmall,
+              color = TextSecondary
+            )
+          }
+          Switch(
+            checked = noLeverageMode,
+            onCheckedChange = { enabled ->
+              noLeverageMode = enabled
+              if (enabled) futuresLeverage = 1
+              onToggleNoLeverageMode(enabled)
+            },
+            modifier = Modifier.testTag("capital_no_leverage_switch")
+          )
+        }
+        Text("Default Margin Mode & Leverage (${if (noLeverageMode) "1x Locked" else "1x–20x"})", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           FilterChip(selected = futuresMarginType == "ISOLATED", onClick = { futuresMarginType = "ISOLATED" }, label = { Text("Isolated") })
           FilterChip(selected = futuresMarginType == "CROSSED", onClick = { futuresMarginType = "CROSSED" }, label = { Text("Cross") })
         }
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           listOf(1, 3, 5, 10, 20).forEach { lev ->
-            FilterChip(selected = futuresLeverage == lev, onClick = { futuresLeverage = lev }, label = { Text("${lev}x") })
+            FilterChip(
+              selected = (if (noLeverageMode) 1 else futuresLeverage) == lev,
+              enabled = !noLeverageMode || lev == 1,
+              onClick = { futuresLeverage = lev },
+              label = { Text("${lev}x") },
+              modifier = Modifier.testTag("capital_lev_chip_${lev}x")
+            )
           }
         }
         OutlinedButton(
@@ -190,7 +224,8 @@ fun CapitalManagementScreen(
             onSaveConfig(
               tradingConfig.copy(
                 marketCategory = "FUTURES",
-                futuresLeverage = futuresLeverage.toLong(),
+                noLeverageMode = noLeverageMode,
+                futuresLeverage = if (noLeverageMode) 1L else futuresLeverage.toLong(),
                 futuresMarginType = futuresMarginType
               )
             )

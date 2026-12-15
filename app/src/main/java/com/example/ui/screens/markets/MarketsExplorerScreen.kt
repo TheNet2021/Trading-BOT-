@@ -7,10 +7,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -24,11 +27,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +81,9 @@ fun MarketsExplorerScreen(
   var searchQuery by remember { mutableStateOf("") }
   var selectedTab by remember { mutableStateOf("ALL") }
   var sortBy by remember { mutableStateOf("VOL") }
+  var showAllMode by remember { mutableStateOf(false) }
+  var currentPage by remember { mutableIntStateOf(1) }
+  val pageSize = 50
   var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
   LaunchedEffect(Unit) {
@@ -85,11 +93,20 @@ fun MarketsExplorerScreen(
     }
   }
 
+  LaunchedEffect(searchQuery, selectedTab, sortBy, showAllMode) {
+    currentPage = 1
+  }
+
   // Merge WebSocket watchlist tickers + full Binance USD-M Futures explorer perpetuals without duplicates
   val combinedTickers = remember(tickers, explorerTickers) {
     val map = linkedMapOf<String, CachedTickerEntity>()
     tickers.forEach { map[it.symbol] = it }
-    explorerTickers.forEach { if (!map.containsKey(it.symbol)) map[it.symbol] = it }
+    explorerTickers.forEach { existing ->
+      val cur = map[existing.symbol]
+      if (cur == null || existing.updatedAtMs > cur.updatedAtMs) {
+        map[existing.symbol] = existing
+      }
+    }
     map.values.toList()
   }
 
@@ -113,6 +130,14 @@ fun MarketsExplorerScreen(
     }
   }
 
+  val totalPages = if (showAllMode || filtered.isEmpty()) 1 else ((filtered.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+  val safePage = currentPage.coerceIn(1, totalPages)
+  val pageStartIndex = if (showAllMode) 0 else (safePage - 1) * pageSize
+  val pagedItems = remember(filtered, showAllMode, safePage) {
+    if (showAllMode) filtered
+    else filtered.drop(pageStartIndex).take(pageSize)
+  }
+
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
@@ -124,17 +149,17 @@ fun MarketsExplorerScreen(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Column {
+        Column(modifier = Modifier.weight(1f)) {
           Text(strings.screenLiveMarkets, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
           Text(
-            "Binance USD-M Futures • $activeFeedHost (${combinedTickers.size} perpetuals)",
+            "Binance USD-M Futures • $activeFeedHost (${combinedTickers.size} TRADING perpetuals)",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary
           )
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
           LiveStreamPill(isWebSocketConnected, formatSyncAgeLabel(lastMarketSyncMs, nowMs))
-          IconButton(onClick = onRefreshMarkets, modifier = Modifier.testTag("refresh_markets_button")) {
+          IconButton(onClick = onRefreshMarkets, modifier = Modifier.size(48.dp).testTag("refresh_markets_button")) {
             Icon(Icons.Default.Refresh, contentDescription = "Refresh Markets", tint = ElectricBlue)
           }
         }
@@ -154,7 +179,7 @@ fun MarketsExplorerScreen(
         value = searchQuery,
         onValueChange = { searchQuery = it },
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-        placeholder = { Text("Search symbol (BTC, ETH, SOL, HOME...)") },
+        placeholder = { Text("Search all ${combinedTickers.size} pairs (BTC, TRX, HOME, SOL...)") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth().testTag("markets_search_input"),
         shape = RoundedCornerShape(14.dp)
@@ -185,6 +210,13 @@ fun MarketsExplorerScreen(
         listOf("VOL" to "24h Volume", "CHG" to "24h %", "PRICE" to "Last Price").forEach { (key, label) ->
           FilterChip(selected = sortBy == key, onClick = { sortBy = key }, label = { Text(label) })
         }
+        Spacer(Modifier.width(4.dp))
+        FilterChip(
+          selected = showAllMode,
+          onClick = { showAllMode = !showAllMode },
+          label = { Text(if (showAllMode) "All (${filtered.size})" else "50 / Page") },
+          modifier = Modifier.testTag("markets_pagination_mode_chip")
+        )
       }
     }
 
@@ -198,9 +230,37 @@ fun MarketsExplorerScreen(
         )
       }
     } else {
-      items(filtered, key = { it.symbol }) { ticker ->
+      item {
+        val rangeEnd = (pageStartIndex + pagedItems.size).coerceAtMost(filtered.size)
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            text = "Showing ${pageStartIndex + 1}–$rangeEnd of ${filtered.size} perpetuals",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextMuted
+          )
+          if (!showAllMode && totalPages > 1) {
+            Text(
+              text = "Page $safePage / $totalPages",
+              style = MaterialTheme.typography.labelSmall,
+              color = ElectricBlue,
+              fontWeight = FontWeight.SemiBold
+            )
+          }
+        }
+      }
+
+      items(pagedItems, key = { it.symbol }) { ticker ->
         val isFav = ticker.symbol in watchlistPairs
         val isPos = ticker.priceChangePercent >= 0
+        val volText = when {
+          ticker.quoteVolume >= 1_000_000.0 -> "$${"%.1f".format(ticker.quoteVolume / 1_000_000.0)}M"
+          ticker.quoteVolume >= 1_000.0 -> "$${"%.0f".format(ticker.quoteVolume / 1_000.0)}K"
+          else -> "$${"%.0f".format(ticker.quoteVolume)}"
+        }
         Row(
           modifier = Modifier
             .fillMaxWidth()
@@ -213,7 +273,7 @@ fun MarketsExplorerScreen(
           horizontalArrangement = Arrangement.SpaceBetween
         ) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            IconButton(onClick = { onToggleFavorite(ticker.symbol) }, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = { onToggleFavorite(ticker.symbol) }, modifier = Modifier.size(48.dp)) {
               Icon(
                 imageVector = if (isFav) Icons.Filled.Star else Icons.Outlined.StarBorder,
                 contentDescription = "Favorite ${ticker.symbol}",
@@ -224,18 +284,44 @@ fun MarketsExplorerScreen(
             Column {
               Text(ticker.symbol, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
               Text(
-                "Vol $${"%.1f".format(ticker.quoteVolume / 1_000_000.0)}M • H ${formatCryptoPrice(ticker.highPrice)}",
+                "Vol $volText • H ${formatCryptoPrice(ticker.highPrice)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted
               )
             }
           }
           Column(horizontalAlignment = Alignment.End) {
-            PriceFlashText(ticker.lastPrice, formatCryptoPrice(ticker.lastPrice), style = MaterialTheme.typography.titleMedium)
+            val pxLabel = if (ticker.lastPrice > 0.0) formatCryptoPrice(ticker.lastPrice) else "LISTED"
+            PriceFlashText(ticker.lastPrice, pxLabel, style = MaterialTheme.typography.titleMedium)
             StatusPill(
               text = "${if (isPos) "+" else ""}${"%.2f".format(ticker.priceChangePercent)}%",
               color = if (isPos) ProfitEmerald else LossCrimson
             )
+          }
+        }
+      }
+
+      if (!showAllMode && totalPages > 1) {
+        item {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            OutlinedButton(
+              onClick = { if (safePage > 1) currentPage = safePage - 1 },
+              enabled = safePage > 1,
+              modifier = Modifier.weight(1f).height(48.dp).testTag("markets_prev_page_btn")
+            ) {
+              Text("Prev Page")
+            }
+            OutlinedButton(
+              onClick = { if (safePage < totalPages) currentPage = safePage + 1 },
+              enabled = safePage < totalPages,
+              modifier = Modifier.weight(1f).height(48.dp).testTag("markets_next_page_btn")
+            ) {
+              Text("Next Page ($safePage/$totalPages)")
+            }
           }
         }
       }

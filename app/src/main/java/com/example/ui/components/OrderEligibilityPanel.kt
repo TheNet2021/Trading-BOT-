@@ -80,7 +80,8 @@ fun OrderEligibilityPanel(
         )
         Text(
           text = if (report != null) {
-            "${report.configuredLeverage}x • Risk ${"%.1f".format(report.maxRiskPerTradePct)}% • Exp ${report.maxExposurePct.toInt()}% • 0.10% Fee Guard"
+            val levTxt = if (report.noLeverageMode) "1x (No Leverage)" else "${report.configuredLeverage}x"
+            "$levTxt • Risk ${"%.1f".format(report.maxRiskPerTradePct)}% • Exp ${report.maxExposurePct.toInt()}% • 0.10% Fee Guard"
           } else {
             "Checks MIN_NOTIONAL, margin+fees, risk % & liquidation safety"
           },

@@ -1061,6 +1061,188 @@ class ExampleUnitTest {
       runCatching { server.close() }
     }
   }
+
+  @Test
+  fun `filterAndMergePerpetualMarkets dynamically includes all TRADING PERPETUAL USDT contracts including TRXUSDT and HOMEUSDT beyond 60`() {
+    val exchangeSymbols = (1..65).map { idx ->
+      com.example.data.remote.BinanceExchangeSymbolDto(
+        symbol = "PAIR${idx}USDT",
+        contractType = "PERPETUAL",
+        status = "TRADING",
+        quoteAsset = "USDT"
+      )
+    } + listOf(
+      com.example.data.remote.BinanceExchangeSymbolDto(
+        symbol = "TRXUSDT",
+        contractType = "PERPETUAL",
+        status = "TRADING",
+        quoteAsset = "USDT"
+      ),
+      com.example.data.remote.BinanceExchangeSymbolDto(
+        symbol = "HOMEUSDT",
+        contractType = "PERPETUAL",
+        status = "TRADING",
+        quoteAsset = "USDT"
+      ),
+      com.example.data.remote.BinanceExchangeSymbolDto(
+        symbol = "BTCUSDT_260626",
+        contractType = "CURRENT_QUARTER",
+        status = "TRADING",
+        quoteAsset = "USDT"
+      ),
+      com.example.data.remote.BinanceExchangeSymbolDto(
+        symbol = "OLDUSDT",
+        contractType = "PERPETUAL",
+        status = "SETTLING",
+        quoteAsset = "USDT"
+      ),
+      com.example.data.remote.BinanceExchangeSymbolDto(
+        symbol = "ETHBUSD",
+        contractType = "PERPETUAL",
+        status = "TRADING",
+        quoteAsset = "BUSD"
+      )
+    )
+
+    val tickers = (1..65).map { idx ->
+      com.example.data.remote.BinanceTicker24hDto(
+        symbol = "PAIR${idx}USDT",
+        lastPrice = (10.0 + idx).toString(),
+        priceChangePercent = "1.25",
+        quoteVolume = (5_000_000.0 + idx * 10_000.0).toString(),
+        highPrice = (11.0 + idx).toString(),
+        lowPrice = (9.0 + idx).toString()
+      )
+    } + listOf(
+      com.example.data.remote.BinanceTicker24hDto(
+        symbol = "TRXUSDT",
+        lastPrice = "0.245",
+        priceChangePercent = "2.10",
+        quoteVolume = "450000.0", // Below old $2M cutoff — must NOT be filtered out!
+        highPrice = "0.25",
+        lowPrice = "0.24"
+      ),
+      com.example.data.remote.BinanceTicker24hDto(
+        symbol = "HOMEUSDT",
+        lastPrice = "0.029",
+        priceChangePercent = "4.80",
+        quoteVolume = "180000.0", // Newly listed / low volume — must NOT be filtered out!
+        highPrice = "0.031",
+        lowPrice = "0.027"
+      ),
+      com.example.data.remote.BinanceTicker24hDto(
+        symbol = "BTCUSDT_260626",
+        lastPrice = "96000.0",
+        priceChangePercent = "1.0",
+        quoteVolume = "9000000.0",
+        highPrice = "97000.0",
+        lowPrice = "95000.0"
+      )
+    )
+
+    val merged = com.example.data.repository.MarketDataRepository.filterAndMergePerpetualMarkets(
+      exchangeSymbols = exchangeSymbols,
+      tickers = tickers,
+      nowMs = 1700000000000L
+    )
+
+    assertEquals(67, merged.size)
+    val symbols = merged.map { it.symbol }.toSet()
+    assertTrue(symbols.contains("TRXUSDT"))
+    assertTrue(symbols.contains("HOMEUSDT"))
+    assertFalse(symbols.contains("BTCUSDT_260626"))
+    assertFalse(symbols.contains("OLDUSDT"))
+    assertFalse(symbols.contains("ETHBUSD"))
+  }
+
+  @Test
+  fun `risk validator resolves conservative positionFraction up to effectiveMinNotional and enforces strict 1x in No Leverage Mode`() {
+    // 1. Small positionFraction (0.15) on $4.55 @ 5x: requested=$3.41 < $5, yet maxSafeNotional >= $5.00 -> must approve!
+    val smallFractionInput = com.example.domain.RiskEvaluationInput(
+      action = "LONG",
+      symbol = "TRXUSDT",
+      confidence = 0.78,
+      entryPrice = 0.25,
+      stopLoss = 0.245,
+      takeProfit = 0.262,
+      positionFraction = 0.15,
+      allocatedCapitalUsdt = 4.55,
+      usedCapitalUsdt = 0.0,
+      dailyPnlUsdt = 0.0,
+      openPositionsCount = 0,
+      openSymbols = emptyList(),
+      maxRiskPerTradePct = 3.0,
+      maxDailyLossPct = 5.0,
+      maxOpenPositions = 3,
+      maxExposurePct = 80.0,
+      minRiskRewardRatio = 1.5,
+      engineStatus = "RUNNING",
+      tradingMode = "LIVE",
+      liveModeUnlocked = true,
+      minConfidence = 0.65,
+      futuresLeverage = 5,
+      noLeverageMode = false,
+      minNotionalUsdt = 5.0,
+      minQty = 1.0,
+      stepSize = 1.0
+    )
+    val approvedSmallFrac = DeterministicRiskValidator.evaluate(smallFractionInput)
+    assertTrue("Expected approval when maxSafeNotional >= minNotional: ${approvedSmallFrac.reason}", approvedSmallFrac.approved)
+    assertTrue(approvedSmallFrac.notionalUsdt >= 5.0)
+    assertTrue(approvedSmallFrac.quantity >= 20.0)
+
+    // 2. Strict No Leverage Mode (1x): overrides futuresLeverage=10 down to 1x and skips $4.55 < $5.00 without auto-escalating leverage
+    val noLevTooSmall = DeterministicRiskValidator.evaluate(
+      smallFractionInput.copy(
+        futuresLeverage = 10,
+        noLeverageMode = true,
+        maxRiskPerTradePct = 10.0,
+        maxExposurePct = 100.0
+      )
+    )
+    assertFalse(noLevTooSmall.approved)
+    assertTrue(noLevTooSmall.reason.contains("1x (No Leverage Mode)"))
+
+    // 3. Strict No Leverage Mode (1x) approves cleanly when allocated capital >= $6.00
+    val noLevApproved = DeterministicRiskValidator.evaluate(
+      smallFractionInput.copy(
+        allocatedCapitalUsdt = 10.0,
+        futuresLeverage = 10,
+        noLeverageMode = true,
+        maxRiskPerTradePct = 3.0,
+        maxExposurePct = 80.0
+      )
+    )
+    assertTrue("Expected 1x No Leverage approval with $10 capital: ${noLevApproved.reason}", noLevApproved.approved)
+    assertTrue(noLevApproved.reason.contains("1x (No Leverage Mode)"))
+  }
+
+  @Test
+  fun `minimum order eligibility checker locks effectiveLeverage to 1x when noLeverageMode is enabled`() {
+    val trx = com.example.domain.SymbolEligibilityInput(
+      symbol = "TRXUSDT",
+      lastPrice = 0.25,
+      minNotional = 5.0,
+      minQty = 1.0,
+      stepSize = 1.0,
+      atrPct = 1.0
+    )
+    val report = com.example.domain.MinimumOrderEligibilityChecker.evaluateBatch(
+      candidates = listOf(trx),
+      cfg = com.example.domain.EligibilityAccountConfig(
+        availableUsdt = 4.55,
+        configuredLeverage = 10,
+        noLeverageMode = true,
+        maxRiskPerTradePct = 5.0,
+        maxExposurePct = 80.0
+      )
+    )
+    assertTrue(report.noLeverageMode)
+    assertEquals(1, report.configuredLeverage)
+    assertEquals(0, report.eligibleCount)
+    assertEquals(1, report.results.first().effectiveLeverage)
+    assertTrue(report.summaryReason.contains("1x (No Leverage)"))
+  }
 }
 
 

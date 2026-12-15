@@ -314,7 +314,7 @@ function parseClientSymbolFilters(
 ): Map<string, { minNotional: number; minQty: number; stepSize: number }> {
   const map = new Map<string, { minNotional: number; minQty: number; stepSize: number }>();
   if (!Array.isArray(raw)) return map;
-  for (const item of raw.slice(0, 40)) {
+  for (const item of raw.slice(0, 150)) {
     if (typeof item !== "object" || item === null) continue;
     const r = item as Record<string, unknown>;
     const sym = String(r.symbol || "").trim().toUpperCase();
@@ -359,6 +359,12 @@ function sanitizeEngineConfig(
         .filter((s) => /^[A-Z0-9]{4,16}$/.test(s))
         .slice(0, 15)
     : fallback.watchlistPairs;
+  const noLeverageMode =
+    raw.noLeverageMode !== undefined ? raw.noLeverageMode === true : Boolean(fallback.noLeverageMode);
+  const rawLev =
+    raw.futuresLeverage !== undefined
+      ? Math.min(20, Math.max(1, Math.round(Number(raw.futuresLeverage ?? 5))))
+      : fallback.futuresLeverage;
   return {
     userId: uid,
     tradingMode: mode,
@@ -367,10 +373,8 @@ function sanitizeEngineConfig(
       raw.allocatedCapitalUsdt !== undefined
         ? Math.max(0, Number(raw.allocatedCapitalUsdt || 0))
         : fallback.allocatedCapitalUsdt,
-    futuresLeverage:
-      raw.futuresLeverage !== undefined
-        ? Math.min(20, Math.max(1, Math.round(Number(raw.futuresLeverage || 5))))
-        : fallback.futuresLeverage,
+    futuresLeverage: noLeverageMode ? 1 : rawLev,
+    noLeverageMode,
     futuresMarginType:
       raw.futuresMarginType === "CROSSED"
         ? "CROSSED"
@@ -723,13 +727,17 @@ export async function runScheduledUserCycle(
           : liveAvailBalance
         : config.allocatedCapitalUsdt;
 
+    const cronNoLeverage = Boolean(config.noLeverageMode);
+    const cronEffectiveLev = cronNoLeverage ? 1 : Math.min(20, Math.max(1, Math.round(config.futuresLeverage || 5)));
+
     const pool = selectBroadScanPool(
       rankedLiquid.length > 0 ? rankedLiquid : allTickers,
       filtersRes,
       {
         availableUsdt: effectiveAvailForCheck,
         usedMarginUsdt: runtime.allocatedUsedUsdt,
-        configuredLeverage: config.futuresLeverage,
+        configuredLeverage: cronEffectiveLev,
+        noLeverageMode: cronNoLeverage,
         maxRiskPerTradePct: config.maxRiskPerTradePct,
         maxExposurePct: config.maxExposurePct,
         openSymbols,
@@ -770,7 +778,8 @@ export async function runScheduledUserCycle(
     const eligCfg = {
       availableUsdt: effectiveAvailForCheck,
       usedMarginUsdt: runtime.allocatedUsedUsdt,
-      configuredLeverage: config.futuresLeverage,
+      configuredLeverage: cronEffectiveLev,
+      noLeverageMode: cronNoLeverage,
       maxRiskPerTradePct: config.maxRiskPerTradePct,
       maxExposurePct: config.maxExposurePct,
       openSymbols,
@@ -875,7 +884,8 @@ export async function runScheduledUserCycle(
         minConfidence: config.minConfidence,
         minRiskRewardRatio: config.minRiskRewardRatio,
         allowNoTrade: config.allowNoTrade,
-        futuresLeverage: config.futuresLeverage,
+        futuresLeverage: cronEffectiveLev,
+        noLeverageMode: cronNoLeverage,
         scannedMarketsCount: allTickers.length,
         strategyRules: config.strategyRules,
         rejectedForEligibility,
@@ -901,7 +911,8 @@ export async function runScheduledUserCycle(
         tradingMode: mode,
         liveModeUnlocked: config.liveModeUnlocked,
         marketCategory: "FUTURES",
-        futuresLeverage: config.futuresLeverage,
+        futuresLeverage: cronEffectiveLev,
+        noLeverageMode: cronNoLeverage,
         maxRiskPerTradePct: config.maxRiskPerTradePct,
         maxDailyLossPct: config.maxDailyLossPct,
         maxOpenPositions: config.maxOpenPositions,
@@ -919,7 +930,8 @@ export async function runScheduledUserCycle(
       },
       minConfidence: config.minConfidence,
       minRiskRewardRatio: config.minRiskRewardRatio,
-      futuresLeverage: config.futuresLeverage,
+      futuresLeverage: cronEffectiveLev,
+      noLeverageMode: cronNoLeverage,
       nowMs: now,
     });
 
@@ -959,6 +971,7 @@ export async function runScheduledUserCycle(
       const f = filtersMap.get(cand.symbol.toUpperCase());
       const symMinNotional = f?.minNotional ?? 5.0;
       const symMinQty = f?.minQty ?? 0.0;
+      const symStepSize = f?.stepSize ?? 0.0;
       const candDecision: AiDecision = {
         action: cand.direction,
         symbol: cand.symbol,
@@ -968,7 +981,7 @@ export async function runScheduledUserCycle(
         takeProfit: cand.takeProfit,
         positionFraction: cand.positionFraction,
         setupType: cand.setupType,
-        recommendedLeverage: cand.recommendedLeverage,
+        recommendedLeverage: cronNoLeverage ? 1 : cand.recommendedLeverage,
         technicalSummary: cand.technicalSummary,
         reasoning: cand.reasoning,
         rejectedPairs: [],
@@ -980,7 +993,8 @@ export async function runScheduledUserCycle(
           tradingMode: mode,
           liveModeUnlocked: config.liveModeUnlocked,
           marketCategory: "FUTURES",
-          futuresLeverage: config.futuresLeverage,
+          futuresLeverage: cronEffectiveLev,
+          noLeverageMode: cronNoLeverage,
           maxRiskPerTradePct: config.maxRiskPerTradePct,
           maxDailyLossPct: config.maxDailyLossPct,
           maxOpenPositions: config.maxOpenPositions,
@@ -988,6 +1002,7 @@ export async function runScheduledUserCycle(
           minRiskRewardRatio: config.minRiskRewardRatio,
           minNotionalUsdt: symMinNotional,
           minQty: symMinQty,
+          stepSize: symStepSize,
           liveAvailableBalanceUsdt: liveAvailBalance,
         },
         {
@@ -1175,6 +1190,7 @@ export default {
         workerTokenConfigured: Boolean((env.WORKER_ACCESS_TOKEN || "").trim()),
         appCheckEnforced: env.ENFORCE_APP_CHECK === "true",
         timestamp: new Date().toISOString(),
+        serverTimestampMs: Date.now(),
       });
     }
 
@@ -1232,14 +1248,48 @@ export default {
               .split(",")
               .map((s) => s.trim().toUpperCase())
               .filter((s) => /^[A-Z0-9]{4,16}$/.test(s))
-              .slice(0, 25)
+              .slice(0, 100)
           : path === "/api/v1/markets/explorer"
           ? []
           : ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"];
         const binEnv: BinanceEnvironment =
           url.searchParams.get("env") === "TESTNET" ? "TESTNET" : "MAINNET";
-        const tickers = await binanceClient.getFutures24hTickers(symbols, binEnv);
-        return jsonResponse(request, env, 200, { market: "FUTURES", tickers });
+        const allTickers = await binanceClient.getFutures24hTickers(symbols, binEnv);
+        const search = (url.searchParams.get("search") || "").trim().toUpperCase();
+        const filtered = search
+          ? allTickers.filter((t) => t.symbol.includes(search))
+          : allTickers;
+        const offsetParam = Math.max(0, Number(url.searchParams.get("offset") || 0));
+        const rawLimit = Number(url.searchParams.get("limit") || 0);
+        const tickers =
+          rawLimit > 0
+            ? filtered.slice(offsetParam, offsetParam + Math.min(1000, Math.round(rawLimit)))
+            : filtered;
+        return jsonResponse(request, env, 200, {
+          market: "FUTURES",
+          contractType: "PERPETUAL",
+          totalCount: allTickers.length,
+          filteredCount: filtered.length,
+          offset: offsetParam,
+          limit: rawLimit > 0 ? rawLimit : filtered.length,
+          serverTimestampMs: Date.now(),
+          tickers,
+        });
+      }
+
+      if (method === "GET" && path === "/api/v1/markets/symbols") {
+        const binEnv: BinanceEnvironment =
+          url.searchParams.get("env") === "TESTNET" ? "TESTNET" : "MAINNET";
+        const symbols = await binanceClient.getTradableUsdtPerpetualSymbols(binEnv);
+        return jsonResponse(request, env, 200, {
+          market: "FUTURES",
+          contractType: "PERPETUAL",
+          status: "TRADING",
+          quoteAsset: "USDT",
+          totalCount: symbols.length,
+          serverTimestampMs: Date.now(),
+          symbols,
+        });
       }
 
       if (method === "GET" && path === "/api/v1/markets/klines") {
@@ -1830,7 +1880,8 @@ export default {
         const stopPrice = body.stopPrice !== undefined && Number(body.stopPrice) > 0 ? Number(body.stopPrice) : undefined;
         const stopLoss = body.stopLoss !== undefined && Number(body.stopLoss) > 0 ? Number(body.stopLoss) : undefined;
         const takeProfit = body.takeProfit !== undefined && Number(body.takeProfit) > 0 ? Number(body.takeProfit) : undefined;
-        const leverage = Math.min(20, Math.max(1, Math.round(Number(body.leverage || 5))));
+        const noLevMode = body.noLeverageMode === true;
+        const leverage = noLevMode ? 1 : Math.min(20, Math.max(1, Math.round(Number(body.leverage ?? 5))));
         const marginType = body.marginType === "CROSSED" ? "CROSSED" : "ISOLATED";
         const reduceOnly = body.reduceOnly === true;
         const positionSide =
@@ -2070,7 +2121,10 @@ export default {
             : ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
           const scanAllMarkets = body.scanAllMarkets !== false;
           const allocatedCapitalUsdt = Math.max(0, Number(body.allocatedCapitalUsdt || 0));
-          const futuresLeverage = Math.min(20, Math.max(1, Math.round(Number(body.futuresLeverage || 5))));
+          const noLeverageMode = body.noLeverageMode === true;
+          const futuresLeverage = noLeverageMode
+            ? 1
+            : Math.min(20, Math.max(1, Math.round(Number(body.futuresLeverage ?? 5))));
           const minRiskRewardRatio = Math.max(1.0, Number(body.minRiskRewardRatio || 1.5));
           const minConfidence = Math.min(0.99, Math.max(0.5, Number(body.minConfidence || 0.7)));
           const maxRiskPerTradePct = Number(body.maxRiskPerTradePct || 1.5);
@@ -2227,6 +2281,7 @@ export default {
                 availableUsdt: preCheckAvail,
                 usedMarginUsdt: runtime.allocatedUsedUsdt,
                 configuredLeverage: futuresLeverage,
+                noLeverageMode,
                 maxRiskPerTradePct,
                 maxExposurePct,
                 openSymbols: openPositionSymbols,
@@ -2292,6 +2347,7 @@ export default {
                 availableUsdt: prelimAvail,
                 usedMarginUsdt: runtime.allocatedUsedUsdt,
                 configuredLeverage: futuresLeverage,
+                noLeverageMode,
                 maxRiskPerTradePct,
                 maxExposurePct,
                 openSymbols: openPositionSymbols,
@@ -2379,6 +2435,7 @@ export default {
             availableUsdt: effectiveAvailForCheck,
             usedMarginUsdt: runtime.allocatedUsedUsdt,
             configuredLeverage: futuresLeverage,
+            noLeverageMode,
             maxRiskPerTradePct,
             maxExposurePct,
             openSymbols: openPositionSymbols,
@@ -2403,6 +2460,7 @@ export default {
             liveModeUnlocked: body.liveModeUnlocked === true,
             marketCategory: "FUTURES" as const,
             futuresLeverage,
+            noLeverageMode,
             maxRiskPerTradePct,
             maxDailyLossPct: Number(body.maxDailyLossPct || 5.0),
             maxOpenPositions: Number(body.maxOpenPositions || 4),
@@ -2435,6 +2493,7 @@ export default {
               minConfidence,
               minRiskRewardRatio,
               futuresLeverage,
+              noLeverageMode,
             });
             const fallbackSymbol =
               eligibilityReport.cheapestOverallSymbol || allEvaluatedSnaps[0]?.symbol || requestedSymbols[0] || "BTCUSDT";
@@ -2467,12 +2526,14 @@ export default {
               modelUsed: "eligibility-guard",
               computedNotionalUsdt: 0,
               effectiveLeverage: futuresLeverage,
+              noLeverageMode,
               scannedMarketsCount: scannedCount,
               deepAnalyzedCount: deepCount,
               eligibilityReport,
               rankedSelection: rankedZero.report,
               cycleDurationMs: stageTimingsMs.totalMs,
               stageTimingsMs,
+              serverTimestampMs: Date.now(),
             });
           }
 
@@ -2506,6 +2567,7 @@ export default {
             minRiskRewardRatio,
             allowNoTrade: body.allowNoTrade !== false,
             futuresLeverage,
+            noLeverageMode,
             scannedMarketsCount: scannedCount,
             strategyRules,
             rejectedForEligibility: rejectedReasons,
@@ -2546,6 +2608,7 @@ export default {
             minConfidence,
             minRiskRewardRatio,
             futuresLeverage,
+            noLeverageMode,
           });
 
           const decision = ranked.selectedDecision;
@@ -2567,12 +2630,14 @@ export default {
             modelUsed,
             computedNotionalUsdt: validation.computedOrderNotionalUsdt,
             effectiveLeverage: validation.effectiveLeverage,
+            noLeverageMode,
             scannedMarketsCount: scannedCount,
             deepAnalyzedCount: deepCount,
             eligibilityReport,
             rankedSelection: ranked.report,
             cycleDurationMs: stageTimingsMs.totalMs,
             stageTimingsMs,
+            serverTimestampMs: Date.now(),
           });
         } finally {
           cycleDeadline.cleanup();
@@ -2591,7 +2656,11 @@ export default {
             ? body.tradingMode
             : cfg.tradingMode;
         const envMode: BinanceEnvironment = requestedMode === "TESTNET" ? "TESTNET" : "MAINNET";
-        const futuresLeverage = Math.min(20, Math.max(1, Math.round(Number(body.futuresLeverage || cfg.futuresLeverage || 5))));
+        const noLeverageMode =
+          body.noLeverageMode !== undefined ? body.noLeverageMode === true : Boolean(cfg.noLeverageMode);
+        const futuresLeverage = noLeverageMode
+          ? 1
+          : Math.min(20, Math.max(1, Math.round(Number(body.futuresLeverage ?? cfg.futuresLeverage ?? 5))));
         const maxRiskPerTradePct = Math.max(0.1, Number(body.maxRiskPerTradePct || cfg.maxRiskPerTradePct || 1.5));
         const maxExposurePct = Math.max(5, Number(body.maxExposurePct || cfg.maxExposurePct || 80.0));
         const allocatedCapitalUsdt = Math.max(0, Number(body.allocatedCapitalUsdt ?? cfg.allocatedCapitalUsdt ?? 0));
@@ -2664,6 +2733,7 @@ export default {
             availableUsdt: effectiveAvail,
             usedMarginUsdt: runtime.allocatedUsedUsdt,
             configuredLeverage: futuresLeverage,
+            noLeverageMode,
             maxRiskPerTradePct,
             maxExposurePct,
             openSymbols,
@@ -2681,7 +2751,7 @@ export default {
         runtime.allocatedCapitalUsdt = savedCfg.allocatedCapitalUsdt;
         runtime.activeMode = savedCfg.tradingMode;
         await vault.saveEngineRuntime(runtime);
-        return jsonResponse(request, env, 200, { ok: true, config: savedCfg });
+        return jsonResponse(request, env, 200, { ok: true, config: savedCfg, serverTimestampMs: Date.now() });
       }
 
       if (method === "GET" && path === "/api/v1/engine/status") {
@@ -2698,6 +2768,7 @@ export default {
           trackedPositions,
           pendingNotifications,
           lastDiagnosticState,
+          serverTimestampMs: Date.now(),
         });
       }
 

@@ -699,6 +699,7 @@ private fun AuthenticatedAppShell(
                         backendUrl = backendUrl.ifBlank { profile.backendBaseUrl },
                         hasWorkerAuth = hasWorkerAuth,
                         hasLocalFallback = hasLocalBinanceCreds,
+                        workerHealthSummary = workerHealthSummary,
                         binanceBalances = binanceBalances,
                         diagnostics = binanceDiagnostics,
                         isBusy = isBusy,
@@ -707,6 +708,7 @@ private fun AuthenticatedAppShell(
                         onDisconnectBinance = { vm.disconnectBinance() },
                         onSyncBalances = { vm.syncBinanceBalances() },
                         onRunDiagnostics = { diagEnv -> vm.runBinanceDiagnostics(diagEnv) },
+                        onAutoVerifyDiagnostics = { vm.autoVerifyCloudflareIfNeeded(force = false) },
                         onOpenSettings = { navController.navigate("settings") }
                       )
                     }

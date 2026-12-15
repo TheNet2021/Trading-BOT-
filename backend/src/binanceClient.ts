@@ -624,61 +624,66 @@ export class BinanceFuturesClient {
     });
   }
 
-  async diagnoseConnectivity(env: BinanceEnvironment): Promise<BinanceDiagnosticHostResult[]> {
+  async diagnoseConnectivity(
+    env: BinanceEnvironment,
+    budget: RequestBudgetOptions = {}
+  ): Promise<BinanceDiagnosticHostResult[]> {
     const hosts = this.getFuturesHosts(env);
-    const results: BinanceDiagnosticHostResult[] = [];
-    for (const host of hosts) {
-      const start = Date.now();
-      try {
-        const res = await fetchWithTimeout(
-          `${host}/fapi/v1/time`,
-          {
-            headers: {
-              Accept: "application/json",
-            },
-          },
-          6000
-        );
-        const latencyMs = Date.now() - start;
-        const bodyText = await res.text();
-        let serverTimeDiffMs: number | null = null;
+    const probeTimeoutMs = Math.min(4_000, budget.timeoutMs ?? 4_000);
+    return Promise.all(
+      hosts.map(async (host): Promise<BinanceDiagnosticHostResult> => {
+        const start = Date.now();
         try {
-          const parsed = JSON.parse(bodyText) as { serverTime?: number };
-          if (typeof parsed.serverTime === "number") {
-            serverTimeDiffMs = parsed.serverTime - Date.now();
+          const res = await fetchWithTimeout(
+            `${host}/fapi/v1/time`,
+            {
+              headers: {
+                Accept: "application/json",
+              },
+            },
+            probeTimeoutMs,
+            budget.signal
+          );
+          const latencyMs = Date.now() - start;
+          const bodyText = await res.text();
+          let serverTimeDiffMs: number | null = null;
+          try {
+            const parsed = JSON.parse(bodyText) as { serverTime?: number };
+            if (typeof parsed.serverTime === "number") {
+              serverTimeDiffMs = parsed.serverTime - Date.now();
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
+          return {
+            host,
+            ok: res.ok,
+            httpStatus: res.status,
+            geoRestricted451: res.status === 451,
+            latencyMs,
+            serverTimeDiffMs,
+            detail:
+              res.status === 451
+                ? "HTTP 451: Binance Futures geo-restricted this Cloudflare edge location."
+                : res.status === 403
+                ? "HTTP 403: Binance Edge WAF blocked Cloudflare PoP egress IP."
+                : res.ok
+                ? "USD-M Futures reachable"
+                : `HTTP ${res.status}`,
+          };
+        } catch (err) {
+          return {
+            host,
+            ok: false,
+            httpStatus: 0,
+            geoRestricted451: false,
+            latencyMs: Date.now() - start,
+            serverTimeDiffMs: null,
+            detail: err instanceof Error ? err.message : "Network probe error",
+          };
         }
-        results.push({
-          host,
-          ok: res.ok,
-          httpStatus: res.status,
-          geoRestricted451: res.status === 451,
-          latencyMs,
-          serverTimeDiffMs,
-          detail:
-            res.status === 451
-              ? "HTTP 451: Binance Futures geo-restricted this Cloudflare edge location."
-              : res.status === 403
-              ? "HTTP 403: Binance Edge WAF blocked Cloudflare PoP egress IP."
-              : res.ok
-              ? "USD-M Futures reachable"
-              : `HTTP ${res.status}`,
-        });
-      } catch (err) {
-        results.push({
-          host,
-          ok: false,
-          httpStatus: 0,
-          geoRestricted451: false,
-          latencyMs: Date.now() - start,
-          serverTimeDiffMs: null,
-          detail: err instanceof Error ? err.message : "Network probe error",
-        });
-      }
-    }
-    return results;
+      })
+    );
   }
 
   async getPositionMode(

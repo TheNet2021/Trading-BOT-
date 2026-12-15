@@ -47,6 +47,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -140,6 +141,7 @@ fun BinanceConnectionScreen(
   backendUrl: String,
   hasWorkerAuth: Boolean = true,
   hasLocalFallback: Boolean = false,
+  workerHealthSummary: String? = null,
   binanceBalances: List<BinanceBalanceDto>,
   diagnostics: BinanceDiagnosticsResponse? = null,
   isBusy: Boolean,
@@ -148,6 +150,7 @@ fun BinanceConnectionScreen(
   onDisconnectBinance: () -> Unit,
   onSyncBalances: () -> Unit,
   onRunDiagnostics: (env: String) -> Unit = {},
+  onAutoVerifyDiagnostics: () -> Unit = {},
   onOpenSettings: () -> Unit
 ) {
   var apiKey by remember { mutableStateOf("") }
@@ -156,6 +159,10 @@ fun BinanceConnectionScreen(
     mutableStateOf(
       if (binanceStatus.connected && binanceStatus.environment == "TESTNET" && hasLocalFallback) "TESTNET" else "MAINNET"
     )
+  }
+
+  LaunchedEffect(backendUrl, hasWorkerAuth) {
+    onAutoVerifyDiagnostics()
   }
 
   LazyColumn(
@@ -246,6 +253,20 @@ fun BinanceConnectionScreen(
             },
             style = MaterialTheme.typography.labelMedium,
             color = WarningAmber
+          )
+        }
+        if (backendUrl.isNotBlank()) {
+          MetricKeyValueRow(
+            "Worker Endpoint",
+            backendUrl.removePrefix("https://"),
+            if (diagnostics?.checks?.any { it.key == "CLOUDFLARE_CONNECTED" && it.ok } == true) ProfitEmerald else ElectricBlue
+          )
+        }
+        if (!workerHealthSummary.isNullOrBlank()) {
+          Text(
+            workerHealthSummary,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (workerHealthSummary.contains("FAILED", true) || workerHealthSummary.contains("FAIL", true)) WarningAmber else ProfitEmerald
           )
         }
         if (diagnostics != null) {

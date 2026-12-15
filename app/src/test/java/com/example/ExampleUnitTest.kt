@@ -1004,6 +1004,63 @@ class ExampleUnitTest {
     assertFalse(rep.candidates[1].executionEligible)
     assertEquals("SELECTED", rep.candidates[2].status)
   }
+
+  @Test
+  fun `normalizeWorkerBaseUrl cleans user inputs and attaches X-Worker-Token header cleanly`() {
+    assertEquals(
+      "https://nemotrade-ai-worker.demo.workers.dev/",
+      com.example.data.remote.NetworkFactory.normalizeWorkerBaseUrl("https://nemotrade-ai-worker.demo.workers.dev/health")
+    )
+    assertEquals(
+      "https://nemotrade-ai-worker.demo.workers.dev/",
+      com.example.data.remote.NetworkFactory.normalizeWorkerBaseUrl("  nemotrade-ai-worker.demo.workers.dev/api/binance/diagnostics  ")
+    )
+    assertEquals(
+      null,
+      com.example.data.remote.NetworkFactory.normalizeWorkerBaseUrl("   ")
+    )
+    assertEquals(
+      null,
+      com.example.data.remote.NetworkFactory.normalizeWorkerBaseUrl("not a url")
+    )
+
+    // Verify X-Worker-Token is transmitted over the wire alongside Authorization
+    val capturedHeaders = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val server = java.net.ServerSocket(0)
+    val port = server.localPort
+    val thread = Thread {
+      server.accept().use { sock ->
+        val reader = sock.getInputStream().bufferedReader()
+        var line = reader.readLine()
+        while (!line.isNullOrEmpty()) {
+          capturedHeaders.add(line)
+          line = reader.readLine()
+        }
+        val body = """{"environment":"MAINNET","market":"FUTURES","cloudflareColo":"LHR","cloudflareCountry":"GB","tradingReachable":true,"geoRestrictedDetected":false,"overallReady":true,"summary":"10/10","checks":[],"hosts":[]}"""
+        val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body"
+        sock.getOutputStream().write(resp.toByteArray())
+        sock.getOutputStream().flush()
+      }
+      server.close()
+    }
+    thread.start()
+
+    try {
+      com.example.data.remote.NetworkFactory.setWorkerAccessToken("my-secret-worker-token")
+      val api = com.example.data.remote.NetworkFactory.createBackendApi("http://127.0.0.1:$port")
+      assertNotNull(api)
+      val res = kotlinx.coroutines.runBlocking {
+        api!!.runBinanceDiagnostics("Bearer firebase-jwt-placeholder", null, "MAINNET")
+      }
+      thread.join(2_000)
+      assertEquals("LHR", res.cloudflareColo)
+      assertTrue(capturedHeaders.any { it.equals("X-Worker-Token: my-secret-worker-token", ignoreCase = true) })
+      assertTrue(capturedHeaders.any { it.equals("Authorization: Bearer firebase-jwt-placeholder", ignoreCase = true) })
+    } finally {
+      com.example.data.remote.NetworkFactory.setWorkerAccessToken("")
+      runCatching { server.close() }
+    }
+  }
 }
 
 

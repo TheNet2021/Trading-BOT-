@@ -106,9 +106,13 @@ data class BackendHealthDto(
   val service: String = "",
   val market: String = "FUTURES",
   val runtime: String = "",
+  val colo: String = "",
   val model: String = "",
   val kvBound: Boolean = false,
-  val binanceSecretsConfigured: Boolean = false
+  val binanceSecretsConfigured: Boolean = false,
+  val geminiConfigured: Boolean = false,
+  val workerTokenConfigured: Boolean = false,
+  val appCheckEnforced: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -729,7 +733,9 @@ data class AiTestResponse(
   val ok: Boolean = false,
   val latencyMs: Long = 0L,
   val modelUsed: String = "",
-  val message: String = ""
+  val message: String = "",
+  val httpStatus: Int? = null,
+  val component: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1085,6 +1091,58 @@ object NetworkFactory {
     }
   }
 
+  @Volatile
+  private var workerAccessToken: String = ""
+
+  fun setWorkerAccessToken(token: String) {
+    workerAccessToken = token.trim()
+  }
+
+  fun normalizeWorkerBaseUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isBlank()) return null
+    val withScheme = when {
+      trimmed.startsWith("https://", ignoreCase = true) -> "https://" + trimmed.substring(8)
+      trimmed.startsWith("http://10.0.2.2", ignoreCase = true) -> trimmed
+      trimmed.startsWith("http://localhost", ignoreCase = true) -> trimmed
+      trimmed.startsWith("http://127.0.0.1", ignoreCase = true) -> trimmed
+      trimmed.startsWith("http://", ignoreCase = true) -> return null
+      trimmed.contains(".") && !trimmed.contains(" ") -> "https://$trimmed"
+      else -> return null
+    }
+    val parsed = runCatching { java.net.URI(withScheme) }.getOrNull() ?: return null
+    val host = parsed.host?.takeIf { it.isNotBlank() } ?: return null
+    val scheme = parsed.scheme?.lowercase() ?: return null
+    if (scheme != "https" && host != "10.0.2.2" && host != "localhost" && host != "127.0.0.1") {
+      return null
+    }
+    val portPart = if (parsed.port in 1..65535) ":${parsed.port}" else ""
+    // Strip accidentally pasted trailing paths such as /health or /api/...
+    val rawPath = (parsed.path ?: "").trim()
+    val cleanedPath = when {
+      rawPath.isBlank() || rawPath == "/" -> ""
+      rawPath == "/health" || rawPath.startsWith("/api/") || rawPath == "/api" -> ""
+      else -> rawPath.trimEnd('/')
+    }
+    return "$scheme://$host$portPart$cleanedPath/"
+  }
+
+  private val workerAuthInterceptor = Interceptor { chain ->
+    val req = chain.request()
+    val token = workerAccessToken
+    if (token.isBlank()) {
+      return@Interceptor chain.proceed(req)
+    }
+    val builder = req.newBuilder()
+    if (req.header("X-Worker-Token").isNullOrBlank()) {
+      builder.header("X-Worker-Token", token)
+    }
+    if (req.header("Authorization").isNullOrBlank() && !req.url.encodedPath.endsWith("/health")) {
+      builder.header("Authorization", "Bearer $token")
+    }
+    chain.proceed(builder.build())
+  }
+
   private val okHttp: OkHttpClient = OkHttpClient.Builder()
     .dns(ipv4FirstDns)
     .connectTimeout(5, TimeUnit.SECONDS)
@@ -1095,6 +1153,8 @@ object NetworkFactory {
     .addInterceptor(
       HttpLoggingInterceptor().apply {
         level = HttpLoggingInterceptor.Level.BASIC
+        redactHeader("Authorization")
+        redactHeader("X-Worker-Token")
       }
     )
     .build()
@@ -1107,9 +1167,26 @@ object NetworkFactory {
         path.endsWith("/api/v1/ai/vision") ||
         path.endsWith("/api/v1/ai/chat") ||
         path.endsWith("/api/v1/analytics/walk-forward")
-    val readMs = if (isSlowAiEndpoint) 28_000 else 12_000
+    val isDiagnosticOrTestEndpoint =
+      path.endsWith("/api/binance/diagnostics") ||
+        path.endsWith("/api/v1/diagnostics") ||
+        path.endsWith("/api/v1/ai/test-connection") ||
+        path.endsWith("/api/v1/ai/test") ||
+        path.endsWith("/api/v1/binance/connect") ||
+        path.endsWith("/api/v1/binance/balances") ||
+        path.endsWith("/api/binance/balances") ||
+        path.endsWith("/api/binance/account")
+    val readMs = when {
+      isSlowAiEndpoint -> 28_000
+      isDiagnosticOrTestEndpoint -> 22_000
+      else -> 12_000
+    }
     val writeMs = if (isSlowAiEndpoint) 15_000 else 10_000
-    val callSec = if (isSlowAiEndpoint) 32L else 16L
+    val callSec = when {
+      isSlowAiEndpoint -> 32L
+      isDiagnosticOrTestEndpoint -> 26L
+      else -> 16L
+    }
     runCatching { chain.call().timeout().timeout(callSec, TimeUnit.SECONDS) }
     chain
       .withConnectTimeout(5_000, TimeUnit.MILLISECONDS)
@@ -1123,10 +1200,13 @@ object NetworkFactory {
     .connectTimeout(5, TimeUnit.SECONDS)
     .readTimeout(12, TimeUnit.SECONDS)
     .writeTimeout(10, TimeUnit.SECONDS)
+    .addInterceptor(workerAuthInterceptor)
     .addInterceptor(endpointTimeoutInterceptor)
     .addInterceptor(
       HttpLoggingInterceptor().apply {
         level = HttpLoggingInterceptor.Level.BASIC
+        redactHeader("Authorization")
+        redactHeader("X-Worker-Token")
       }
     )
     .build()
@@ -1151,8 +1231,7 @@ object NetworkFactory {
   }
 
   fun createBackendApi(baseUrl: String): NemotradeBackendApi? {
-    val clean = baseUrl.trim().let { if (it.endsWith("/")) it else "$it/" }
-    if (!clean.startsWith("https://") && !clean.startsWith("http://10.0.2.2")) return null
+    val clean = normalizeWorkerBaseUrl(baseUrl) ?: return null
     return Retrofit.Builder()
       .baseUrl(clean)
       .client(backendOkHttp)

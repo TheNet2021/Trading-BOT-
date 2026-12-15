@@ -340,13 +340,21 @@ class TradingViewModel(
   private var walletSyncJob: Job? = null
   private var activeCycleJob: Job? = null
   private val analysisCycleMutex = Mutex()
+  private val diagnosticsVerifyMutex = Mutex()
   @Volatile private var isStartingEngine = false
+  @Volatile private var lastAutoVerifiedSignature: String = ""
+  @Volatile private var lastAutoVerifiedAtMs: Long = 0L
   private val trackedLivePositions = mutableMapOf<String, TrackedLivePositionMeta>()
   private val recentlyClosedLiveKeys = mutableMapOf<String, Long>()
   private val lastKeepTrackingAdjustMs = mutableMapOf<String, Long>()
   private val ackedWorkerNotificationIds = mutableSetOf<String>()
 
   init {
+    viewModelScope.launch {
+      prefsStore.workerTokenFlow.collect { token ->
+        NetworkFactory.setWorkerAccessToken(token)
+      }
+    }
     viewModelScope.launch {
       val user = if (AutonomousAiAgent.isFirebaseAiAvailable()) {
         try { Firebase.auth.currentUser } catch (_: Exception) { null }
@@ -446,11 +454,16 @@ class TradingViewModel(
   private fun observeBinanceWalletSync() {
     viewModelScope.launch {
       combine(backendUrlState, profileState, workerTokenState) { url, prof, token ->
-        val cleanUrl = url.ifBlank { (prof as? UiState.Success)?.data?.backendBaseUrl.orEmpty() }.trim()
+        val rawUrl = url.ifBlank { (prof as? UiState.Success)?.data?.backendBaseUrl.orEmpty() }.trim()
+        val cleanUrl = NetworkFactory.normalizeWorkerBaseUrl(rawUrl)?.trimEnd('/') ?: rawUrl
         cleanUrl to token.trim()
-      }.distinctUntilChanged().collect { (cleanUrl, _) ->
+      }.distinctUntilChanged().collect { (cleanUrl, cleanToken) ->
+        NetworkFactory.setWorkerAccessToken(cleanToken)
         if (cleanUrl.isNotBlank()) {
           syncWorkerBinanceStatusInternal()
+          if (cleanToken.isNotBlank() || !LocalPinSession.isLocalUser(currentUserId)) {
+            autoVerifyCloudflareIfNeeded(force = false)
+          }
         }
       }
     }
@@ -792,15 +805,20 @@ class TradingViewModel(
   }
 
   private suspend fun authTokens(): Pair<String, String?> {
+    val workerToken = workerTokenState.value.trim().ifBlank { prefsStore.workerTokenFlow.first().trim() }
+    if (workerToken.isNotBlank()) {
+      NetworkFactory.setWorkerAccessToken(workerToken)
+    }
     val user = if (AutonomousAiAgent.isFirebaseAiAvailable()) {
       try { Firebase.auth.currentUser } catch (_: Exception) { null }
     } else null
     if (user != null) {
-      val idToken = user.getIdToken(false).await()?.token ?: throw IllegalStateException("Not authenticated")
-      val appCheckToken = try { FirebaseAppCheck.getInstance().getAppCheckToken(false).await().token } catch (_: Exception) { null }
-      return "Bearer $idToken" to appCheckToken
+      val idToken = try { user.getIdToken(false).await()?.token } catch (_: Exception) { null }
+      if (!idToken.isNullOrBlank()) {
+        val appCheckToken = try { FirebaseAppCheck.getInstance().getAppCheckToken(false).await().token } catch (_: Exception) { null }
+        return "Bearer $idToken" to appCheckToken
+      }
     }
-    val workerToken = workerTokenState.value.trim().ifBlank { prefsStore.workerTokenFlow.first().trim() }
     if (workerToken.isNotBlank()) {
       return "Bearer $workerToken" to null
     }
@@ -810,8 +828,10 @@ class TradingViewModel(
     throw IllegalStateException("Sign in with Google or set Worker Access Token in Settings.")
   }
 
-  private fun currentBackendUrl(): String =
-    backendUrlState.value.ifBlank { (profileState.value as? UiState.Success)?.data?.backendBaseUrl.orEmpty() }
+  private fun currentBackendUrl(): String {
+    val raw = backendUrlState.value.ifBlank { (profileState.value as? UiState.Success)?.data?.backendBaseUrl.orEmpty() }
+    return NetworkFactory.normalizeWorkerBaseUrl(raw)?.trimEnd('/') ?: raw.trim()
+  }
 
   private suspend fun backendFallbackPair(): Pair<NemotradeBackendApi, Pair<String, String?>>? {
     val api = NetworkFactory.createBackendApi(currentBackendUrl()) ?: return null
@@ -1028,28 +1048,93 @@ class TradingViewModel(
     _liveActivityFeed.value = (listOf(ev) + _liveActivityFeed.value).take(40)
   }
   fun saveBackendUrl(url: String) = viewModelScope.launch {
-    prefsStore.setBackendUrl(url.trim()); tradingRepo.updateUserSettings(currentUserId, backendBaseUrl = url.trim()); _actionBanner.value = "Cloudflare Worker URL saved."
+    val trimmed = url.trim()
+    if (trimmed.isBlank()) {
+      prefsStore.setBackendUrl("")
+      tradingRepo.updateUserSettings(currentUserId, backendBaseUrl = "")
+      _workerHealthSummary.value = null
+      _actionBanner.value = "Cloudflare Worker URL cleared."
+      return@launch
+    }
+    val normalized = NetworkFactory.normalizeWorkerBaseUrl(trimmed)?.trimEnd('/')
+    if (normalized == null) {
+      Log.w("TradingVM", "Rejected invalid Worker URL input: $trimmed")
+      _actionBanner.value = "Invalid Worker URL. Enter HTTPS endpoint (e.g. https://nemotrade-ai-worker.<name>.workers.dev)."
+      return@launch
+    }
+    prefsStore.setBackendUrl(normalized)
+    tradingRepo.updateUserSettings(currentUserId, backendBaseUrl = normalized)
+    _actionBanner.value = "Cloudflare Worker URL saved ($normalized). Verifying connection..."
+    lastAutoVerifiedSignature = ""
+    autoVerifyCloudflareIfNeeded(force = true)
   }
+
   fun saveWorkerToken(token: String) = viewModelScope.launch {
     val clean = token.trim()
+    NetworkFactory.setWorkerAccessToken(clean)
     prefsStore.setWorkerToken(clean)
     if (clean.isNotBlank() && currentBackendUrl().isNotBlank()) {
       syncWorkerBinanceStatusInternal()
+      lastAutoVerifiedSignature = ""
+      autoVerifyCloudflareIfNeeded(force = true)
     }
-    _actionBanner.value = if (clean.isBlank()) "Worker Access Token cleared." else "Worker Access Token saved securely."
+    _actionBanner.value = if (clean.isBlank()) "Worker Access Token cleared." else "Worker Access Token saved securely. Verifying Worker..."
   }
+
+  fun autoVerifyCloudflareIfNeeded(force: Boolean = false) = viewModelScope.launch {
+    val url = currentBackendUrl()
+    if (url.isBlank()) return@launch
+    val token = workerTokenState.value.trim().ifBlank { prefsStore.workerTokenFlow.first().trim() }
+    val sig = "$url|$token"
+    val now = System.currentTimeMillis()
+    if (!force && sig == lastAutoVerifiedSignature && (now - lastAutoVerifiedAtMs) < 30_000L && _binanceDiagnostics.value != null) {
+      return@launch
+    }
+    if (diagnosticsVerifyMutex.isLocked) return@launch
+    diagnosticsVerifyMutex.withPermitOrTry(
+      onRun = {
+        lastAutoVerifiedSignature = sig
+        lastAutoVerifiedAtMs = System.currentTimeMillis()
+        testBackendHealthInternal(showBanner = false)
+        runBinanceDiagnosticsInternal(requestedEnv = null, showBanner = false)
+      }
+    )
+  }
+
+  private suspend inline fun Mutex.withPermitOrTry(crossinline onRun: suspend () -> Unit) {
+    if (tryLock()) {
+      try {
+        onRun()
+      } finally {
+        unlock()
+      }
+    }
+  }
+
   fun testBackendHealth() = viewModelScope.launch {
     _isBusy.value = true
     try {
-      val api = NetworkFactory.createBackendApi(currentBackendUrl()) ?: run {
+      testBackendHealthInternal(showBanner = true)
+    } finally {
+      _isBusy.value = false
+    }
+  }
+
+  private suspend fun testBackendHealthInternal(showBanner: Boolean) {
+    try {
+      val cleanUrl = currentBackendUrl()
+      val api = NetworkFactory.createBackendApi(cleanUrl) ?: run {
         _workerHealthSummary.value = "Invalid URL. Must start with https:// (e.g. https://nemotrade-ai-worker.<name>.workers.dev)."
-        _actionBanner.value = "Enter a valid HTTPS Cloudflare Worker URL."
-        return@launch
+        if (showBanner) _actionBanner.value = "Enter a valid HTTPS Cloudflare Worker URL."
+        return
       }
       val health = api.getHealth()
+      Log.i("TradingVM", "Worker /health OK: colo=${health.colo}, gemini=${health.geminiConfigured}, tokenSet=${health.workerTokenConfigured}, kv=${health.kvBound}")
+      var authOk = false
       val authDiag = try {
         val (b, ac) = authTokens()
         val st = api.getBinanceStatus(b, ac)
+        authOk = true
         val mapped = BinanceStatus(
           userId = currentUserId,
           connected = st.connected,
@@ -1068,23 +1153,62 @@ class TradingViewModel(
         }
         "Auth=OK (${if (st.connected) "Futures=${st.environment}" else "Binance=Unlinked"})"
       } catch (authErr: Exception) {
+        Log.w("TradingVM", "Worker auth probe failed during health check: ${authErr.message}")
         "Auth=FAILED (${formatNetworkThrowable(authErr)})"
       }
-      val summary = "OK (${health.runtime.ifBlank { health.service }}) | KV=${if (health.kvBound) "Bound" else "Off"} | Secrets=${if (health.binanceSecretsConfigured) "Set" else "Unset"} | $authDiag"
-      _workerHealthSummary.value = summary
-      _actionBanner.value = if (authDiag.startsWith("Auth=OK")) {
-        "Worker & Auth OK (${health.model})"
+
+      val aiDiag = if (authOk) {
+        try {
+          val (b, ac) = authTokens()
+          val aiRes = api.testAiAgent(b, ac)
+          val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
+          val model = aiRes.modelUsed.ifBlank { AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId) }
+          tradingRepo.updateAiConfig(
+            currentUserId,
+            aiCfg.copy(
+              modelId = model,
+              endpointHost = "cloudflare-worker",
+              connectionStatus = if (aiRes.ok) "CONNECTED" else "ERROR",
+              lastLatencyMs = aiRes.latencyMs
+            )
+          )
+          if (aiRes.ok) "Gemini=OK ($model ${aiRes.latencyMs}ms)" else "Gemini=FAIL (${aiRes.message})"
+        } catch (aiErr: Exception) {
+          Log.w("TradingVM", "Worker Gemini AI probe failed during health check: ${aiErr.message}")
+          "Gemini=FAIL (${formatNetworkThrowable(aiErr)})"
+        }
       } else {
-        "Worker reachable, $authDiag"
+        if (health.geminiConfigured) "Gemini=AuthBlocked" else "Gemini=NoSecret"
+      }
+
+      val coloSuffix = health.colo.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
+      val summary = "OK (${health.runtime.ifBlank { health.service }}$coloSuffix) | KV=${if (health.kvBound) "Bound" else "Off"} | $authDiag | $aiDiag"
+      _workerHealthSummary.value = summary
+      if (showBanner) {
+        _actionBanner.value = when {
+          authOk && aiDiag.startsWith("Gemini=OK") -> "Cloudflare Worker, Auth & Gemini AI OK (${health.model})"
+          authOk -> "Worker & Auth OK, $aiDiag"
+          else -> "Worker reachable, $authDiag"
+        }
       }
     } catch (e: Exception) {
       val msg = formatNetworkThrowable(e)
+      Log.e("TradingVM", "Worker /health failed: $msg", e)
       _workerHealthSummary.value = "Health check failed: $msg"
-      _actionBanner.value = msg
-    } finally { _isBusy.value = false }
+      if (showBanner) _actionBanner.value = msg
+    }
   }
+
   fun runBinanceDiagnostics(requestedEnv: String? = null) = viewModelScope.launch {
     _isBusy.value = true
+    try {
+      runBinanceDiagnosticsInternal(requestedEnv = requestedEnv, showBanner = true)
+    } finally {
+      _isBusy.value = false
+    }
+  }
+
+  private suspend fun runBinanceDiagnosticsInternal(requestedEnv: String? = null, showBanner: Boolean = true) {
     try {
       val cfg = (tradingConfigState.value as? UiState.Success)?.data
       val statusObj = (binanceStatusState.value as? UiState.Success)?.data
@@ -1098,14 +1222,42 @@ class TradingViewModel(
         cfg?.tradingMode == "LIVE" -> "MAINNET"
         else -> "TESTNET"
       }
-      val api = NetworkFactory.createBackendApi(currentBackendUrl())
-      val workerDiag = if (api != null) {
-        runCatching {
-          val (b, ac) = authTokens()
-          api.runBinanceDiagnostics(b, ac, binEnv)
-        }.getOrNull()
-      } else null
+
+      val cleanUrl = currentBackendUrl()
+      val api = NetworkFactory.createBackendApi(cleanUrl)
+      var workerDiag: BinanceDiagnosticsResponse? = null
+      var workerDiagError: Throwable? = null
+      var workerAuthPair: Pair<String, String?>? = null
+
+      if (api != null) {
+        try {
+          val tokens = authTokens()
+          workerAuthPair = tokens
+          workerDiag = api.runBinanceDiagnostics(tokens.first, tokens.second, binEnv)
+          Log.i("TradingVM", "Worker diagnostics succeeded: colo=${workerDiag.cloudflareColo}, summary=${workerDiag.summary}")
+        } catch (e: Exception) {
+          workerDiagError = e
+          Log.e("TradingVM", "Worker /api/binance/diagnostics failed for $cleanUrl: ${formatNetworkThrowable(e)}", e)
+        }
+      } else {
+        Log.w("TradingVM", "Worker URL missing or invalid during diagnostics: '$cleanUrl'")
+      }
+
       val deviceDiag = directBinanceClient.diagnoseConnectivity(binEnv)
+
+      val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
+      if (workerDiag != null && workerDiag.checks.isNotEmpty()) {
+        val workerGemini = workerDiag.checks.find { it.key == "GEMINI_CONNECTED" }
+        if (workerGemini != null) {
+          tradingRepo.updateAiConfig(
+            currentUserId,
+            aiCfg.copy(
+              endpointHost = "cloudflare-worker",
+              connectionStatus = if (workerGemini.ok) "CONNECTED" else "ERROR"
+            )
+          )
+        }
+      }
 
       val synthesizedChecks: List<DiagnosticCheckDto> = if (workerDiag != null && workerDiag.checks.isNotEmpty()) {
         workerDiag.checks.map { chk ->
@@ -1132,8 +1284,128 @@ class TradingViewModel(
           }
         }
       } else {
-        val aiCfg = (aiConfigState.value as? UiState.Success)?.data
-        val geminiOk = aiCfg?.connectionStatus == "CONNECTED" || AutonomousAiAgent.isFirebaseAiAvailable()
+        // Worker diagnostics endpoint failed or Worker URL is unset — probe /health & /api/v1/ai/test-connection
+        // so we can surface exact root causes rather than a generic unreachable error.
+        val healthProbe = if (api != null) runCatching { api.getHealth() } else null
+        val healthOk = healthProbe?.getOrNull()
+        val healthErr = healthProbe?.exceptionOrNull()
+
+        val diagHttpCode = (workerDiagError as? retrofit2.HttpException)?.code() ?: 0
+        val workerErrText = workerDiagError?.let { formatNetworkThrowable(it) }.orEmpty()
+
+        val cfStatus: String
+        val cfMessage: String
+        val cfAction: String
+        val cfHttp: Int
+
+        when {
+          cleanUrl.isBlank() -> {
+            cfStatus = "FAIL"
+            cfHttp = 0
+            cfMessage = "Cloudflare Worker URL is empty in App Settings."
+            cfAction = "Open App Settings and save your HTTPS Worker URL (e.g. https://nemotrade-ai-worker.<name>.workers.dev)."
+          }
+          api == null -> {
+            cfStatus = "FAIL"
+            cfHttp = 0
+            cfMessage = "Invalid Cloudflare Worker URL: '$cleanUrl'."
+            cfAction = "Ensure Worker URL starts with https:// in App Settings."
+          }
+          healthOk == null -> {
+            cfStatus = "FAIL"
+            cfHttp = (healthErr as? retrofit2.HttpException)?.code() ?: 0
+            val causeStr = healthErr?.let { formatNetworkThrowable(it) } ?: workerErrText
+            cfMessage = "Worker unreachable at $cleanUrl: $causeStr"
+            cfAction = "Verify Worker URL spelling, internet/VPN connectivity, and Cloudflare deployment."
+          }
+          workerAuthPair == null -> {
+            cfStatus = "FAIL"
+            cfHttp = 401
+            cfMessage = "Worker /health OK (${healthOk.colo.ifBlank { "EDGE" }}), but Android auth missing: $workerErrText"
+            cfAction = "Set Worker Access Token in App Settings matching Cloudflare WORKER_ACCESS_TOKEN secret."
+          }
+          diagHttpCode == 401 || diagHttpCode == 403 -> {
+            cfStatus = "FAIL"
+            cfHttp = diagHttpCode
+            cfMessage = "Worker reachable (${healthOk.colo.ifBlank { "EDGE" }}), auth rejected: $workerErrText"
+            cfAction = "Update Worker Access Token in App Settings to match Cloudflare WORKER_ACCESS_TOKEN secret."
+          }
+          diagHttpCode == 404 -> {
+            cfStatus = "FAIL"
+            cfHttp = 404
+            cfMessage = "Worker reachable (${healthOk.colo.ifBlank { "EDGE" }}), but /api/binance/diagnostics returned HTTP 404 (outdated Worker deployment)."
+            cfAction = "Redeploy backend/src/worker.ts via 'npx wrangler deploy' in backend/."
+          }
+          else -> {
+            cfStatus = "FAIL"
+            cfHttp = diagHttpCode
+            cfMessage = "Worker /health OK (${healthOk.colo.ifBlank { "EDGE" }}), diagnostics failed: $workerErrText"
+            cfAction = "Check Cloudflare Worker logs or redeploy latest Worker build."
+          }
+        }
+
+        // Real Gemini probe fallback when Worker /health succeeded & auth exists, or Firebase AI Logic is available
+        var geminiOk = AutonomousAiAgent.isFirebaseAiAvailable()
+        var geminiStatus = if (geminiOk) "PASS" else "FAIL"
+        var geminiHttp = if (geminiOk) 200 else 0
+        var geminiComponent = "GEMINI_AI_ENGINE"
+        var geminiMsg = ""
+        var geminiAction = "Test AI in AI Agent Config."
+
+        if (geminiOk) {
+          val fbRes = runCatching { aiAgent.verifyConnectivity(aiCfg.modelId) }.getOrNull()
+          geminiOk = fbRes?.ok == true
+          geminiStatus = if (geminiOk) "PASS" else "FAIL"
+          geminiHttp = if (geminiOk) 200 else 502
+          geminiMsg = fbRes?.message ?: "Firebase AI Logic check failed."
+          geminiAction = if (geminiOk) "Ready" else "Verify Firebase AI Logic setup or Worker GEMINI_API_KEY."
+        } else if (api != null && workerAuthPair != null && healthOk != null) {
+          val aiAttempt = runCatching { api.testAiAgent(workerAuthPair.first, workerAuthPair.second) }
+          val aiRes = aiAttempt.getOrNull()
+          val aiErr = aiAttempt.exceptionOrNull()
+          if (aiRes != null && aiRes.ok) {
+            val model = aiRes.modelUsed.ifBlank { AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId) }
+            tradingRepo.updateAiConfig(
+              currentUserId,
+              aiCfg.copy(
+                modelId = model,
+                endpointHost = "cloudflare-worker",
+                connectionStatus = "CONNECTED",
+                lastLatencyMs = aiRes.latencyMs
+              )
+            )
+            geminiOk = true
+            geminiStatus = "PASS"
+            geminiHttp = 200
+            geminiComponent = aiRes.component ?: "GEMINI_AI_ENGINE"
+            geminiMsg = aiRes.message.ifBlank { "Connected to $model (${aiRes.latencyMs}ms)" }
+            geminiAction = "Ready"
+          } else {
+            geminiOk = false
+            geminiStatus = "FAIL"
+            geminiHttp = aiRes?.httpStatus ?: (aiErr as? retrofit2.HttpException)?.code() ?: 502
+            geminiComponent = aiRes?.component ?: "GEMINI_AI_ERROR"
+            geminiMsg = aiRes?.message?.takeIf { it.isNotBlank() }
+              ?: aiErr?.let { formatNetworkThrowable(it) }
+              ?: "Gemini AI connectivity failed."
+            geminiAction = if (healthOk.geminiConfigured) {
+              "Check GEMINI_API_KEY validity and model quota in Cloudflare Worker Secrets."
+            } else {
+              "Add GEMINI_API_KEY secret in Cloudflare Worker Dashboard -> Settings -> Variables & Secrets."
+            }
+            tradingRepo.updateAiConfig(currentUserId, aiCfg.copy(connectionStatus = "ERROR"))
+          }
+        } else {
+          geminiOk = aiCfg.connectionStatus == "CONNECTED"
+          geminiStatus = if (geminiOk) "PASS" else "WARN"
+          geminiMsg = when {
+            geminiOk -> "Gemini AI previously verified (${aiCfg.modelId})."
+            cfStatus == "FAIL" -> "Waiting for Cloudflare Worker connection: $cfMessage"
+            else -> "Configure Worker URL + Token + GEMINI_API_KEY secret."
+          }
+          geminiAction = cfAction
+        }
+
         val hasDeviceAuth = localCreds != null && (_futuresAccount.value != null || statusObj?.connected == true)
         val availBal = _futuresAccount.value?.availableBalance ?: realBinanceFreeUsdt.value
         val openPositions = _futuresAccount.value?.positions.orEmpty()
@@ -1143,8 +1415,8 @@ class TradingViewModel(
         val slOk = hasOpenOrders.any { it.type.contains("STOP", true) && !it.type.contains("TAKE_PROFIT", true) }
         val tpOk = hasOpenOrders.any { it.type.contains("TAKE_PROFIT", true) }
         listOf(
-          DiagnosticCheckDto("GEMINI_CONNECTED", "GEMINI_CONNECTED", geminiOk, if (geminiOk) "PASS" else "WARN", "GEMINI_AI_ENGINE", if (geminiOk) 200 else 0, null, if (geminiOk) "Gemini AI connected." else "Configure Worker URL + Token or test AI Agent.", "Test AI in AI Agent Config."),
-          DiagnosticCheckDto("CLOUDFLARE_CONNECTED", "CLOUDFLARE_CONNECTED", workerDiag != null, if (workerDiag != null) "PASS" else "FAIL", "CLOUDFLARE_WORKER", if (workerDiag != null) 200 else 0, null, if (workerDiag != null) "Cloudflare Worker reachable." else "Worker diagnostics endpoint unreachable from device.", "Verify Worker URL & Worker Access Token in Settings."),
+          DiagnosticCheckDto("GEMINI_CONNECTED", "GEMINI_CONNECTED", geminiOk, geminiStatus, geminiComponent, geminiHttp, null, geminiMsg, geminiAction),
+          DiagnosticCheckDto("CLOUDFLARE_CONNECTED", "CLOUDFLARE_CONNECTED", false, cfStatus, "CLOUDFLARE_WORKER", cfHttp, null, cfMessage, cfAction),
           DiagnosticCheckDto("BINANCE_AUTHENTICATED", "BINANCE_AUTHENTICATED", hasDeviceAuth, if (hasDeviceAuth) "PASS" else "FAIL", "BINANCE_AUTH", if (hasDeviceAuth) 200 else 0, null, if (hasDeviceAuth) "Authenticated via Device Keystore ($binEnv)." else "No verified Binance session.", "Save API Key & Secret in Binance Connection."),
           DiagnosticCheckDto("FUTURES_PERMISSION_ENABLED", "FUTURES_PERMISSION_ENABLED", hasDeviceAuth, if (hasDeviceAuth) "PASS" else "FAIL", "BINANCE_FUTURES_PERMISSIONS", if (hasDeviceAuth) 200 else 0, null, if (hasDeviceAuth) "USD-M Futures verified on device." else "Pending Binance verification.", "Enable Futures permission and disable withdrawals."),
           DiagnosticCheckDto("ACCOUNT_BALANCE_SYNCED", "ACCOUNT_BALANCE_SYNCED", _futuresAccount.value != null, if (_futuresAccount.value != null) "PASS" else "WARN", "BINANCE_FUTURES_ACCOUNT", if (_futuresAccount.value != null) 200 else 0, null, "Available Futures margin: $${"%.4f".format(availBal)} USDT.", "Tap Sync Futures Balances."),
@@ -1159,7 +1431,7 @@ class TradingViewModel(
       val merged = if (workerDiag != null) {
         workerDiag.copy(
           tradingReachable = workerDiag.tradingReachable || deviceDiag.tradingReachable,
-          overallReady = synthesizedChecks.count { it.status == "FAIL" && it.key in setOf("GEMINI_CONNECTED", "BINANCE_AUTHENTICATED") } == 0,
+          overallReady = synthesizedChecks.count { it.status == "FAIL" && it.key in setOf("GEMINI_CONNECTED", "BINANCE_AUTHENTICATED", "CLOUDFLARE_CONNECTED") } == 0,
           summary = "${synthesizedChecks.count { it.status == "PASS" }}/10 PASS • ${synthesizedChecks.count { it.status == "WARN" }} WARN",
           checks = synthesizedChecks,
           hosts = workerDiag.hosts + deviceDiag.hosts
@@ -1172,19 +1444,28 @@ class TradingViewModel(
         )
       }
       _binanceDiagnostics.value = merged
-      _actionBanner.value = when {
-        workerDiag == null ->
-          "Device Probe: ${merged.summary}"
-        workerDiag.tradingReachable ->
-          "Worker (${workerDiag.cloudflareColo}) & Device: ${merged.summary}"
-        deviceDiag.tradingReachable ->
-          "Worker (${workerDiag.cloudflareColo}) Edge-blocked, Device Direct READY (${merged.summary})."
-        else ->
-          "Diagnostics (${workerDiag.cloudflareColo}/${workerDiag.cloudflareCountry}): ${merged.summary}"
+      val cfCheck = synthesizedChecks.find { it.key == "CLOUDFLARE_CONNECTED" }
+      val gemCheck = synthesizedChecks.find { it.key == "GEMINI_CONNECTED" }
+      if (workerDiag != null && cfCheck != null) {
+        _workerHealthSummary.value = "${cfCheck.status}: ${cfCheck.message} | Gemini=${gemCheck?.status ?: "?"}"
+      }
+      if (showBanner) {
+        _actionBanner.value = when {
+          workerDiag == null && cfCheck != null ->
+            "Cloudflare ${cfCheck.status}: ${cfCheck.message}"
+          workerDiag?.tradingReachable == true ->
+            "Worker (${workerDiag.cloudflareColo}) & Device: ${merged.summary}"
+          deviceDiag.tradingReachable && workerDiag != null ->
+            "Worker (${workerDiag.cloudflareColo}) Edge-blocked, Device Direct READY (${merged.summary})."
+          else ->
+            "Diagnostics (${workerDiag?.cloudflareColo ?: "DEVICE"}): ${merged.summary}"
+        }
       }
     } catch (e: Exception) {
-      _actionBanner.value = formatNetworkThrowable(e)
-    } finally { _isBusy.value = false }
+      val errMsg = formatNetworkThrowable(e)
+      Log.e("TradingVM", "runBinanceDiagnosticsInternal crashed: $errMsg", e)
+      if (showBanner) _actionBanner.value = errMsg
+    }
   }
   fun setLiveModeUnlocked(unlocked: Boolean) = viewModelScope.launch {
     tradingRepo.updateUserSettings(currentUserId, liveModeUnlocked = unlocked)

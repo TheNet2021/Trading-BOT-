@@ -2570,8 +2570,106 @@ test("Binance Futures Testnet scheduled cycle skips NO_TRADE #1, executes #2 SOL
   }
 });
 
+test("Worker CORS preflight, X-Worker-Token auth, /api/v1/ai/test, and fast /api/binance/diagnostics", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/fapi/v1/time")) {
+      return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+    }
+    if (url.includes("generativelanguage.googleapis.com")) {
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"status":"ready"}' }] } }] }),
+        { status: 200 }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
 
+  try {
+    const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key" });
 
+    // 1. OPTIONS CORS preflight must include X-Worker-Token
+    const preflight = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/diagnostics", {
+        method: "OPTIONS",
+        headers: { Origin: "https://nemotrade.example.com" },
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(preflight.status, 204);
+    assert.ok((preflight.headers.get("Access-Control-Allow-Headers") || "").includes("X-Worker-Token"));
 
+    // 2. /health exposes readiness flags cleanly
+    const healthRes = await worker.fetch(new Request("https://worker.example.dev/health"), env, dummyCtx);
+    assert.equal(healthRes.status, 200);
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
+    assert.equal(healthJson.geminiConfigured, true);
+    assert.equal(healthJson.workerTokenConfigured, true);
 
+    // 3. Wrong X-Worker-Token returns structured 401
+    const badAuth = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/diagnostics?env=MAINNET", {
+        headers: { "X-Worker-Token": "wrong-token" },
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(badAuth.status, 401);
+    const badAuthJson = (await badAuth.json()) as { component?: string; recommendedAction?: string };
+    assert.equal(badAuthJson.component, "WORKER_AUTH");
+    assert.ok(badAuthJson.recommendedAction);
 
+    // 4. Valid X-Worker-Token reaches /api/binance/diagnostics with PASS for CLOUDFLARE_CONNECTED & GEMINI_CONNECTED
+    const diagRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/binance/diagnostics?env=MAINNET", {
+        headers: { "X-Worker-Token": "test-worker-secret-token" },
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(diagRes.status, 200);
+    const diagJson = (await diagRes.json()) as {
+      environment: string;
+      checks: Array<{ key: string; status: string; ok: boolean; httpStatus: number }>;
+    };
+    assert.equal(diagJson.environment, "MAINNET");
+    assert.equal(diagJson.checks.find((c) => c.key === "CLOUDFLARE_CONNECTED")?.status, "PASS");
+    assert.equal(diagJson.checks.find((c) => c.key === "GEMINI_CONNECTED")?.status, "PASS");
+    assert.equal(diagJson.checks.find((c) => c.key === "MARKET_DATA_CONNECTED")?.status, "PASS");
+
+    // 5. /api/v1/ai/test alias works alongside /api/v1/ai/test-connection
+    const aiTestRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/test", {
+        method: "POST",
+        headers: { Authorization: "Bearer test-worker-secret-token" },
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(aiTestRes.status, 200);
+    const aiTestJson = (await aiTestRes.json()) as { ok: boolean; modelUsed: string };
+    assert.equal(aiTestJson.ok, true);
+    assert.ok(aiTestJson.modelUsed.length > 0);
+
+    // 6. Missing GEMINI_API_KEY surfaces real FAIL on GEMINI_CONNECTED while Worker itself still PASSES
+    const noGeminiEnv = makeEnv({ GEMINI_API_KEY: "" });
+    const noGeminiDiag = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/diagnostics?env=MAINNET", {
+        headers: { "X-Worker-Token": "test-worker-secret-token" },
+      }),
+      noGeminiEnv,
+      dummyCtx
+    );
+    assert.equal(noGeminiDiag.status, 200);
+    const noGeminiJson = (await noGeminiDiag.json()) as {
+      checks: Array<{ key: string; status: string; component: string }>;
+    };
+    assert.equal(noGeminiJson.checks.find((c) => c.key === "CLOUDFLARE_CONNECTED")?.status, "PASS");
+    assert.equal(noGeminiJson.checks.find((c) => c.key === "GEMINI_CONNECTED")?.status, "FAIL");
+    assert.equal(noGeminiJson.checks.find((c) => c.key === "GEMINI_CONNECTED")?.component, "GEMINI_API_KEY_MISSING");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

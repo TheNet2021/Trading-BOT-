@@ -408,7 +408,9 @@ export class GeminiAgentClient {
     throw lastError instanceof Error ? lastError : new Error("Gemini AI request failed across all fallback models.");
   }
 
-  async testConnectivity(): Promise<{
+  async testConnectivity(
+    budgetOpts: { deadlineMs?: number; signal?: AbortSignal } = {}
+  ): Promise<{
     ok: boolean;
     latencyMs: number;
     modelUsed?: string;
@@ -432,7 +434,13 @@ export class GeminiAgentClient {
         'Respond strictly with valid JSON: {"status":"ready"}',
         "Confirm institutional USD-M Futures quantitative agent readiness.",
         0.0,
-        256
+        128,
+        "application/json",
+        [],
+        {
+          deadlineMs: budgetOpts.deadlineMs ?? 9_000,
+          signal: budgetOpts.signal,
+        }
       );
       return {
         ok: true,
@@ -440,7 +448,7 @@ export class GeminiAgentClient {
         modelUsed: result.modelUsed,
         httpStatus: 200,
         component: "GEMINI_AI_ENGINE",
-        message: `Connected to ${result.modelUsed}`,
+        message: `Connected to ${result.modelUsed} (${result.latencyMs}ms)`,
       };
     } catch (err) {
       const httpStatus =
@@ -455,13 +463,21 @@ export class GeminiAgentClient {
           : err instanceof GeminiUpstreamError
           ? err.component
           : "GEMINI_AI_ERROR";
+      const message = err instanceof Error ? err.message : "Network error contacting Gemini AI Agent";
+      console.error("[NEMOTRADE][GEMINI] Connectivity test failed", {
+        model: this.primaryModel,
+        httpStatus,
+        component,
+        latencyMs: Date.now() - start,
+        message,
+      });
       return {
         ok: false,
         latencyMs: Date.now() - start,
         modelUsed: this.primaryModel,
         httpStatus,
         component,
-        message: err instanceof Error ? err.message : "Network error contacting Gemini AI Agent",
+        message,
       };
     }
   }

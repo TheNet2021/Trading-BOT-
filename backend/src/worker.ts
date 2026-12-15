@@ -59,10 +59,12 @@ function buildSecurityHeaders(request: Request, env: WorkerEnv): Record<string, 
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
   };
-  if (origin && allowed.includes(origin)) {
-    headers["Access-Control-Allow-Origin"] = origin;
+  if (origin && (allowed.includes(origin) || allowed.includes("*"))) {
+    headers["Access-Control-Allow-Origin"] = allowed.includes("*") ? "*" : origin;
     headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS";
-    headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-Firebase-AppCheck, X-Worker-Token";
+    headers["Access-Control-Allow-Headers"] =
+      "Authorization, Content-Type, Accept, X-Firebase-AppCheck, X-Worker-Token";
+    headers["Access-Control-Max-Age"] = "86400";
     headers["Vary"] = "Origin";
   }
   return headers;
@@ -88,7 +90,7 @@ function isOriginAllowed(request: Request, env: WorkerEnv): boolean {
   const origin = request.headers.get("Origin");
   if (!origin) return true;
   const allowed = parseAllowedOrigins(env);
-  return allowed.includes(origin);
+  return allowed.includes("*") || allowed.includes(origin);
 }
 
 async function readJsonBody(request: Request, maxBytes = 128 * 1024): Promise<Record<string, unknown>> {
@@ -1143,7 +1145,14 @@ export default {
     const method = request.method.toUpperCase();
 
     if (!isOriginAllowed(request, env)) {
-      return jsonResponse(request, env, 403, { error: "Origin not allowed by CORS policy." });
+      console.warn("[NEMOTRADE][CORS] Rejected disallowed Origin", {
+        path,
+        origin: request.headers.get("Origin"),
+      });
+      return jsonResponse(request, env, 403, {
+        error: "Origin not allowed by CORS policy.",
+        component: "CLOUDFLARE_CORS",
+      });
     }
 
     if (method === "OPTIONS") {
@@ -1152,15 +1161,19 @@ export default {
 
     // Public Health Check
     if (method === "GET" && path === "/health") {
+      const colo = (request as Request & { cf?: { colo?: string } }).cf?.colo || "EDGE";
       return jsonResponse(request, env, 200, {
         status: "ok",
         service: "nemotrade-ai-usd-m-futures-worker",
         market: "FUTURES",
         runtime: "cloudflare-workers-free",
+        colo,
         model: GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen"),
         kvBound: Boolean(env.NEMOTRADE_KV),
         binanceSecretsConfigured: Boolean(env.BINANCE_API_KEY && env.BINANCE_API_SECRET),
         geminiConfigured: Boolean(env.GEMINI_API_KEY),
+        workerTokenConfigured: Boolean((env.WORKER_ACCESS_TOKEN || "").trim()),
+        appCheckEnforced: env.ENFORCE_APP_CHECK === "true",
         timestamp: new Date().toISOString(),
       });
     }
@@ -1189,9 +1202,21 @@ export default {
       const auth = await authenticateRequest(request, env);
       uid = auth.uid;
     } catch (err) {
+      const detail = err instanceof Error ? err.message : "Authentication failed";
+      console.warn("[NEMOTRADE][AUTH] Request rejected", {
+        method,
+        path,
+        hasAuthorization: Boolean(request.headers.get("Authorization")),
+        hasWorkerTokenHeader: Boolean(request.headers.get("X-Worker-Token")),
+        hasAppCheckHeader: Boolean(request.headers.get("X-Firebase-AppCheck")),
+        detail,
+      });
       return jsonResponse(request, env, 401, {
         error: "Unauthorized",
-        detail: err instanceof Error ? err.message : "Authentication failed",
+        detail,
+        component: "WORKER_AUTH",
+        recommendedAction:
+          "Verify Settings -> Worker Access Token matches Cloudflare WORKER_ACCESS_TOKEN secret (or re-sign in with Google).",
       });
     }
 
@@ -1262,251 +1287,302 @@ export default {
 
       // --- 10-Point Structured Diagnostics ---
       if (method === "GET" && (path === "/api/binance/diagnostics" || path === "/api/v1/diagnostics")) {
-        const creds = await vault.getCredentials(uid);
-        const requestedEnv = url.searchParams.get("env");
-        const binEnv: BinanceEnvironment =
-          requestedEnv === "TESTNET"
-            ? "TESTNET"
-            : requestedEnv === "MAINNET"
-            ? "MAINNET"
-            : creds?.environment || "MAINNET";
+        const diagStartMs = Date.now();
+        const diagDeadline = linkAbortSignals(11_500);
+        try {
+          const creds = await vault.getCredentials(uid);
+          const requestedEnv = url.searchParams.get("env");
+          const binEnv: BinanceEnvironment =
+            requestedEnv === "TESTNET"
+              ? "TESTNET"
+              : requestedEnv === "MAINNET"
+              ? "MAINNET"
+              : creds?.environment || "MAINNET";
 
-        const [hosts, geminiCheck, diagExec, engineCfg, engineRuntime, tracked] = await Promise.all([
-          binanceClient.diagnoseConnectivity(binEnv),
-          (async () => {
-            const model = GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen");
-            const agent = new GeminiAgentClient(
-              (env.GEMINI_API_KEY || "").trim(),
-              (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
-              model
-            );
-            return agent.testConnectivity();
-          })(),
-          vault.getDiagnosticExecutionState(uid),
-          vault.getEngineConfig(uid),
-          vault.getEngineRuntime(uid),
-          vault.getTrackedPositions(uid),
-        ]);
+          const credCheckPromise = creds
+            ? (async () => {
+                try {
+                  const ver = await binanceClient.verifyFuturesAccountAndPermissions(
+                    creds.apiKey,
+                    creds.apiSecret,
+                    creds.environment,
+                    { timeoutMs: 3_500, maxRetries: 0, maxHosts: 2, signal: diagDeadline.signal }
+                  );
+                  let hasLivePositions = false;
+                  let liveHasSl = false;
+                  let liveHasTp = false;
+                  if (ver.futuresAccount.positions.length > 0) {
+                    hasLivePositions = true;
+                    const orders = await binanceClient
+                      .getFuturesOpenOrders(creds.apiKey, creds.apiSecret, creds.environment)
+                      .catch(() => []);
+                    liveHasSl = orders.some(
+                      (o) =>
+                        o.type.toUpperCase().includes("STOP") &&
+                        !o.type.toUpperCase().includes("TAKE_PROFIT")
+                    );
+                    liveHasTp = orders.some((o) => o.type.toUpperCase().includes("TAKE_PROFIT"));
+                  }
+                  return { ok: true as const, ver, hasLivePositions, liveHasSl, liveHasTp };
+                } catch (err) {
+                  return { ok: false as const, info: extractBinanceErrorDetails(err) };
+                }
+              })()
+            : Promise.resolve(null);
 
-        const anyGeo451 = hosts.some((h) => h.geoRestricted451);
-        const anyWaf403 = hosts.some((h) => h.httpStatus === 403);
-        const tradingReachable = hosts.some((h) => h.ok);
+          const [hosts, geminiCheck, credOutcome, diagExec, engineCfg, engineRuntime, tracked] =
+            await Promise.all([
+              binanceClient.diagnoseConnectivity(binEnv, {
+                timeoutMs: 4_000,
+                signal: diagDeadline.signal,
+              }),
+              (async () => {
+                const model = GeminiAgentClient.sanitizeSupportedModel(
+                  env.GEMINI_MODEL || "gemini-4-hydrogen"
+                );
+                const agent = new GeminiAgentClient(
+                  (env.GEMINI_API_KEY || "").trim(),
+                  (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
+                  model
+                );
+                return agent.testConnectivity({
+                  deadlineMs: 7_500,
+                  signal: diagDeadline.signal,
+                });
+              })(),
+              credCheckPromise,
+              vault.getDiagnosticExecutionState(uid),
+              vault.getEngineConfig(uid),
+              vault.getEngineRuntime(uid),
+              vault.getTrackedPositions(uid),
+            ]);
 
-        let authOk = false;
-        let futuresEnabled = false;
-        let balanceOk = false;
-        let authHttp = 0;
-        let authCode: number | null = null;
-        let authMessage = "No Binance USD-M Futures API credentials configured.";
-        let authAction = "Link your Binance USD-M Futures API Key & Secret in Binance Connection.";
-        let availBalance = 0;
-        let hasLivePositions = false;
-        let liveHasSl = false;
-        let liveHasTp = false;
+          const anyGeo451 = hosts.some((h) => h.geoRestricted451);
+          const anyWaf403 = hosts.some((h) => h.httpStatus === 403);
+          const tradingReachable = hosts.some((h) => h.ok);
 
-        if (creds) {
-          try {
-            const ver = await binanceClient.verifyFuturesAccountAndPermissions(
-              creds.apiKey,
-              creds.apiSecret,
-              creds.environment
-            );
+          let authOk = false;
+          let futuresEnabled = false;
+          let balanceOk = false;
+          let authHttp = 0;
+          let authCode: number | null = null;
+          let authMessage = "No Binance USD-M Futures API credentials configured.";
+          let authAction = "Link your Binance USD-M Futures API Key & Secret in Binance Connection.";
+          let availBalance = 0;
+          let hasLivePositions = false;
+          let liveHasSl = false;
+          let liveHasTp = false;
+
+          if (credOutcome && credOutcome.ok) {
+            const ver = credOutcome.ver;
             authOk = ver.restrictions.withdrawalsDisabled;
             futuresEnabled = ver.restrictions.futuresEnabled && ver.restrictions.withdrawalsDisabled;
             balanceOk = ver.canTrade;
             availBalance = ver.futuresAccount.availableBalance;
             authHttp = 200;
-            authMessage = `Authenticated ${creds.environment} • Futures=${futuresEnabled ? "ENABLED" : "DISABLED"} • Avail $${availBalance.toFixed(2)} USDT`;
-            authAction = futuresEnabled ? "Ready" : (ver.restrictions.futuresRestrictionReason || "Enable Futures permission in Binance API settings.");
-
-            if (ver.futuresAccount.positions.length > 0) {
-              hasLivePositions = true;
-              const orders = await binanceClient.getFuturesOpenOrders(creds.apiKey, creds.apiSecret, creds.environment).catch(() => []);
-              liveHasSl = orders.some((o) => o.type.toUpperCase().includes("STOP") && !o.type.toUpperCase().includes("TAKE_PROFIT"));
-              liveHasTp = orders.some((o) => o.type.toUpperCase().includes("TAKE_PROFIT"));
-            }
-          } catch (err) {
-            const info = extractBinanceErrorDetails(err);
+            authMessage = `Authenticated ${creds?.environment} • Futures=${futuresEnabled ? "ENABLED" : "DISABLED"} • Avail $${availBalance.toFixed(2)} USDT`;
+            authAction = futuresEnabled
+              ? "Ready"
+              : ver.restrictions.futuresRestrictionReason ||
+                "Enable Futures permission in Binance API settings.";
+            hasLivePositions = credOutcome.hasLivePositions;
+            liveHasSl = credOutcome.liveHasSl;
+            liveHasTp = credOutcome.liveHasTp;
+          } else if (credOutcome && !credOutcome.ok) {
+            const info = credOutcome.info;
             authHttp = info.httpStatus;
             authCode = info.binanceCode;
             authMessage = info.message;
-            authAction = info.recommendedAction || "Check API key, permissions, and Cloudflare Edge WAF status.";
+            authAction =
+              info.recommendedAction ||
+              "Check API key, permissions, and Cloudflare Edge WAF status.";
           }
+
+          const slOk = hasLivePositions ? liveHasSl : diagExec.stopLossVerified;
+          const tpOk = hasLivePositions ? liveHasTp : diagExec.takeProfitVerified;
+          const colo = (request as Request & { cf?: { colo?: string; country?: string } }).cf?.colo || "EDGE";
+          const country = (request as Request & { cf?: { colo?: string; country?: string } }).cf?.country || "CLOUDFLARE";
+          const diagLatencyMs = Date.now() - diagStartMs;
+
+          const geminiAction = geminiCheck.ok
+            ? "Ready"
+            : geminiCheck.component === "GEMINI_API_KEY_MISSING"
+            ? "Add GEMINI_API_KEY secret in Cloudflare Worker Dashboard -> Variables & Secrets."
+            : geminiCheck.httpStatus === 503 || geminiCheck.httpStatus === 429
+            ? "Gemini upstream high demand / rate limit — retry diagnostics or Test AI Agent."
+            : "Verify GEMINI_API_KEY and GEMINI_MODEL in Cloudflare Worker Secrets.";
+
+          const checks: DiagnosticCheckItem[] = [
+            {
+              key: "GEMINI_CONNECTED",
+              label: "GEMINI_CONNECTED",
+              ok: geminiCheck.ok,
+              status: geminiCheck.ok ? "PASS" : "FAIL",
+              component: geminiCheck.component || "GEMINI_AI_ENGINE",
+              httpStatus: geminiCheck.ok ? 200 : geminiCheck.httpStatus || 502,
+              binanceCode: null,
+              message: geminiCheck.message,
+              recommendedAction: geminiAction,
+            },
+            {
+              key: "CLOUDFLARE_CONNECTED",
+              label: "CLOUDFLARE_CONNECTED",
+              ok: true,
+              status: "PASS",
+              component: "CLOUDFLARE_WORKER",
+              httpStatus: 200,
+              binanceCode: null,
+              message: `Worker OK • PoP ${colo} • Auth=${uid === "worker_owner" ? "WORKER_TOKEN" : "FIREBASE"} • KV=${env.NEMOTRADE_KV ? "Bound" : "Ephemeral"} • ${diagLatencyMs}ms`,
+              recommendedAction: env.NEMOTRADE_KV
+                ? "Ready"
+                : "Ready (bind NEMOTRADE_KV namespace optionally for cron Keep Tracking durability).",
+            },
+            {
+              key: "BINANCE_AUTHENTICATED",
+              label: "BINANCE_AUTHENTICATED",
+              ok: authOk,
+              status: authOk ? "PASS" : anyWaf403 && creds ? "WARN" : "FAIL",
+              component: "BINANCE_AUTH",
+              httpStatus: authHttp || (anyWaf403 ? 403 : 0),
+              binanceCode: authCode,
+              message: authMessage,
+              recommendedAction: authAction,
+            },
+            {
+              key: "FUTURES_PERMISSION_ENABLED",
+              label: "FUTURES_PERMISSION_ENABLED",
+              ok: futuresEnabled,
+              status: futuresEnabled ? "PASS" : anyWaf403 && creds ? "WARN" : "FAIL",
+              component: "BINANCE_FUTURES_PERMISSIONS",
+              httpStatus: futuresEnabled ? 200 : authHttp,
+              binanceCode: authCode,
+              message: futuresEnabled
+                ? `USD-M Futures trading verified (${creds?.environment}); withdrawals disabled.`
+                : authMessage,
+              recommendedAction: futuresEnabled
+                ? "Ready"
+                : "Enable 'Futures' and disable 'Withdrawals' on your Binance API key.",
+            },
+            {
+              key: "ACCOUNT_BALANCE_SYNCED",
+              label: "ACCOUNT_BALANCE_SYNCED",
+              ok: balanceOk,
+              status: balanceOk ? "PASS" : anyWaf403 && creds ? "WARN" : "FAIL",
+              component: "BINANCE_FUTURES_ACCOUNT",
+              httpStatus: balanceOk ? 200 : authHttp,
+              binanceCode: authCode,
+              message: balanceOk
+                ? `Available Futures balance: $${availBalance.toFixed(4)} USDT`
+                : "Could not sync Futures USDT balance from Worker.",
+              recommendedAction: balanceOk
+                ? availBalance < 1.0
+                  ? "Deposit USDT or switch to PAPER / TESTNET."
+                  : "Ready"
+                : "Re-save Binance API Key in Android Binance Connection for direct device sync fallback.",
+            },
+            {
+              key: "MARKET_DATA_CONNECTED",
+              label: "MARKET_DATA_CONNECTED",
+              ok: tradingReachable,
+              status: tradingReachable ? "PASS" : "WARN",
+              component: "BINANCE_MARKET_DATA",
+              httpStatus: hosts[0]?.httpStatus || 0,
+              binanceCode: null,
+              message: tradingReachable
+                ? `Worker reached ${binEnv} USD-M Futures market endpoints.`
+                : `Worker PoP hit HTTP ${anyGeo451 ? 451 : anyWaf403 ? 403 : 502}; device-direct market telemetry available.`,
+              recommendedAction: tradingReachable
+                ? "Ready"
+                : "Android device automatically supplies market snapshots directly to Worker Gemini AI.",
+            },
+            {
+              key: "ORDER_EXECUTION_READY",
+              label: "ORDER_EXECUTION_READY",
+              ok: futuresEnabled && (tradingReachable || diagExec.orderExecutionReady),
+              status:
+                futuresEnabled && availBalance > 0
+                  ? "PASS"
+                  : anyWaf403 && creds
+                  ? "WARN"
+                  : "FAIL",
+              component: diagExec.lastFailureComponent || "BINANCE_ORDER_ENGINE",
+              httpStatus: diagExec.lastHttpStatus ?? (futuresEnabled ? 200 : authHttp),
+              binanceCode: diagExec.lastBinanceCode ?? authCode,
+              message: diagExec.lastErrorMessage
+                ? diagExec.lastErrorMessage
+                : futuresEnabled
+                ? `12-step Futures order verifier active (${creds?.environment}; Hedge/One-Way + Multi-Assets auto-detected).`
+                : "Order execution blocked until Binance USD-M Futures auth succeeds.",
+              recommendedAction: futuresEnabled
+                ? "Ready"
+                : "Save API key on device for direct Edge-WAF bypass execution if Worker hits HTTP 403.",
+            },
+            {
+              key: "STOP_LOSS_VERIFIED",
+              label: "STOP_LOSS_VERIFIED",
+              ok: slOk,
+              status: slOk ? "PASS" : "WARN",
+              component: "BINANCE_BRACKET_SL",
+              httpStatus: slOk ? 200 : diagExec.lastHttpStatus || 0,
+              binanceCode: diagExec.lastBinanceCode ?? null,
+              message: slOk
+                ? "STOP_MARKET closePosition=true order verified in Binance openOrders."
+                : "No active/verified STOP_MARKET bracket recorded yet (verified automatically on next live/testnet order).",
+              recommendedAction: slOk ? "Ready" : "Place a Futures order with SL or keep an open SL bracket.",
+            },
+            {
+              key: "TAKE_PROFIT_VERIFIED",
+              label: "TAKE_PROFIT_VERIFIED",
+              ok: tpOk,
+              status: tpOk ? "PASS" : "WARN",
+              component: "BINANCE_BRACKET_TP",
+              httpStatus: tpOk ? 200 : diagExec.lastHttpStatus || 0,
+              binanceCode: diagExec.lastBinanceCode ?? null,
+              message: tpOk
+                ? "TAKE_PROFIT_MARKET closePosition=true order verified in Binance openOrders."
+                : "No active/verified TAKE_PROFIT_MARKET bracket recorded yet (verified automatically on next live/testnet order).",
+              recommendedAction: tpOk ? "Ready" : "Place a Futures order with TP or keep an open TP bracket.",
+            },
+            {
+              key: "KEEP_TRACKING_ACTIVE",
+              label: "KEEP_TRACKING_ACTIVE",
+              ok: engineCfg.keepTrackingEnabled,
+              status: engineCfg.keepTrackingEnabled ? "PASS" : "WARN",
+              component: "KEEP_TRACKING_ENGINE",
+              httpStatus: 200,
+              binanceCode: null,
+              message: engineCfg.keepTrackingEnabled
+                ? `Keep Tracking ENABLED (Engine=${engineRuntime.status}, Tracked=${tracked.length}, Cron=*/5m).`
+                : "Keep Tracking is currently paused in user config.",
+              recommendedAction: engineCfg.keepTrackingEnabled
+                ? "Ready"
+                : "Enable KEEP TRACKING on Home or Risk Management.",
+            },
+          ];
+
+          const criticalFail = checks.some(
+            (c) =>
+              c.status === "FAIL" &&
+              (c.key === "GEMINI_CONNECTED" ||
+                c.key === "CLOUDFLARE_CONNECTED" ||
+                c.key === "BINANCE_AUTHENTICATED")
+          );
+
+          return jsonResponse(request, env, 200, {
+            environment: binEnv,
+            market: "FUTURES",
+            cloudflareColo: colo,
+            cloudflareCountry: country,
+            tradingReachable,
+            geoRestrictedDetected: anyGeo451,
+            overallReady: !criticalFail && geminiCheck.ok,
+            summary: `${checks.filter((c) => c.status === "PASS").length}/10 checks passed`,
+            checks,
+            hosts,
+          });
+        } finally {
+          diagDeadline.cleanup();
         }
-
-        const slOk = hasLivePositions ? liveHasSl : diagExec.stopLossVerified;
-        const tpOk = hasLivePositions ? liveHasTp : diagExec.takeProfitVerified;
-
-        const checks: DiagnosticCheckItem[] = [
-          {
-            key: "GEMINI_CONNECTED",
-            label: "GEMINI_CONNECTED",
-            ok: geminiCheck.ok,
-            status: geminiCheck.ok ? "PASS" : "FAIL",
-            component: "GEMINI_AI_ENGINE",
-            httpStatus: geminiCheck.ok ? 200 : 502,
-            binanceCode: null,
-            message: geminiCheck.message,
-            recommendedAction: geminiCheck.ok
-              ? "Ready"
-              : "Configure valid GEMINI_API_KEY in Cloudflare Worker Secrets.",
-          },
-          {
-            key: "CLOUDFLARE_CONNECTED",
-            label: "CLOUDFLARE_CONNECTED",
-            ok: true,
-            status: "PASS",
-            component: "CLOUDFLARE_WORKER",
-            httpStatus: 200,
-            binanceCode: null,
-            message: `Worker OK • PoP ${(request as Request & { cf?: { colo?: string } }).cf?.colo || "EDGE"} • KV=${env.NEMOTRADE_KV ? "Bound" : "Ephemeral"}`,
-            recommendedAction: env.NEMOTRADE_KV
-              ? "Ready"
-              : "Bind NEMOTRADE_KV namespace for durable cron Keep Tracking persistence.",
-          },
-          {
-            key: "BINANCE_AUTHENTICATED",
-            label: "BINANCE_AUTHENTICATED",
-            ok: authOk,
-            status: authOk ? "PASS" : anyWaf403 && creds ? "WARN" : "FAIL",
-            component: "BINANCE_AUTH",
-            httpStatus: authHttp || (anyWaf403 ? 403 : 0),
-            binanceCode: authCode,
-            message: authMessage,
-            recommendedAction: authAction,
-          },
-          {
-            key: "FUTURES_PERMISSION_ENABLED",
-            label: "FUTURES_PERMISSION_ENABLED",
-            ok: futuresEnabled,
-            status: futuresEnabled ? "PASS" : anyWaf403 && creds ? "WARN" : "FAIL",
-            component: "BINANCE_FUTURES_PERMISSIONS",
-            httpStatus: futuresEnabled ? 200 : authHttp,
-            binanceCode: authCode,
-            message: futuresEnabled
-              ? `USD-M Futures trading verified (${creds?.environment}); withdrawals disabled.`
-              : authMessage,
-            recommendedAction: futuresEnabled
-              ? "Ready"
-              : "Enable 'Futures' and disable 'Withdrawals' on your Binance API key.",
-          },
-          {
-            key: "ACCOUNT_BALANCE_SYNCED",
-            label: "ACCOUNT_BALANCE_SYNCED",
-            ok: balanceOk,
-            status: balanceOk ? "PASS" : anyWaf403 && creds ? "WARN" : "FAIL",
-            component: "BINANCE_FUTURES_ACCOUNT",
-            httpStatus: balanceOk ? 200 : authHttp,
-            binanceCode: authCode,
-            message: balanceOk
-              ? `Available Futures balance: $${availBalance.toFixed(4)} USDT`
-              : "Could not sync Futures USDT balance from Worker.",
-            recommendedAction: balanceOk
-              ? availBalance < 1.0
-                ? "Deposit USDT or switch to PAPER / TESTNET."
-                : "Ready"
-              : "Re-save Binance API Key in Android Binance Connection for direct device sync fallback.",
-          },
-          {
-            key: "MARKET_DATA_CONNECTED",
-            label: "MARKET_DATA_CONNECTED",
-            ok: tradingReachable,
-            status: tradingReachable ? "PASS" : "WARN",
-            component: "BINANCE_MARKET_DATA",
-            httpStatus: hosts[0]?.httpStatus || 0,
-            binanceCode: null,
-            message: tradingReachable
-              ? `Worker reached ${binEnv} USD-M Futures market endpoints.`
-              : `Worker PoP hit HTTP ${anyGeo451 ? 451 : anyWaf403 ? 403 : 502}; device-direct market telemetry available.`,
-            recommendedAction: tradingReachable
-              ? "Ready"
-              : "Android device automatically supplies market snapshots directly to Worker Gemini AI.",
-          },
-          {
-            key: "ORDER_EXECUTION_READY",
-            label: "ORDER_EXECUTION_READY",
-            ok: futuresEnabled && (tradingReachable || diagExec.orderExecutionReady),
-            status:
-              futuresEnabled && availBalance > 0
-                ? "PASS"
-                : anyWaf403 && creds
-                ? "WARN"
-                : "FAIL",
-            component: diagExec.lastFailureComponent || "BINANCE_ORDER_ENGINE",
-            httpStatus: diagExec.lastHttpStatus ?? (futuresEnabled ? 200 : authHttp),
-            binanceCode: diagExec.lastBinanceCode ?? authCode,
-            message: diagExec.lastErrorMessage
-              ? diagExec.lastErrorMessage
-              : futuresEnabled
-              ? `12-step Futures order verifier active (${creds?.environment}; Hedge/One-Way + Multi-Assets auto-detected).`
-              : "Order execution blocked until Binance USD-M Futures auth succeeds.",
-            recommendedAction: futuresEnabled
-              ? "Ready"
-              : "Save API key on device for direct Edge-WAF bypass execution if Worker hits HTTP 403.",
-          },
-          {
-            key: "STOP_LOSS_VERIFIED",
-            label: "STOP_LOSS_VERIFIED",
-            ok: slOk,
-            status: slOk ? "PASS" : "WARN",
-            component: "BINANCE_BRACKET_SL",
-            httpStatus: slOk ? 200 : diagExec.lastHttpStatus || 0,
-            binanceCode: diagExec.lastBinanceCode ?? null,
-            message: slOk
-              ? "STOP_MARKET closePosition=true order verified in Binance openOrders."
-              : "No active/verified STOP_MARKET bracket recorded yet (verified automatically on next live/testnet order).",
-            recommendedAction: slOk ? "Ready" : "Place a Futures order with SL or keep an open SL bracket.",
-          },
-          {
-            key: "TAKE_PROFIT_VERIFIED",
-            label: "TAKE_PROFIT_VERIFIED",
-            ok: tpOk,
-            status: tpOk ? "PASS" : "WARN",
-            component: "BINANCE_BRACKET_TP",
-            httpStatus: tpOk ? 200 : diagExec.lastHttpStatus || 0,
-            binanceCode: diagExec.lastBinanceCode ?? null,
-            message: tpOk
-              ? "TAKE_PROFIT_MARKET closePosition=true order verified in Binance openOrders."
-              : "No active/verified TAKE_PROFIT_MARKET bracket recorded yet (verified automatically on next live/testnet order).",
-            recommendedAction: tpOk ? "Ready" : "Place a Futures order with TP or keep an open TP bracket.",
-          },
-          {
-            key: "KEEP_TRACKING_ACTIVE",
-            label: "KEEP_TRACKING_ACTIVE",
-            ok: engineCfg.keepTrackingEnabled,
-            status: engineCfg.keepTrackingEnabled ? "PASS" : "WARN",
-            component: "KEEP_TRACKING_ENGINE",
-            httpStatus: 200,
-            binanceCode: null,
-            message: engineCfg.keepTrackingEnabled
-              ? `Keep Tracking ENABLED (Engine=${engineRuntime.status}, Tracked=${tracked.length}, Cron=*/5m).`
-              : "Keep Tracking is currently paused in user config.",
-            recommendedAction: engineCfg.keepTrackingEnabled
-              ? "Ready"
-              : "Enable KEEP TRACKING on Home or Risk Management.",
-          },
-        ];
-
-        const criticalFail = checks.some(
-          (c) =>
-            c.status === "FAIL" &&
-            (c.key === "GEMINI_CONNECTED" ||
-              c.key === "CLOUDFLARE_CONNECTED" ||
-              c.key === "BINANCE_AUTHENTICATED")
-        );
-
-        return jsonResponse(request, env, 200, {
-          environment: binEnv,
-          market: "FUTURES",
-          cloudflareColo: (request as Request & { cf?: { colo?: string; country?: string } }).cf?.colo || "UNKNOWN",
-          cloudflareCountry: (request as Request & { cf?: { country?: string } }).cf?.country || "UNKNOWN",
-          tradingReachable,
-          geoRestrictedDetected: anyGeo451,
-          overallReady: !criticalFail && geminiCheck.ok,
-          summary: `${checks.filter((c) => c.status === "PASS").length}/10 checks passed`,
-          checks,
-          hosts,
-        });
       }
 
       if (method === "GET" && path === "/api/binance/exchange-info") {
@@ -1914,17 +1990,22 @@ export default {
       }
 
       // --- Autonomous AI & Engine Endpoints (USD-M Futures Only) ---
-      if (method === "POST" && path === "/api/v1/ai/test-connection") {
-        const body = await readJsonBody(request).catch(() => ({} as Record<string, unknown>));
+      if (
+        (method === "POST" || method === "GET") &&
+        (path === "/api/v1/ai/test-connection" || path === "/api/v1/ai/test")
+      ) {
+        const body = method === "POST"
+          ? await readJsonBody(request).catch(() => ({} as Record<string, unknown>))
+          : ({} as Record<string, unknown>);
         const model = GeminiAgentClient.sanitizeSupportedModel(
-          String(body.modelId || env.GEMINI_MODEL || "gemini-4-hydrogen")
+          String(body.modelId || url.searchParams.get("modelId") || env.GEMINI_MODEL || "gemini-4-hydrogen")
         );
         const agent = new GeminiAgentClient(
           (env.GEMINI_API_KEY || "").trim(),
           (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
           model
         );
-        const status = await agent.testConnectivity();
+        const status = await agent.testConnectivity({ deadlineMs: 11_000 });
         return jsonResponse(request, env, status.ok ? 200 : status.httpStatus || 503, status);
       }
 
@@ -2720,6 +2801,15 @@ export default {
       return jsonResponse(request, env, 404, { error: `Route not found: ${method} ${path}` });
     } catch (err) {
       const info = extractBinanceErrorDetails(err);
+      console.error("[NEMOTRADE][WORKER] Request failed", {
+        method,
+        path,
+        component: info.component,
+        httpStatus: info.httpStatus,
+        responseStatus: info.responseStatus,
+        binanceCode: info.binanceCode,
+        message: info.message,
+      });
       return jsonResponse(request, env, info.responseStatus, {
         error: info.message,
         component: info.component,

@@ -429,7 +429,15 @@ fun SettingsScreen(
           color = TextMuted
         )
         if (!workerHealthSummary.isNullOrBlank()) {
-          Text(workerHealthSummary, style = MaterialTheme.typography.labelMedium, color = ElectricBlue)
+          val summaryColor = when {
+            workerHealthSummary.contains("failed", ignoreCase = true) ||
+              workerHealthSummary.contains("FAIL", ignoreCase = false) -> LossCrimson
+            workerHealthSummary.contains("Auth=OK", ignoreCase = false) &&
+              workerHealthSummary.contains("Gemini=OK", ignoreCase = false) -> ProfitEmerald
+            workerHealthSummary.startsWith("PASS:", ignoreCase = false) -> ProfitEmerald
+            else -> WarningAmber
+          }
+          Text(workerHealthSummary, style = MaterialTheme.typography.labelMedium, color = summaryColor)
         }
         Button(
           onClick = {

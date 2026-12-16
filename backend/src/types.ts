@@ -83,6 +83,45 @@ export interface StoredStrategyRule {
   requireVwap: boolean;
 }
 
+export type ScannerCategory = "ALL" | "FAV" | "GAINERS" | "LOSERS" | "HOT";
+
+export type SelfDiagnosisSource =
+  | "CAPITAL"
+  | "STRATEGY"
+  | "EXECUTION"
+  | "EXCHANGE"
+  | "NETWORK"
+  | "MARKET_DATA"
+  | "AI_ENGINE";
+
+export interface SelfDiagnosisReport {
+  source: SelfDiagnosisSource;
+  code: string;
+  title: string;
+  explanation: string;
+  remediation: string;
+  timestampMs: number;
+}
+
+export interface StoredClosedTradeRecord {
+  id: string;
+  symbol: string;
+  positionSide: "LONG" | "SHORT";
+  mode: "PAPER" | "TESTNET" | "LIVE";
+  leverage: number;
+  quantity: number;
+  entryPrice: number;
+  exitPrice: number;
+  grossPnlUsdt: number;
+  feeUsdt: number;
+  netPnlUsdt: number;
+  roePct: number;
+  durationMs: number;
+  closingReason: string;
+  openedAtMs: number;
+  closedAtMs: number;
+}
+
 export interface StoredEngineConfig {
   userId: string;
   tradingMode: "PAPER" | "TESTNET" | "LIVE";
@@ -100,6 +139,7 @@ export interface StoredEngineConfig {
   allowNoTrade: boolean;
   keepTrackingEnabled: boolean;
   scanAllMarkets: boolean;
+  scannerCategory?: ScannerCategory;
   watchlistPairs: string[];
   strategyRules: StoredStrategyRule[];
   updatedAtIso: string;

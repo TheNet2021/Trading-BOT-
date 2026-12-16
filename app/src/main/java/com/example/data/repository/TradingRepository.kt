@@ -459,6 +459,65 @@ class TradingRepository(
     }
   }
 
+  suspend fun recordVerifiedClosedTrade(userId: String, trade: TradeRecord): Result<Unit> {
+    if (LocalPinSession.isLocalUser(userId)) {
+      LocalPinTradingStore.recordVerifiedClosedTrade(trade)
+      return Result.success(Unit)
+    }
+    val rawOrderId = trade.binanceOrderId.ifBlank { "CLOSE-${trade.symbol}-${System.currentTimeMillis()}" }.take(80)
+    val safeDocId = rawOrderId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "trd_${System.currentTimeMillis()}" }.take(120)
+    val path = "users/$userId/trades/$safeDocId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId)
+      val ref = userDoc(uid).collection("trades").document(safeDocId)
+      if (!ref.get().await().exists()) {
+        val cleanMode = when (trade.mode.uppercase()) {
+          "LIVE", "TESTNET", "PAPER" -> trade.mode.uppercase()
+          else -> "TESTNET"
+        }
+        val cleanSide = if (trade.side.equals("BUY", ignoreCase = true)) "BUY" else "SELL"
+        val cleanType = when (trade.orderType.uppercase()) {
+          "LIMIT", "STOP_LOSS_LIMIT" -> trade.orderType.uppercase()
+          else -> "MARKET"
+        }
+        val cleanStatus = when (trade.status.uppercase()) {
+          "PARTIALLY_FILLED", "CANCELED", "SIMULATED" -> trade.status.uppercase()
+          else -> "FILLED"
+        }
+        val safeQty = trade.quantity.takeIf { it > 0.0 } ?: 0.0001
+        val safePrice = trade.price.takeIf { it > 0.0 } ?: 0.0001
+        val safeNotional = trade.notionalUsdt.takeIf { it > 0.0 } ?: (safeQty * safePrice)
+        // Strictly adhere to firestore.rules /trades allowlist
+        ref.set(
+          mapOf(
+            "userId" to uid,
+            "symbol" to trade.symbol.take(20).ifBlank { "UNKNOWN" },
+            "side" to cleanSide,
+            "mode" to cleanMode,
+            "orderType" to cleanType,
+            "quantity" to safeQty,
+            "price" to safePrice,
+            "notionalUsdt" to safeNotional,
+            "feeUsdt" to trade.feeUsdt.coerceAtLeast(0.0),
+            "realizedPnlUsdt" to trade.realizedPnlUsdt,
+            "binanceOrderId" to rawOrderId,
+            "decisionId" to trade.decisionId.ifBlank { "risk_exit" }.take(128),
+            "status" to cleanStatus,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+          )
+        ).await()
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
   suspend fun updatePositionsMarkToMarket(userId: String, updates: List<Triple<String, Double, Double>>): Result<Unit> {
     if (updates.isEmpty()) return Result.success(Unit)
     if (LocalPinSession.isLocalUser(userId)) {

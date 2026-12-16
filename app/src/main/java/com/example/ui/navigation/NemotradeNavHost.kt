@@ -85,6 +85,7 @@ import com.example.data.model.UserProfile
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingFeaturesRepository
 import com.example.data.repository.TradingRepository
+import com.example.domain.SelfDiagnosisUiModel
 import com.example.domain.stringsFor
 import androidx.core.content.ContextCompat
 import com.example.ui.TradingViewModel
@@ -97,6 +98,7 @@ import com.example.ui.screens.home.HomeDashboardScreen
 import com.example.ui.screens.markets.CoinDetailScreen
 import com.example.ui.screens.markets.MarketsExplorerScreen
 import com.example.ui.screens.notifications.NotificationsScreen
+import com.example.ui.screens.portfolio.AiPerformanceScreen
 import com.example.ui.screens.portfolio.PortfolioAssetScreen
 import com.example.ui.screens.settings.AiAgentConfigScreen
 import com.example.ui.screens.settings.BinanceConnectionScreen
@@ -219,6 +221,9 @@ private fun AuthenticatedAppShell(
   val notificationsEnabled by vm.notificationsEnabledState.collectAsStateWithLifecycle()
   val keepTrackingEnabled by vm.keepTrackingEnabledState.collectAsStateWithLifecycle()
   val scanAllMarkets by vm.scanAllMarketsState.collectAsStateWithLifecycle()
+  val scannerCategory by vm.scannerCategoryState.collectAsStateWithLifecycle()
+  val selfDiagnosis by vm.selfDiagnosisState.collectAsStateWithLifecycle()
+  val performanceSummary by vm.performanceSummaryState.collectAsStateWithLifecycle()
   val liveEnginePhase by vm.liveEnginePhase.collectAsStateWithLifecycle()
   val liveActivityFeed by vm.liveActivityFeed.collectAsStateWithLifecycle()
   val lastStrategyGate by vm.lastStrategyGate.collectAsStateWithLifecycle()
@@ -336,6 +341,22 @@ private fun AuthenticatedAppShell(
     }
   }
 
+  fun handleDiagnosisAction(diag: SelfDiagnosisUiModel) {
+    when {
+      diag.errorCode == "WATCHLIST_EMPTY" || diag.source == "SCANNER" -> navigateSingleTop("markets")
+      diag.errorCode in setOf("INSUFFICIENT_BALANCE", "MIN_NOTIONAL_AND_BALANCE", "RISK_LIMIT") -> navController.navigate("capital")
+      diag.source == "BINANCE_API" || diag.errorCode == "BINANCE_CREDENTIALS_MISSING" -> navController.navigate("binance")
+      diag.source == "GEMINI_AI" -> navController.navigate("ai_config")
+      diag.source == "NETWORK" -> navController.navigate("settings")
+      diag.errorCode == "READY_AWAITING_START" -> {
+        ensureNotificationPermissionIfNeeded()
+        vm.startAiEngine()
+      }
+      diag.errorCode == "OPPORTUNITY_VALID" -> navigateSingleTop("portfolio")
+      else -> navigateSingleTop("agent")
+    }
+  }
+
   NemotradeTheme(
     isArabic = strings.isArabic,
     accentPreset = ThemeAccentPreset.fromId(accentPresetId)
@@ -367,6 +388,7 @@ private fun AuthenticatedAppShell(
                       "trade" -> strings.screenTradeTerminal
                       "agent" -> strings.screenAiAgent
                       "portfolio" -> strings.screenPortfolio
+                      "performance" -> strings.screenAiPerformance
                       "strategies" -> strings.screenStrategies
                       "tools" -> strings.screenTools
                       "notifications" -> strings.screenNotifications
@@ -484,6 +506,8 @@ private fun AuthenticatedAppShell(
                         strings = strings,
                         keepTrackingEnabled = keepTrackingEnabled,
                         scanAllMarkets = scanAllMarkets,
+                        scannerCategory = scannerCategory,
+                        selfDiagnosis = selfDiagnosis,
                         liveEnginePhase = liveEnginePhase,
                         liveActivityFeed = liveActivityFeed,
                         lastScannedMarketsCount = lastScannedMarketsCount,
@@ -500,6 +524,8 @@ private fun AuthenticatedAppShell(
                         onToggleNoLeverageMode = { enabled -> vm.setNoLeverageMode(enabled) },
                         onToggleKeepTracking = { enabled -> vm.setKeepTrackingEnabled(enabled) },
                         onToggleScanAllMarkets = { enabled -> vm.setScanAllMarkets(enabled) },
+                        onSelectScannerCategory = { cat -> vm.setScannerCategory(cat) },
+                        onFixDiagnosis = ::handleDiagnosisAction,
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
                         onCheckEligibility = { vm.checkOrderEligibilityNow() },
                         onSyncRealCapital = { vm.syncAllocatedCapitalToRealBinance() },
@@ -525,6 +551,8 @@ private fun AuthenticatedAppShell(
                         lastMarketSyncMs = lastMarketSyncMs,
                         isWebSocketConnected = isWebSocketConnected,
                         strings = strings,
+                        scannerCategory = scannerCategory,
+                        onSelectScannerCategory = { cat -> vm.setScannerCategory(cat) },
                         onToggleFavorite = { sym -> vm.toggleFavoritePair(sym) },
                         onOpenCoinDetail = { sym ->
                           vm.selectSymbolAndInterval(sym)
@@ -598,10 +626,14 @@ private fun AuthenticatedAppShell(
                         liveActivityFeed = liveActivityFeed,
                         keepTrackingEnabled = keepTrackingEnabled,
                         scanAllMarkets = scanAllMarkets,
+                        scannerCategory = scannerCategory,
+                        selfDiagnosis = selfDiagnosis,
                         eligibilityReport = eligibilityReport,
                         rankedSelection = rankedSelection,
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
                         onCheckEligibility = { vm.checkOrderEligibilityNow() },
+                        onFixDiagnosis = ::handleDiagnosisAction,
+                        onOpenPerformance = { navController.navigate("performance") },
                         onAskAgent = { q -> vm.askAiAgent(q) },
                         onClearChat = { vm.clearAiChat() },
                         onAnalyzeChartUri = { uri, note -> vm.analyzeChartScreenshotUri(context, uri, note) },
@@ -628,8 +660,19 @@ private fun AuthenticatedAppShell(
                         onOpenBinanceSetup = { navController.navigate("binance") },
                         onOpenTradeTerminal = { navigateSingleTop("trade") },
                         onOpenHistory = { navController.navigate("history") },
+                        onOpenPerformance = { navController.navigate("performance") },
                         onClosePosition = { pos -> vm.closePositionManually(pos) },
                         onCloseLiveFuturesPosition = { fp -> vm.closeLiveFuturesPosition(fp) }
+                      )
+                    }
+                    composable("performance") {
+                      AiPerformanceScreen(
+                        summary = performanceSummary,
+                        isBusy = isBusy,
+                        strings = strings,
+                        onRefresh = { vm.refreshPerformanceNow() },
+                        onOpenAiCenter = { navigateSingleTop("agent") },
+                        onOpenTradeHistory = { navController.navigate("history") }
                       )
                     }
                     composable("strategies") {
@@ -691,7 +734,12 @@ private fun AuthenticatedAppShell(
                       TradingHistoryScreen(trades = trades, strings = strings)
                     }
                     composable("decisions") {
-                      AiDecisionLogsScreen(decisions = decisions, strings = strings)
+                      AiDecisionLogsScreen(
+                        decisions = decisions,
+                        strings = strings,
+                        selfDiagnosis = selfDiagnosis,
+                        onFixDiagnosis = ::handleDiagnosisAction
+                      )
                     }
                     composable("binance") {
                       val hasWorkerAuth = workerToken.isNotBlank() || (
@@ -751,8 +799,10 @@ private fun AuthenticatedAppShell(
                         strings = strings,
                         keepTrackingEnabled = keepTrackingEnabled,
                         scanAllMarkets = scanAllMarkets,
+                        scannerCategory = scannerCategory,
                         onToggleKeepTracking = { enabled -> vm.setKeepTrackingEnabled(enabled) },
                         onToggleScanAllMarkets = { enabled -> vm.setScanAllMarkets(enabled) },
+                        onSelectScannerCategory = { cat -> vm.setScannerCategory(cat) },
                         onSaveConfig = { updated -> vm.updateTradingConfig(updated) }
                       )
                     }

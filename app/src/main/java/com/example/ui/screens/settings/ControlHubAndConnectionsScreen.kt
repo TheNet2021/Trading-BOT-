@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.History
@@ -88,6 +89,7 @@ fun ControlHubScreen(
   onNavigate: (String) -> Unit
 ) {
   val items = listOf(
+    Triple("performance", strings.screenAiPerformance, Icons.Default.Analytics),
     Triple("strategies", strings.screenStrategies, Icons.Default.TrendingUp),
     Triple("tools", strings.screenTools, Icons.Default.Build),
     Triple("notifications", strings.screenNotifications, Icons.Default.Notifications),

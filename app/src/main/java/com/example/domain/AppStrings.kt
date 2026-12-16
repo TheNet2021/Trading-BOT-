@@ -64,7 +64,13 @@ data class AppStrings(
   val pinOrDivider: String,
   val keepTrackingLabel: String,
   val scanAllMarketsLabel: String,
-  val liveFeedTitle: String
+  val liveFeedTitle: String,
+  val screenAiPerformance: String,
+  val performanceSubtitle: String,
+  val performanceEmptyTitle: String,
+  val performanceEmptySubtitle: String,
+  val scannerCategoryLabel: String,
+  val selfDiagnosisTitle: String
 )
 
 fun stringsFor(lang: String): AppStrings {
@@ -133,7 +139,13 @@ fun stringsFor(lang: String): AppStrings {
       pinOrDivider = "أو المزامنة السحابية عبر",
       keepTrackingLabel = "KEEP TRACKING — تتبع فوري وتعديل وقف الخسارة",
       scanAllMarketsLabel = "مسح كافة أسواق العقود الآجلة USD-M",
-      liveFeedTitle = "البث المباشر لعملية التداول"
+      liveFeedTitle = "البث المباشر لعملية التداول",
+      screenAiPerformance = "مركز أداء AI",
+      performanceSubtitle = "تحليلات حقيقية من الصفقات المغلقة فقط (صافي الربح بعد الرسوم)",
+      performanceEmptyTitle = "لا توجد صفقات مغلقة موثقة بعد",
+      performanceEmptySubtitle = "يتم احتساب منحنى الأرباح ونسبة الفوز ومعامل الربح فقط بعد إغلاق صفقة حقيقية أو ورقية.",
+      scannerCategoryLabel = "نطاق الماسح الضوئي للأسواق",
+      selfDiagnosisTitle = "التشخيص الذاتي للوكيل"
     )
   } else {
     AppStrings(
@@ -200,7 +212,13 @@ fun stringsFor(lang: String): AppStrings {
       pinOrDivider = "OR CLOUD SYNC WITH",
       keepTrackingLabel = "KEEP TRACKING (Real-Time SL/TP Guard)",
       scanAllMarketsLabel = "Scan All Available USD-M Markets",
-      liveFeedTitle = "Live Trading Process Feed"
+      liveFeedTitle = "Live Trading Process Feed",
+      screenAiPerformance = "AI Performance Center",
+      performanceSubtitle = "Verified closed trades, cumulative equity curve & net PnL after fees",
+      performanceEmptyTitle = "No Verified Closed Trades Yet",
+      performanceEmptySubtitle = "Equity curve, win rate, profit factor, and drawdown appear automatically once a Futures position closes.",
+      scannerCategoryLabel = "AI Scanner Category Sync",
+      selfDiagnosisTitle = "AI Self-Diagnosis"
     )
   }
 }

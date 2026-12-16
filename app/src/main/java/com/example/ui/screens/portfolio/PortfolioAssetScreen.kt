@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
@@ -31,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -111,6 +113,7 @@ fun PortfolioAssetScreen(
   onOpenBinanceSetup: () -> Unit,
   onOpenTradeTerminal: () -> Unit,
   onOpenHistory: () -> Unit,
+  onOpenPerformance: () -> Unit = {},
   onClosePosition: (SpotPosition) -> Unit,
   onCloseLiveFuturesPosition: (BinanceFuturesPositionDto) -> Unit = {}
 ) {
@@ -204,7 +207,7 @@ fun PortfolioAssetScreen(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Column {
+        Column(modifier = Modifier.weight(1f)) {
           Text(strings.screenPortfolio, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
           Text(
             text = if (binanceStatus.connected) "Synced Binance USD-M Futures Equity" else "USD-M Futures Portfolio & Realized Ledger",
@@ -212,10 +215,23 @@ fun PortfolioAssetScreen(
             color = TextSecondary
           )
         }
-        TextButton(onClick = onOpenHistory, modifier = Modifier.testTag("portfolio_history_btn")) {
-          Icon(Icons.Default.History, contentDescription = "History", tint = ElectricBlue, modifier = Modifier.size(18.dp))
-          Spacer(Modifier.width(4.dp))
-          Text("History", color = ElectricBlue)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          TextButton(
+            onClick = onOpenPerformance,
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("portfolio_performance_btn")
+          ) {
+            Icon(Icons.Default.Analytics, contentDescription = strings.screenAiPerformance, tint = ProfitEmerald, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Stats", color = ProfitEmerald)
+          }
+          TextButton(
+            onClick = onOpenHistory,
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("portfolio_history_btn")
+          ) {
+            Icon(Icons.Default.History, contentDescription = "History", tint = ElectricBlue, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("History", color = ElectricBlue)
+          }
         }
       }
     }
@@ -554,6 +570,16 @@ fun PortfolioAssetScreen(
               }
               MetricKeyValueRow("Total Closed Exits", "${realizedCurve.size - 1}", ElectricBlue)
               MetricKeyValueRow("Net Realized PnL", "${if (latest >= 0) "+" else ""}${"%.2f".format(latest)} USDT", lineColor)
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+              onClick = onOpenPerformance,
+              modifier = Modifier.fillMaxWidth().height(48.dp).testTag("portfolio_tab_open_performance_btn"),
+              shape = RoundedCornerShape(12.dp)
+            ) {
+              Icon(Icons.Default.Analytics, contentDescription = null, tint = ProfitEmerald, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Open Full AI Performance Center", color = ProfitEmerald, fontWeight = FontWeight.Bold)
             }
           }
         }

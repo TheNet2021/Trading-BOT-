@@ -211,6 +211,22 @@ object LocalPinTradingStore {
     return realized
   }
 
+  fun recordVerifiedClosedTrade(trade: TradeRecord) {
+    val now = Timestamp.now()
+    val cleanOrderId = trade.binanceOrderId.ifBlank { "CLOSE-${trade.symbol}-${System.currentTimeMillis()}" }
+    val existing = trades.value
+    if (existing.any { it.binanceOrderId.equals(cleanOrderId, ignoreCase = true) }) return
+    val item = trade.copy(
+      id = newId("trd"),
+      userId = LocalPinSession.LOCAL_PIN_USER_ID,
+      binanceOrderId = cleanOrderId.take(80),
+      decisionId = trade.decisionId.ifBlank { "risk_exit" }.take(128),
+      createdAt = trade.createdAt ?: now,
+      updatedAt = now
+    )
+    trades.update { listOf(item) + it }
+  }
+
   fun updatePositionsMarkToMarket(updates: List<Triple<String, Double, Double>>) {
     if (updates.isEmpty()) return
     val map = updates.associateBy { it.first }

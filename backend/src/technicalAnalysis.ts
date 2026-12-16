@@ -28,6 +28,10 @@ export interface TechnicalSnapshot {
   emaAlignment: "BULL_STACK" | "BEAR_STACK" | "MIXED";
   recentSupport: number;
   recentResistance: number;
+  priorSupport: number;
+  priorResistance: number;
+  breakoutSignal: "BULL_BREAKOUT" | "BEAR_BREAKOUT" | "NONE";
+  breakoutStrength: number;
   volumeSurgeRatio: number;
   trendBias: "BULLISH" | "BEARISH" | "NEUTRAL";
   htfTrendBias: "BULLISH" | "BEARISH" | "NEUTRAL";
@@ -206,6 +210,15 @@ export function buildTechnicalSnapshot(
     ? Math.max(...recentSlice.map((c) => c.high))
     : lastPrice * 1.02;
 
+  // Exclude latest bar when locating prior Support/Resistance zones to prevent lookahead bias
+  const priorWindow = candles.length > 2 ? candles.slice(-25, -1) : candles.slice(0, Math.max(1, candles.length - 1));
+  const priorSupport = priorWindow.length
+    ? Math.min(...priorWindow.map((c) => c.low))
+    : lastPrice * 0.98;
+  const priorResistance = priorWindow.length
+    ? Math.max(...priorWindow.map((c) => c.high))
+    : lastPrice * 1.02;
+
   const volumes = candles.map((c) => c.volume);
   const recentVol = volumes[volumes.length - 1] ?? 0;
   const avgVol =
@@ -218,6 +231,26 @@ export function buildTechnicalSnapshot(
       : ema9 < ema21 && ema21 < ema50
       ? "BEAR_STACK"
       : "MIXED";
+
+  let breakoutSignal: "BULL_BREAKOUT" | "BEAR_BREAKOUT" | "NONE" = "NONE";
+  let breakoutStrength = 0;
+  if (priorWindow.length >= 6 && priorResistance > 0 && priorSupport > 0) {
+    if (lastPrice > priorResistance * 1.0005 && emaAlignment !== "BEAR_STACK") {
+      breakoutSignal = "BULL_BREAKOUT";
+      const pctThrough = ((lastPrice - priorResistance) / priorResistance) * 100;
+      breakoutStrength = Math.min(
+        100,
+        Math.round(45 + Math.min(30, pctThrough * 20) + Math.min(25, Math.max(0, volumeSurgeRatio - 0.8) * 18))
+      );
+    } else if (lastPrice < priorSupport * 0.9995 && emaAlignment !== "BULL_STACK") {
+      breakoutSignal = "BEAR_BREAKOUT";
+      const pctThrough = ((priorSupport - lastPrice) / priorSupport) * 100;
+      breakoutStrength = Math.min(
+        100,
+        Math.round(45 + Math.min(30, pctThrough * 20) + Math.min(25, Math.max(0, volumeSurgeRatio - 0.8) * 18))
+      );
+    }
+  }
 
   let trendBias: "BULLISH" | "BEARISH" | "NEUTRAL" = "NEUTRAL";
   if (emaAlignment === "BULL_STACK" && macdLine >= macdSignal) trendBias = "BULLISH";
@@ -239,6 +272,8 @@ export function buildTechnicalSnapshot(
   else if (rsi14 <= 47 && rsi14 >= 28) score -= 10;
   else if (rsi14 > 78) score -= 8; // overheated longs
   else if (rsi14 < 22) score += 8; // oversold bounce risk
+  if (breakoutSignal === "BULL_BREAKOUT" && volumeSurgeRatio >= 1.1) score += 8;
+  else if (breakoutSignal === "BEAR_BREAKOUT" && volumeSurgeRatio >= 1.1) score -= 8;
   if (adx14 >= 24) {
     score = Math.round(score * 1.15);
   }
@@ -267,6 +302,10 @@ export function buildTechnicalSnapshot(
     emaAlignment,
     recentSupport,
     recentResistance,
+    priorSupport,
+    priorResistance,
+    breakoutSignal,
+    breakoutStrength,
     volumeSurgeRatio,
     trendBias,
     htfTrendBias,

@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.local.CachedTickerEntity
 import com.example.data.local.LocalPinSession
 import com.example.data.local.LocalPinTradingStore
 import com.example.data.model.AiConfig
@@ -9,14 +10,21 @@ import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.model.TradingStrategy
 import com.example.data.remote.DirectBinanceFuturesClient
+import com.example.data.remote.EligibilityReportDto
 import com.example.data.remote.NetworkFactory
+import com.example.data.remote.RankedCandidateDto
+import com.example.data.remote.RankedSelectionReportDto
+import com.example.data.remote.WorkerPerformanceTradeDto
 import com.example.data.repository.BinanceStreamParser
 import com.example.domain.AutonomousAiAgent
 import com.example.domain.CandleBar
 import com.example.domain.DeterministicRiskValidator
 import com.example.domain.IndicatorSnapshot
 import com.example.domain.KeepTrackingAction
+import com.example.domain.PerformanceAnalyticsCalculator
 import com.example.domain.RiskEvaluationInput
+import com.example.domain.ScannerCategory
+import com.example.domain.SelfDiagnosisBuilder
 import com.example.domain.StrategyGateEvaluator
 import com.example.domain.StrategyRuleConfig
 import com.example.domain.TechnicalIndicators
@@ -25,6 +33,7 @@ import com.example.domain.formatCompactChartPrice
 import com.example.domain.formatCryptoPrice
 import com.example.domain.stringsFor
 import com.example.ui.notifications.TradeCloseSummary
+import com.google.firebase.Timestamp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1533,6 +1542,216 @@ class ExampleUnitTest {
     assertTrue("Expected $6.50 @ 1x TRXUSDT to approve: ${trx650.reason}", trx650.approved)
     assertTrue("Expected 1x leverage in reason: ${trx650.reason}", trx650.reason.contains("1x"))
     assertTrue(trx650.notionalUsdt >= 5.0 && trx650.notionalUsdt <= 6.50)
+  }
+
+  @Test
+  fun `performance analytics calculator handles empty state, real metrics, and deduplication`() {
+    val empty = PerformanceAnalyticsCalculator.compute(
+      trades = listOf(
+        TradeRecord(
+          id = "entry_only",
+          symbol = "TRXUSDT",
+          side = "BUY",
+          mode = "TESTNET",
+          price = 0.25,
+          quantity = 20.0,
+          notionalUsdt = 5.0,
+          realizedPnlUsdt = 0.0,
+          decisionId = "ai_entry"
+        )
+      )
+    )
+    assertTrue(empty.isEmpty)
+    assertEquals(0, empty.totalTrades)
+
+    val t1Ms = 1_700_000_000_000L
+    val t2Ms = t1Ms + 300_000L
+    val t3Ms = t2Ms + 600_000L
+
+    val workerTrades = listOf(
+      WorkerPerformanceTradeDto(
+        id = "wt_1",
+        symbol = "TRXUSDT",
+        mode = "TESTNET",
+        positionSide = "LONG",
+        leverage = 1,
+        entryPrice = 0.25,
+        exitPrice = 0.26,
+        quantity = 20.0,
+        netPnlUsdt = 0.20,
+        totalFeesUsdt = 0.004,
+        roePct = 4.0,
+        durationMs = 120_000L,
+        closedAtMs = t1Ms,
+        closingReason = "Take Profit Hit"
+      )
+    )
+    val ledgerTrades = listOf(
+      // Overlaps with wt_1 within 10s bucket and should be deduplicated
+      TradeRecord(
+        id = "dup_1",
+        symbol = "TRXUSDT",
+        side = "SELL",
+        mode = "TESTNET",
+        price = 0.26,
+        quantity = 20.0,
+        notionalUsdt = 5.20,
+        feeUsdt = 0.004,
+        realizedPnlUsdt = 0.20,
+        binanceOrderId = "CLOSE-1001",
+        decisionId = "risk_exit",
+        createdAt = Timestamp(java.util.Date(t1Ms + 2_000L))
+      ),
+      TradeRecord(
+        id = "loss_2",
+        symbol = "DOGEUSDT",
+        side = "SELL",
+        mode = "PAPER",
+        price = 0.14,
+        quantity = 50.0,
+        notionalUsdt = 7.0,
+        feeUsdt = 0.006,
+        realizedPnlUsdt = -0.10,
+        binanceOrderId = "PAPER-EXIT-2",
+        decisionId = "risk_exit",
+        createdAt = Timestamp(java.util.Date(t2Ms))
+      ),
+      TradeRecord(
+        id = "win_3",
+        symbol = "XRPUSDT",
+        side = "BUY",
+        mode = "PAPER",
+        price = 0.50,
+        quantity = 10.0,
+        notionalUsdt = 5.0,
+        feeUsdt = 0.004,
+        realizedPnlUsdt = 0.30,
+        binanceOrderId = "PAPER-EXIT-3",
+        decisionId = "risk_exit",
+        createdAt = Timestamp(java.util.Date(t3Ms))
+      )
+    )
+
+    val summary = PerformanceAnalyticsCalculator.compute(
+      trades = ledgerTrades,
+      workerTrades = workerTrades,
+      startingCapitalUsdt = 10.0
+    )
+    assertFalse(summary.isEmpty)
+    assertEquals(3, summary.totalTrades)
+    assertEquals(2, summary.wins)
+    assertEquals(1, summary.losses)
+    assertEquals(66.666, summary.winRatePct, 0.2)
+    assertEquals(0.40, summary.netPnlUsdt, 1e-6)
+    assertEquals(0.014, summary.totalFeesUsdt, 1e-6)
+    assertEquals(5.0, summary.profitFactor, 1e-3) // 0.50 / 0.10
+    assertEquals(0.10, summary.maxDrawdownUsdt, 1e-6)
+    assertTrue(summary.maxDrawdownPct > 0.0)
+    assertEquals(120_000L, summary.avgDurationMs)
+    assertEquals(3, summary.equityCurve.size)
+  }
+
+  @Test
+  fun `technical indicators compute non-lookahead support resistance, breakout, and 4-layer qualityScore`() {
+    val bars = (0 until 60).map { i ->
+      val base = 100.0 + i * 0.2
+      CandleBar(
+        openTime = i * 60_000L,
+        open = base - 0.1,
+        high = base + 0.5,
+        low = base - 0.4,
+        close = base,
+        volume = 1000.0
+      )
+    } + CandleBar(
+      openTime = 60 * 60_000L,
+      open = 112.0,
+      high = 116.0,
+      low = 111.8,
+      close = 115.5,
+      volume = 2800.0
+    )
+
+    val snap = TechnicalIndicators.analyze("SOLUSDT", bars)
+    assertEquals("BULL_BREAKOUT", snap.breakoutSignal)
+    assertTrue(snap.breakoutStrength > 40)
+    assertTrue(snap.priorResistance < snap.lastPrice)
+    assertTrue(snap.priorSupport < snap.priorResistance)
+    assertTrue(snap.qualityScore in 50..100)
+  }
+
+  @Test
+  fun `scanner category filters enforce FAV without BTC fallback and rank gainers losers hot`() {
+    val tickers = listOf(
+      CachedTickerEntity("BTCUSDT", 90000.0, 1.2, 500_000_000.0, 91000.0, 88000.0, 0L),
+      CachedTickerEntity("TRXUSDT", 0.25, 6.5, 45_000_000.0, 0.26, 0.23, 0L),
+      CachedTickerEntity("DOGEUSDT", 0.15, -4.8, 120_000_000.0, 0.16, 0.14, 0L),
+      CachedTickerEntity("ILLIQUIDUSDT", 0.10, 25.0, 10_000.0, 0.12, 0.09, 0L)
+    )
+
+    val emptyFav = ScannerCategory.filterAndRankTickers(ScannerCategory.FAV, tickers, emptyList())
+    assertTrue("Empty FAV watchlist must return empty without BTCUSDT fallback", emptyFav.isEmpty())
+
+    val trxFav = ScannerCategory.filterAndRankTickers(ScannerCategory.FAV, tickers, listOf("trxusdt"))
+    assertEquals(listOf("TRXUSDT"), trxFav.map { it.symbol })
+
+    val gainers = ScannerCategory.filterAndRankTickers(ScannerCategory.GAINERS, tickers, emptyList())
+    assertEquals("TRXUSDT", gainers.first().symbol)
+    assertFalse(gainers.any { it.symbol == "DOGEUSDT" || it.symbol == "ILLIQUIDUSDT" })
+
+    val losers = ScannerCategory.filterAndRankTickers(ScannerCategory.LOSERS, tickers, emptyList())
+    assertEquals(listOf("DOGEUSDT"), losers.map { it.symbol })
+
+    val hot = ScannerCategory.filterAndRankTickers(ScannerCategory.HOT, tickers, emptyList())
+    assertEquals("TRXUSDT", hot.first().symbol)
+  }
+
+  @Test
+  fun `self diagnosis builder maps ready, eligibility, strategy, and throwable causes accurately`() {
+    val readyReport = RankedSelectionReportDto(
+      executionStatus = "READY_AWAITING_START",
+      selectedSymbol = "TRXUSDT",
+      selectedDirection = "LONG",
+      selectedReason = "Valid setup ready"
+    )
+    val readyDiag = SelfDiagnosisBuilder.fromPipelineState(readyReport, null, null)
+    assertNotNull(readyDiag)
+    assertEquals("READY_AWAITING_START", readyDiag!!.errorCode)
+    assertTrue(readyDiag.isReady)
+
+    val rejectedReport = RankedSelectionReportDto(
+      executionStatus = "NO_VALID_CANDIDATE",
+      selectedReason = "TRXUSDT needs $5.04 margin at 1x",
+      candidates = listOf(
+        RankedCandidateDto(
+          rank = 1,
+          symbol = "TRXUSDT",
+          direction = "LONG",
+          status = "REJECTED_ELIGIBILITY",
+          rejectionReason = "Available $4.55 < min required $5.04"
+        )
+      )
+    )
+    val eligReport = EligibilityReportDto(
+      availableUsdt = 4.55,
+      totalChecked = 1,
+      eligibleCount = 0,
+      rejectedCount = 1,
+      cheapestOverallSymbol = "TRXUSDT",
+      lowestMinRequiredCapitalUsdt = 5.04
+    )
+    val eligDiag = SelfDiagnosisBuilder.fromPipelineState(rejectedReport, eligReport, null)
+    assertNotNull(eligDiag)
+    assertEquals("MIN_NOTIONAL_AND_BALANCE", eligDiag!!.errorCode)
+    assertEquals("RISK_CAPITAL", eligDiag.source)
+    assertTrue(eligDiag.isBlocking)
+
+    val wlDiag = SelfDiagnosisBuilder.fromThrowable(
+      IllegalStateException("empty watchlist"),
+      "Watchlist is empty. Star at least one pair."
+    )
+    assertEquals("WATCHLIST_EMPTY", wlDiag.errorCode)
+    assertEquals("SCANNER", wlDiag.source)
   }
 }
 

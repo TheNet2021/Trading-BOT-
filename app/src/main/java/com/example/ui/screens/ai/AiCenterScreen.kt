@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.Settings
@@ -35,6 +36,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +62,8 @@ import com.example.domain.AgentChatMessage
 import com.example.domain.AppStrings
 import com.example.domain.IndicatorSnapshot
 import com.example.domain.LiveEngineEvent
+import com.example.domain.ScannerCategory
+import com.example.domain.SelfDiagnosisUiModel
 import com.example.domain.StrategyGateResult
 import com.example.domain.VolatilitySnapshot
 import com.example.domain.formatCryptoPrice
@@ -73,6 +77,7 @@ import com.example.ui.components.MetricKeyValueRow
 import com.example.ui.components.OrderEligibilityPanel
 import com.example.ui.components.RankedCandidatesPanel
 import com.example.ui.components.SegmentedTabRow
+import com.example.ui.components.SelfDiagnosisCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.ElectricBlue
@@ -103,10 +108,14 @@ fun AiCenterScreen(
   liveActivityFeed: List<LiveEngineEvent> = emptyList(),
   keepTrackingEnabled: Boolean = true,
   scanAllMarkets: Boolean = false,
+  scannerCategory: String = ScannerCategory.normalize(null, scanAllMarkets),
+  selfDiagnosis: SelfDiagnosisUiModel? = null,
   eligibilityReport: EligibilityReportDto? = null,
   rankedSelection: RankedSelectionReportDto? = null,
   onAnalyzeNow: () -> Unit,
   onCheckEligibility: () -> Unit = {},
+  onFixDiagnosis: ((SelfDiagnosisUiModel) -> Unit)? = null,
+  onOpenPerformance: () -> Unit = {},
   onAskAgent: (String) -> Unit,
   onClearChat: () -> Unit,
   onAnalyzeChartUri: (Uri, String) -> Unit,
@@ -143,8 +152,16 @@ fun AiCenterScreen(
               color = ElectricBlue
             )
           }
-          IconButton(onClick = onOpenConfig) {
-            Icon(Icons.Default.Settings, contentDescription = "AI Config", tint = ElectricBlue)
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+              onClick = onOpenPerformance,
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("ai_open_performance_button")
+            ) {
+              Icon(Icons.Default.Analytics, contentDescription = strings.screenAiPerformance, tint = ProfitEmerald)
+            }
+            IconButton(onClick = onOpenConfig) {
+              Icon(Icons.Default.Settings, contentDescription = "AI Config", tint = ElectricBlue)
+            }
           }
         }
         Text(
@@ -190,7 +207,7 @@ fun AiCenterScreen(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
               Text("Strategy Gate & Market Scan", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
               StatusPill(
-                text = if (scanAllMarkets) "ALL USD-M ($lastScannedMarketsCount)" else "WATCHLIST ($lastScannedMarketsCount)",
+                text = "${ScannerCategory.label(scannerCategory, strings.isArabic).uppercase(Locale.US)} ($lastScannedMarketsCount)",
                 color = ElectricBlue
               )
             }
@@ -228,12 +245,23 @@ fun AiCenterScreen(
           }
         }
 
+        if (selfDiagnosis != null) {
+          item {
+            SelfDiagnosisCard(
+              diagnosis = selfDiagnosis,
+              onFixAction = onFixDiagnosis
+            )
+          }
+        }
+
         item {
           RankedCandidatesPanel(
             report = rankedSelection,
             isBusy = isBusy,
             onScanNow = onAnalyzeNow,
-            compact = false
+            compact = false,
+            selfDiagnosis = selfDiagnosis,
+            onFixDiagnosis = onFixDiagnosis
           )
         }
 
@@ -295,7 +323,11 @@ fun AiCenterScreen(
         if (decisions.isEmpty()) {
           item {
             TerminalCard {
-              Text("No structured signals generated yet. Tap Analyze Markets Now to scan your watchlist.", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+              Text(
+                text = "No structured signals generated yet. Tap Analyze Markets Now to scan ${ScannerCategory.label(scannerCategory, strings.isArabic)}.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextMuted
+              )
             }
           }
         } else {

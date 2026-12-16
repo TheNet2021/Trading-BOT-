@@ -3,6 +3,7 @@ import {
   BinanceEnvironment,
   EncryptedBlob,
   StoredBinanceStatus,
+  StoredClosedTradeRecord,
   StoredDiagnosticExecutionState,
   StoredEngineConfig,
   StoredEngineRuntime,
@@ -25,6 +26,7 @@ const memoryEngineConfig = new Map<string, StoredEngineConfig>();
 const memoryTrackedPositions = new Map<string, StoredTrackedPosition[]>();
 const memoryNotifications = new Map<string, StoredNotificationEvent[]>();
 const memoryDiagState = new Map<string, StoredDiagnosticExecutionState>();
+const memoryClosedTrades = new Map<string, StoredClosedTradeRecord[]>();
 const memoryRegisteredUids = new Set<string>(["worker_owner"]);
 
 export interface DecryptedCredentials {
@@ -278,10 +280,20 @@ export class FreePlanStorageVault {
   async getEngineConfig(uid: string): Promise<StoredEngineConfig> {
     if (this.env.NEMOTRADE_KV) {
       const stored = await this.getJson<StoredEngineConfig>(`engine_cfg:${uid}`);
-      if (stored) return stored;
+      if (stored) {
+        return {
+          ...stored,
+          scannerCategory: stored.scannerCategory ?? (stored.scanAllMarkets ? "ALL" : "FAV"),
+        };
+      }
     } else {
       const mem = memoryEngineConfig.get(uid);
-      if (mem) return mem;
+      if (mem) {
+        return {
+          ...mem,
+          scannerCategory: mem.scannerCategory ?? (mem.scanAllMarkets ? "ALL" : "FAV"),
+        };
+      }
     }
     return {
       userId: uid,
@@ -300,6 +312,7 @@ export class FreePlanStorageVault {
       allowNoTrade: true,
       keepTrackingEnabled: true,
       scanAllMarkets: false,
+      scannerCategory: "FAV",
       watchlistPairs: [],
       strategyRules: [],
       updatedAtIso: new Date().toISOString(),
@@ -381,6 +394,25 @@ export class FreePlanStorageVault {
       await this.putJson(`diag_exec:${state.userId}`, state);
     } else {
       memoryDiagState.set(state.userId, state);
+    }
+  }
+
+  async getClosedTrades(uid: string): Promise<StoredClosedTradeRecord[]> {
+    if (this.env.NEMOTRADE_KV) {
+      return (await this.getJson<StoredClosedTradeRecord[]>(`perf_trades:${uid}`)) || [];
+    }
+    return memoryClosedTrades.get(uid) || [];
+  }
+
+  async saveClosedTrade(uid: string, record: StoredClosedTradeRecord): Promise<void> {
+    const existing = await this.getClosedTrades(uid);
+    const deduped = [record, ...existing.filter((t) => t.id !== record.id)]
+      .sort((a, b) => b.closedAtMs - a.closedAtMs)
+      .slice(0, 200);
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(`perf_trades:${uid}`, deduped);
+    } else {
+      memoryClosedTrades.set(uid, deduped);
     }
   }
 }

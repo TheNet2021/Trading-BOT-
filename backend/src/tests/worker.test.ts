@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BinanceFuturesClient, BinanceGeoRestrictedError } from "../binanceClient";
+import {
+  evaluateRankedCandidatesPipeline,
+  filterTickersByScannerCategory,
+  normalizeScannerCategory,
+} from "../candidatePipeline";
 import { decryptCredentialSecret, encryptCredentialSecret, maskApiKey, signBinanceQuery, timingSafeEqual } from "../cryptoWeb";
-import { evaluateSymbolEligibility } from "../eligibilityChecker";
+import { evaluateMarketEligibilityBatch, evaluateSymbolEligibility } from "../eligibilityChecker";
 import { GeminiAgentClient } from "../geminiAgent";
 import { IsolateRateLimiter } from "../rateLimit";
 import { DeterministicRiskEngine } from "../riskEngine";
@@ -3610,10 +3615,207 @@ test("Watchlist-only TRXUSDT enforces single source of truth, blocks empty watch
     assert.ok(closeEvt!.body.includes("Duration"), "Expected Duration in TRADE_CLOSE notification");
     assert.ok(closeEvt!.tradeClose!.netPnlUsdt > 0, "Expected positive net PnL on winning TP exit");
     assert.ok(closeEvt!.tradeClose!.closingReason.includes("Take-Profit"));
+
+    // Verify GET /api/v1/performance returns persisted real closed trade metrics
+    const perfRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/performance", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(perfRes.status, 200);
+    const perfJson = (await perfRes.json()) as {
+      trades: Array<{ symbol: string; netPnlUsdt: number }>;
+      summary: { totalTrades: number; wins: number; winRatePct: number; netPnlUsdt: number; totalFeesUsdt: number };
+    };
+    assert.equal(perfJson.summary.totalTrades, 1);
+    assert.equal(perfJson.summary.wins, 1);
+    assert.equal(perfJson.summary.winRatePct, 100);
+    assert.ok(perfJson.summary.netPnlUsdt > 0);
+    assert.equal(perfJson.trades[0].symbol, "TRXUSDT");
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("ScannerCategory filtering, non-lookahead S/R breakout detection, 4-layer quality ranking, and SelfDiagnosisReport", async () => {
+  const tickers = [
+    { symbol: "ALPHAUSDT", lastPrice: 1.5, priceChangePercent: 12.4, quoteVolume: 180_000_000 },
+    { symbol: "BETAUSDT", lastPrice: 2.0, priceChangePercent: -9.8, quoteVolume: 220_000_000 },
+    { symbol: "GAMMAUSDT", lastPrice: 10.0, priceChangePercent: 3.1, quoteVolume: 900_000_000 },
+    { symbol: "TRXUSDT", lastPrice: 0.25, priceChangePercent: -1.4, quoteVolume: 400_000_000 },
+  ];
+
+  assert.equal(normalizeScannerCategory("TRENDING", false), "HOT");
+  assert.equal(normalizeScannerCategory(undefined, true), "ALL");
+  assert.equal(normalizeScannerCategory(undefined, false), "FAV");
+
+  const gainers = filterTickersByScannerCategory(tickers, "GAINERS", ["TRXUSDT"]);
+  assert.deepEqual(gainers.map((t) => t.symbol), ["ALPHAUSDT", "GAMMAUSDT"]);
+
+  const losers = filterTickersByScannerCategory(tickers, "LOSERS", ["TRXUSDT"]);
+  assert.deepEqual(losers.map((t) => t.symbol), ["BETAUSDT", "TRXUSDT"]);
+
+  const favOnly = filterTickersByScannerCategory(tickers, "FAV", ["TRXUSDT"]);
+  assert.deepEqual(favOnly.map((t) => t.symbol), ["TRXUSDT"]);
+
+  const hotRanked = filterTickersByScannerCategory(tickers, "HOT", ["TRXUSDT"]);
+  assert.equal(hotRanked[0].symbol, "ALPHAUSDT");
+
+  // Build 40 trending candles capped under 102.0 resistance on bars 0..38, then bar 39 breaks out cleanly to 104.8
+  const breakoutCandles: OHLCVCandle[] = [];
+  for (let i = 0; i < 40; i++) {
+    const t = 1700000000000 + i * 3600000;
+    if (i < 39) {
+      const base = 92.0 + i * 0.24;
+      const close = Math.min(101.6, base + (i % 3 === 0 ? -0.15 : 0.22));
+      breakoutCandles.push({
+        openTime: t,
+        open: base - 0.12,
+        high: i === 38 ? 102.0 : Math.min(102.0, close + 0.35),
+        low: Math.max(91.5, close - 0.5),
+        close,
+        volume: 10_000 + i * 100,
+        closeTime: t + 3599000,
+      });
+    } else {
+      breakoutCandles.push({
+        openTime: t,
+        open: 101.5,
+        high: 105.0,
+        low: 101.3,
+        close: 104.8,
+        volume: 32_000,
+        closeTime: t + 3599000,
+      });
+    }
+  }
+  const snap = buildTechnicalSnapshot("ALPHAUSDT", breakoutCandles, 5.2, 500_000_000, "BULLISH", 0.01);
+  assert.equal(snap.priorResistance, 102.0);
+  assert.ok(snap.priorSupport < 102.0);
+  assert.equal(snap.breakoutSignal, "BULL_BREAKOUT");
+  assert.ok(snap.breakoutStrength >= 60);
+
+  const filtersMap = new Map([["ALPHAUSDT", { minNotional: 5, minQty: 1, stepSize: 1 }]]);
+  const eligCfgSmall = {
+    availableUsdt: 25,
+    usedMarginUsdt: 0,
+    configuredLeverage: 5,
+    noLeverageMode: false,
+    maxRiskPerTradePct: 5,
+    maxExposurePct: 80,
+    openSymbols: [],
+  };
+  const eligSmall = evaluateMarketEligibilityBatch(
+    [{ symbol: "ALPHAUSDT", lastPrice: snap.lastPrice, minNotional: 5, minQty: 1, stepSize: 1, atrPct: snap.atrPct, quantScore: snap.quantScore }],
+    eligCfgSmall
+  );
+  const kMap = new Map([["ALPHAUSDT", breakoutCandles]]);
+  const rankedSmall = evaluateRankedCandidatesPipeline({
+    totalMarketsAnalyzed: 1,
+    allSnapshots: [snap],
+    aiDecisions: [],
+    filtersMap,
+    eligibilityReport: eligSmall,
+    eligibilityCfg: eligCfgSmall,
+    strategyRules: [],
+    klines1hMap: kMap,
+    riskEngine: new DeterministicRiskEngine(),
+    riskConfigBase: {
+      allocatedCapitalUsdt: 25,
+      tradingMode: "PAPER",
+      liveModeUnlocked: false,
+      marketCategory: "FUTURES",
+      futuresLeverage: 5,
+      noLeverageMode: false,
+      maxRiskPerTradePct: 5,
+      maxDailyLossPct: 5,
+      maxOpenPositions: 4,
+      maxExposurePct: 80,
+      minRiskRewardRatio: 1.5,
+    },
+    runtimeSnapshot: {
+      status: "RUNNING",
+      allocatedUsedUsdt: 0,
+      dailyPnlUsdt: 0,
+      openPositionsCount: 0,
+      openSymbols: [],
+      recentOrderTimestampsMs: {},
+    },
+    minConfidence: 0.65,
+    minRiskRewardRatio: 1.5,
+    futuresLeverage: 5,
+    scannerCategory: "GAINERS",
+  });
+  assert.equal(rankedSmall.report.diagnosis?.code, "MIN_NOTIONAL_AND_BALANCE");
+
+  const eligCfg = {
+    ...eligCfgSmall,
+    availableUsdt: 150,
+  };
+  const elig = evaluateMarketEligibilityBatch(
+    [{ symbol: "ALPHAUSDT", lastPrice: snap.lastPrice, minNotional: 5, minQty: 1, stepSize: 1, atrPct: snap.atrPct, quantScore: snap.quantScore }],
+    eligCfg
+  );
+  const ranked = evaluateRankedCandidatesPipeline({
+    totalMarketsAnalyzed: 1,
+    allSnapshots: [snap],
+    aiDecisions: [],
+    filtersMap,
+    eligibilityReport: elig,
+    eligibilityCfg: eligCfg,
+    strategyRules: [],
+    klines1hMap: kMap,
+    riskEngine: new DeterministicRiskEngine(),
+    riskConfigBase: {
+      allocatedCapitalUsdt: 150,
+      tradingMode: "PAPER",
+      liveModeUnlocked: false,
+      marketCategory: "FUTURES",
+      futuresLeverage: 5,
+      noLeverageMode: false,
+      maxRiskPerTradePct: 5,
+      maxDailyLossPct: 5,
+      maxOpenPositions: 4,
+      maxExposurePct: 80,
+      minRiskRewardRatio: 1.5,
+    },
+    runtimeSnapshot: {
+      status: "RUNNING",
+      allocatedUsedUsdt: 0,
+      dailyPnlUsdt: 0,
+      openPositionsCount: 0,
+      openSymbols: [],
+      recentOrderTimestampsMs: {},
+    },
+    minConfidence: 0.65,
+    minRiskRewardRatio: 1.5,
+    futuresLeverage: 5,
+    scannerCategory: "GAINERS",
+  });
+  const top = ranked.report.candidates[0];
+  assert.ok(top.qualityScore >= 70 && top.qualityScore <= 100);
+  assert.equal(top.breakoutSignal, "BULL_BREAKOUT");
+  assert.ok(top.trendScore >= 18);
+  assert.ok(top.breakoutSrScore >= 18);
+  assert.equal(ranked.report.diagnosis?.code, "OPPORTUNITY_VALID");
+
+  // Empty performance endpoint should return 0 trades & 0 win rate with zero mock values
+  const env = makeEnv();
+  const emptyPerf = await worker.fetch(
+    new Request("https://worker.example.dev/api/v1/performance", {
+      headers: { Authorization: "Bearer test-worker-secret-token" },
+    }),
+    env,
+    dummyCtx
+  );
+  assert.equal(emptyPerf.status, 200);
+  const emptyJson = (await emptyPerf.json()) as { trades: unknown[]; summary: { totalTrades: number; winRatePct: number; profitFactor: number } };
+  assert.equal(emptyJson.trades.length, 0);
+  assert.equal(emptyJson.summary.totalTrades, 0);
+  assert.equal(emptyJson.summary.winRatePct, 0);
+  assert.equal(emptyJson.summary.profitFactor, 0);
+});
+
 
 
 

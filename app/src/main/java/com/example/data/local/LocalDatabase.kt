@@ -144,6 +144,7 @@ class AppPreferencesStore(context: Context) {
   private val keyNotificationsEnabled = booleanPreferencesKey("notifications_enabled")
   private val keyKeepTrackingEnabled = booleanPreferencesKey("keep_tracking_enabled")
   private val keyScanAllMarkets = booleanPreferencesKey("scan_all_markets")
+  private val keyScannerCategory = stringPreferencesKey("scanner_category")
   private val keyWidgetOrder = stringPreferencesKey("dashboard_widget_order")
   private val keyHiddenWidgets = stringPreferencesKey("dashboard_hidden_widgets")
 
@@ -156,6 +157,11 @@ class AppPreferencesStore(context: Context) {
   val notificationsEnabledFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyNotificationsEnabled] ?: true }
   val keepTrackingEnabledFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyKeepTrackingEnabled] ?: true }
   val scanAllMarketsFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyScanAllMarkets] ?: false }
+  val scannerCategoryFlow: Flow<String> = appContext.dataStore.data.map { prefs ->
+    val explicit = prefs[keyScannerCategory]
+    if (!explicit.isNullOrBlank()) explicit
+    else if (prefs[keyScanAllMarkets] == true) "ALL" else "FAV"
+  }
 
   val widgetOrderFlow: Flow<List<String>> = appContext.dataStore.data.map { prefs ->
     val saved = prefs[keyWidgetOrder]?.split(",")?.filter { it.isNotBlank() }.orEmpty()
@@ -200,7 +206,24 @@ class AppPreferencesStore(context: Context) {
   }
 
   suspend fun setScanAllMarkets(enabled: Boolean) {
-    appContext.dataStore.edit { it[keyScanAllMarkets] = enabled }
+    appContext.dataStore.edit {
+      it[keyScanAllMarkets] = enabled
+      it[keyScannerCategory] = if (enabled) "ALL" else "FAV"
+    }
+  }
+
+  suspend fun setScannerCategory(category: String) {
+    val norm = when (category.trim().uppercase()) {
+      "ALL" -> "ALL"
+      "GAINERS" -> "GAINERS"
+      "LOSERS" -> "LOSERS"
+      "HOT", "TRENDING" -> "HOT"
+      else -> "FAV"
+    }
+    appContext.dataStore.edit {
+      it[keyScannerCategory] = norm
+      it[keyScanAllMarkets] = (norm != "FAV")
+    }
   }
 
   suspend fun setWidgetOrder(order: List<String>) {

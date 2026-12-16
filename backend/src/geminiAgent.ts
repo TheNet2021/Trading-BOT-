@@ -579,6 +579,7 @@ export class GeminiAgentClient {
       "- USD-M Perpetual Futures ONLY: output LONG (bullish: StopLoss < Entry < TakeProfit), SHORT (bearish: TakeProfit < Entry < StopLoss), HOLD, or NO_TRADE.",
       "- Multi-Market Selectivity: from all scanned markets, select ONLY the single highest-probability opportunity where 1h EMA 9/21/50 stack, 4h Higher-Timeframe trendBias (htfTrendBias), MACD momentum, VWAP side (vwapDistancePct), and quantScore align cleanly.",
       "- Regime Awareness (ADX14): ADX14 >= 22 favors TREND_CONTINUATION / BREAKOUT; ADX14 < 18 is choppy range — choose NO_TRADE unless Bollinger %B extreme (<0.12 or >0.88) offers clean MEAN_REVERSION.",
+      "- Multi-Layer Confluence (Trend + Technical + S/R Breakout + Risk): weigh priorSupport/priorResistance, breakoutSignal & breakoutStrength with volume surge alongside 1h/4h bias.",
       "- Funding Rate Squeeze Intelligence: avoid chasing crowded longs when fundingRatePct > +0.05%; avoid chasing crowded shorts when fundingRatePct < -0.05%.",
       `- Structural ATR Risk Geometry: anchor SL at 1.4x–2.2x ATR14 (or beyond recentSupport / recentResistance) and TP so Risk/Reward >= ${minRr.toFixed(2)}. Keep SL well inside liquidation distance.`,
       hasCustomStrategies
@@ -610,6 +611,10 @@ export class GeminiAgentClient {
       emaAlign: s.emaAlignment,
       support: s.recentSupport,
       resistance: s.recentResistance,
+      priorSupport: s.priorSupport,
+      priorResistance: s.priorResistance,
+      breakout: s.breakoutSignal,
+      breakoutStr: s.breakoutStrength,
       volSurge: Number(s.volumeSurgeRatio.toFixed(2)),
       bias1h: s.trendBias,
       bias4h: s.htfTrendBias,
@@ -670,7 +675,7 @@ export class GeminiAgentClient {
       "- Evaluate EVERY market in marketTelemetry independently — DO NOT stop after evaluating only one symbol.",
       "- Output a ranked `candidates` array (up to 12 entries) sorted in DESCENDING signal quality order (#1 best setup first), evaluating BOTH bullish LONG and bearish SHORT setups fairly.",
       "- Each candidate must specify `action`: LONG (StopLoss < Entry < TakeProfit), SHORT (TakeProfit < Entry < StopLoss), or NO_TRADE.",
-      "- Multi-Market Selectivity: score trend alignment (1h EMA 9/21/50 + 4h htfTrendBias), MACD momentum, ADX14 >= 22 (or BB %B extreme <0.25 or >0.75 for MEAN_REVERSION), VWAP side, volume surge, liquidity, and Funding Rate crowding (avoid longs if fundingPct > +0.05%, shorts if < -0.05%).",
+      "- Multi-Market Selectivity: score 4 layers: Trend (1h EMA 9/21/50 + 4h htfTrendBias + ADX14), Technical (RSI/MACD/VWAP/volSurge), S/R & Breakout (priorSupport/priorResistance, breakoutSignal/breakoutStrength), and Risk (liquidity + Funding Rate crowding).",
       `- Structural ATR Risk Geometry: anchor SL at 1.4x–2.2x ATR14 (inside liquidation distance) and TP so Risk/Reward >= ${minRr.toFixed(2)}.`,
       hasCustomStrategies
         ? "- Active Strategy Gate: check all enabled user Strategy Rules per symbol; mark NO_TRADE if rules are not satisfied."
@@ -700,6 +705,10 @@ export class GeminiAgentClient {
       emaAlign: s.emaAlignment,
       support: s.recentSupport,
       resistance: s.recentResistance,
+      priorSupport: s.priorSupport,
+      priorResistance: s.priorResistance,
+      breakout: s.breakoutSignal,
+      breakoutStr: s.breakoutStrength,
       volSurge: Number(s.volumeSurgeRatio.toFixed(2)),
       bias1h: s.trendBias,
       bias4h: s.htfTrendBias,

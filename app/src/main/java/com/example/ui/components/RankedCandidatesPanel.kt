@@ -40,6 +40,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.RankedCandidateDto
 import com.example.data.remote.RankedSelectionReportDto
+import com.example.domain.ScannerCategory
+import com.example.domain.SelfDiagnosisBuilder
+import com.example.domain.SelfDiagnosisUiModel
 import com.example.domain.formatCryptoPrice
 import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.ElectricBlue
@@ -59,6 +62,8 @@ fun RankedCandidatesPanel(
   isBusy: Boolean,
   onScanNow: () -> Unit,
   compact: Boolean = false,
+  selfDiagnosis: SelfDiagnosisUiModel? = null,
+  onFixDiagnosis: ((SelfDiagnosisUiModel) -> Unit)? = null,
   modifier: Modifier = Modifier
 ) {
   var expandedList by remember(compact) { mutableStateOf(!compact) }
@@ -87,9 +92,9 @@ fun RankedCandidatesPanel(
         )
         Text(
           text = if (report != null) {
-            "${report.totalMarketsAnalyzed} scanned • ${report.deepAnalyzedCount} deeply ranked"
+            "${ScannerCategory.label(report.scannerCategory)} • ${report.totalMarketsAnalyzed} scanned • ${report.deepAnalyzedCount} ranked"
           } else {
-            "Ranks top setups & continues past rejected pairs automatically"
+            "Ranks 4-layer setups & advances past rejected pairs automatically"
           },
           style = MaterialTheme.typography.labelSmall,
           color = ElectricBlue
@@ -123,7 +128,7 @@ fun RankedCandidatesPanel(
 
     if (report == null) {
       Text(
-        text = "Tap Scan or START AI to analyze up to 60 liquid USD-M Futures pairs, separate technical validity from order eligibility, and rank candidates #1..#N.",
+        text = "Tap Scan or START AI to analyze active scanner markets, compute 4-layer quality scores, and rank candidates #1..#N.",
         style = MaterialTheme.typography.bodySmall,
         color = TextMuted
       )
@@ -162,6 +167,14 @@ fun RankedCandidatesPanel(
         value = "${report.rejectedCount}",
         color = if (report.rejectedCount > 0) WarningAmber else ProfitEmerald,
         modifier = Modifier.weight(1f).testTag("ranked_stat_rejected")
+      )
+    }
+
+    val effectiveDiagnosis = selfDiagnosis ?: SelfDiagnosisBuilder.fromWorkerDto(report.diagnosis)
+    if (effectiveDiagnosis != null && !effectiveDiagnosis.isReady) {
+      SelfDiagnosisCard(
+        diagnosis = effectiveDiagnosis,
+        onFixAction = onFixDiagnosis
       )
     }
 
@@ -272,6 +285,12 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
     "SHORT" -> LossCrimson
     else -> WarningAmber
   }
+  val qScore = candidate.qualityScore.takeIf { it > 0 } ?: candidate.signalScore.toInt().coerceIn(0, 100)
+  val qColor = when {
+    qScore >= 70 -> ProfitEmerald
+    qScore >= 50 -> ElectricBlue
+    else -> WarningAmber
+  }
 
   Column(
     modifier = Modifier
@@ -314,6 +333,7 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
           fontWeight = FontWeight.Bold
         )
         StatusPill(text = candidate.direction, color = dirColor)
+        StatusPill(text = "Q$qScore", color = qColor)
         Text(
           text = "${(candidate.confidence * 100).toInt()}%",
           style = MaterialTheme.typography.labelSmall,
@@ -332,6 +352,28 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
           tint = TextMuted,
           modifier = Modifier.size(18.dp)
         )
+      }
+    }
+
+    // 4-Layer Score & Breakout pills
+    if (candidate.trendScore > 0 || candidate.technicalScore > 0 || candidate.breakoutSignal != "NONE") {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(
+          text = "T:${candidate.trendScore} Tc:${candidate.technicalScore} SR:${candidate.breakoutSrScore} R:${candidate.riskScore}",
+          style = MaterialTheme.typography.labelSmall,
+          color = TextSecondary,
+          modifier = Modifier.weight(1f)
+        )
+        if (candidate.breakoutSignal == "BULL_BREAKOUT" || candidate.breakoutSignal == "BEAR_BREAKOUT") {
+          StatusPill(
+            text = if (candidate.breakoutSignal == "BULL_BREAKOUT") "BULL BREAKOUT ${candidate.breakoutStrength}" else "BEAR BREAKOUT ${candidate.breakoutStrength}",
+            color = if (candidate.breakoutSignal == "BULL_BREAKOUT") ProfitEmerald else LossCrimson
+          )
+        }
       }
     }
 
@@ -367,7 +409,7 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
       )
     } else if (candidate.status == "SELECTED" || candidate.status == "EXECUTED") {
       Text(
-        text = "Score ${"%.1f".format(candidate.signalScore)} • R:R 1:${"%.2f".format(candidate.riskRewardRatio)} • ${candidate.recommendedLeverage}x • ${candidate.source}",
+        text = "Quality $qScore/100 • R:R 1:${"%.2f".format(candidate.riskRewardRatio)} • ${candidate.recommendedLeverage}x • ${candidate.source}",
         style = MaterialTheme.typography.labelSmall,
         color = ProfitEmerald
       )
@@ -387,6 +429,13 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
             text = "Entry ${formatCryptoPrice(candidate.entryPrice)} • SL ${formatCryptoPrice(candidate.stopLoss)} • TP ${formatCryptoPrice(candidate.takeProfit)}",
             style = MaterialTheme.typography.labelSmall,
             color = TextPrimary
+          )
+        }
+        if (candidate.priorSupport > 0.0 && candidate.priorResistance > 0.0) {
+          Text(
+            text = "Prior S/R: ${formatCryptoPrice(candidate.priorSupport)} / ${formatCryptoPrice(candidate.priorResistance)} • Breakout: ${candidate.breakoutSignal}",
+            style = MaterialTheme.typography.labelSmall,
+            color = ElectricBlue
           )
         }
         Text(

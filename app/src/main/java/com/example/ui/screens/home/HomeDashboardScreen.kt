@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -47,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,6 +79,8 @@ import com.example.data.remote.EligibilityReportDto
 import com.example.data.remote.RankedSelectionReportDto
 import com.example.domain.AppStrings
 import com.example.domain.LiveEngineEvent
+import com.example.domain.ScannerCategory
+import com.example.domain.SelfDiagnosisUiModel
 import com.example.domain.formatCryptoPrice
 import com.example.domain.formatSyncAgeLabel
 import kotlin.math.abs
@@ -92,6 +96,7 @@ import com.example.ui.components.PriceFlashText
 import com.example.ui.components.RankedCandidatesPanel
 import com.example.ui.components.SectionHeaderRow
 import com.example.ui.components.SegmentedTabRow
+import com.example.ui.components.SelfDiagnosisCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.CardBorderNavy
@@ -133,6 +138,8 @@ fun HomeDashboardScreen(
   strings: AppStrings,
   keepTrackingEnabled: Boolean = true,
   scanAllMarkets: Boolean = false,
+  scannerCategory: String = ScannerCategory.normalize(null, scanAllMarkets),
+  selfDiagnosis: SelfDiagnosisUiModel? = null,
   liveEnginePhase: String = "IDLE",
   liveActivityFeed: List<LiveEngineEvent> = emptyList(),
   lastScannedMarketsCount: Int = 0,
@@ -146,6 +153,8 @@ fun HomeDashboardScreen(
   onToggleNoLeverageMode: (Boolean) -> Unit = {},
   onToggleKeepTracking: (Boolean) -> Unit = {},
   onToggleScanAllMarkets: (Boolean) -> Unit = {},
+  onSelectScannerCategory: (String) -> Unit = { cat -> onToggleScanAllMarkets(cat != ScannerCategory.FAV) },
+  onFixDiagnosis: ((SelfDiagnosisUiModel) -> Unit)? = null,
   onAnalyzeNow: () -> Unit,
   onCheckEligibility: () -> Unit = {},
   onSyncRealCapital: () -> Unit,
@@ -265,7 +274,7 @@ fun HomeDashboardScreen(
               isBusy = isBusy,
               strings = strings,
               keepTrackingEnabled = keepTrackingEnabled,
-              scanAllMarkets = scanAllMarkets,
+              scannerCategory = scannerCategory,
               liveEnginePhase = liveEnginePhase,
               liveActivityFeed = liveActivityFeed,
               lastScannedMarketsCount = lastScannedMarketsCount,
@@ -276,9 +285,15 @@ fun HomeDashboardScreen(
               onSelectLeverage = onSelectLeverage,
               onToggleNoLeverageMode = onToggleNoLeverageMode,
               onToggleKeepTracking = onToggleKeepTracking,
-              onToggleScanAllMarkets = onToggleScanAllMarkets,
+              onSelectScannerCategory = onSelectScannerCategory,
               onAnalyzeNow = onAnalyzeNow
             )
+            if (selfDiagnosis != null && !selfDiagnosis.isReady) {
+              SelfDiagnosisCard(
+                diagnosis = selfDiagnosis,
+                onFixAction = onFixDiagnosis
+              )
+            }
             OrderEligibilityPanel(
               report = eligibilityReport,
               isBusy = isBusy,
@@ -289,7 +304,9 @@ fun HomeDashboardScreen(
               report = rankedSelection,
               isBusy = isBusy,
               onScanNow = onAnalyzeNow,
-              compact = true
+              compact = true,
+              selfDiagnosis = selfDiagnosis,
+              onFixDiagnosis = onFixDiagnosis
             )
           }
         }
@@ -354,11 +371,27 @@ fun HomeDashboardScreen(
               verticalAlignment = Alignment.CenterVertically
             ) {
               Text(widgetLabel(id), style = MaterialTheme.typography.bodyMedium, color = TextPrimary, modifier = Modifier.weight(1f))
-              IconButton(onClick = { onMoveWidget(id, true) }, enabled = idx > 0, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", tint = if (idx > 0) ElectricBlue else TextMuted)
+              IconButton(
+                onClick = { onMoveWidget(id, true) },
+                enabled = idx > 0
+              ) {
+                Icon(
+                  Icons.Default.ArrowUpward,
+                  contentDescription = "Move Up",
+                  tint = if (idx > 0) ElectricBlue else TextMuted,
+                  modifier = Modifier.size(18.dp)
+                )
               }
-              IconButton(onClick = { onMoveWidget(id, false) }, enabled = idx < widgetOrder.lastIndex, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", tint = if (idx < widgetOrder.lastIndex) ElectricBlue else TextMuted)
+              IconButton(
+                onClick = { onMoveWidget(id, false) },
+                enabled = idx < widgetOrder.lastIndex
+              ) {
+                Icon(
+                  Icons.Default.ArrowDownward,
+                  contentDescription = "Move Down",
+                  tint = if (idx < widgetOrder.lastIndex) ElectricBlue else TextMuted,
+                  modifier = Modifier.size(18.dp)
+                )
               }
               Switch(checked = visible, onCheckedChange = { onToggleWidget(id) })
             }
@@ -479,7 +512,7 @@ private fun EngineControlWidget(
   isBusy: Boolean,
   strings: AppStrings,
   keepTrackingEnabled: Boolean,
-  scanAllMarkets: Boolean,
+  scannerCategory: String,
   liveEnginePhase: String,
   liveActivityFeed: List<LiveEngineEvent>,
   lastScannedMarketsCount: Int,
@@ -490,7 +523,7 @@ private fun EngineControlWidget(
   onSelectLeverage: (Int) -> Unit,
   onToggleNoLeverageMode: (Boolean) -> Unit,
   onToggleKeepTracking: (Boolean) -> Unit,
-  onToggleScanAllMarkets: (Boolean) -> Unit,
+  onSelectScannerCategory: (String) -> Unit,
   onAnalyzeNow: () -> Unit
 ) {
   val running = engineState.status == "RUNNING"
@@ -556,29 +589,44 @@ private fun EngineControlWidget(
       }
     }
 
-    Row(
+    Column(
       modifier = Modifier
         .fillMaxWidth()
         .clip(RoundedCornerShape(12.dp))
         .background(ObsidianSurface)
         .padding(horizontal = 10.dp, vertical = 6.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-      verticalAlignment = Alignment.CenterVertically
+      verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-      FilterChip(
-        selected = keepTrackingEnabled,
-        onClick = { onToggleKeepTracking(!keepTrackingEnabled) },
-        label = { Text(if (keepTrackingEnabled) "KEEP TRACKING: ON" else "KEEP TRACKING: OFF") },
-        modifier = Modifier.testTag("keep_tracking_chip")
-      )
-      FilterChip(
-        selected = scanAllMarkets,
-        onClick = { onToggleScanAllMarkets(!scanAllMarkets) },
-        label = { Text(if (scanAllMarkets) "All Markets" else "Watchlist") },
-        modifier = Modifier.testTag("scan_all_markets_chip")
-      )
-      if (liveEnginePhase != "IDLE") {
-        StatusPill(liveEnginePhase, ElectricPurple)
+      Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        FilterChip(
+          selected = keepTrackingEnabled,
+          onClick = { onToggleKeepTracking(!keepTrackingEnabled) },
+          label = { Text(if (keepTrackingEnabled) "KEEP TRACKING: ON" else "KEEP TRACKING: OFF") },
+          modifier = Modifier.testTag("keep_tracking_chip")
+        )
+        StatusPill("Scan: ${ScannerCategory.label(scannerCategory, strings.isArabic)}", ElectricBlue)
+        if (liveEnginePhase != "IDLE") {
+          StatusPill(liveEnginePhase, ElectricPurple)
+        }
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        val normCat = ScannerCategory.normalize(scannerCategory)
+        ScannerCategory.ALL_CATEGORIES.forEach { cat ->
+          FilterChip(
+            selected = normCat == cat,
+            onClick = { onSelectScannerCategory(cat) },
+            label = { Text(ScannerCategory.label(cat, strings.isArabic)) },
+            modifier = Modifier.testTag("home_scanner_cat_${cat.lowercase()}")
+          )
+        }
       }
     }
 
@@ -659,6 +707,7 @@ private fun EngineControlWidget(
 @Composable
 private fun QuickToolsStrip(onNavigateRoute: (String) -> Unit) {
   val items = listOf(
+    Triple("performance", "AI Performance", Icons.Default.Analytics),
     Triple("trade", "Futures Terminal", Icons.AutoMirrored.Filled.ShowChart),
     Triple("agent", "AI Center", Icons.Default.Psychology),
     Triple("strategies", "Strategies", Icons.Default.TrendingUp),
@@ -674,7 +723,10 @@ private fun QuickToolsStrip(onNavigateRoute: (String) -> Unit) {
         shape = RoundedCornerShape(14.dp),
         color = ElevatedNavySurface,
         border = BorderStroke(1.dp, CardBorderNavy),
-        modifier = Modifier.clickable { onNavigateRoute(route) }
+        modifier = Modifier
+          .minimumInteractiveComponentSize()
+          .clickable { onNavigateRoute(route) }
+          .testTag("quick_tool_$route")
       ) {
         Row(
           modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),

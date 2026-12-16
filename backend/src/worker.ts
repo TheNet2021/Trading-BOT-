@@ -3,6 +3,8 @@ import { BinanceApiError, BinanceFuturesClient, BinanceGeoRestrictedError } from
 import { timingSafeEqual, verifyFirebaseAppCheckToken, verifyFirebaseIdToken } from "./cryptoWeb";
 import {
   evaluateRankedCandidatesPipeline,
+  filterTickersByScannerCategory,
+  normalizeScannerCategory,
   RankedCandidateEvaluation,
   selectBroadScanPool,
 } from "./candidatePipeline";
@@ -30,7 +32,10 @@ import {
   BinanceEnvironment,
   DiagnosticCheckItem,
   ExecutionContextLike,
+  ScannerCategory,
   ScheduledEventLike,
+  SelfDiagnosisReport,
+  StoredClosedTradeRecord,
   StoredDiagnosticExecutionState,
   StoredEngineConfig,
   StoredNotificationEvent,
@@ -266,6 +271,44 @@ function extractBinanceErrorDetails(err: unknown): StructuredErrorInfo {
   };
 }
 
+function buildDiagnosisFromError(info: StructuredErrorInfo, nowMs = Date.now()): SelfDiagnosisReport {
+  const comp = info.component.toUpperCase();
+  const isGemini = comp.includes("GEMINI");
+  const isTimeout = info.httpStatus === 504 || comp.includes("TIMEOUT");
+  const isNetwork = isTimeout || comp.includes("WAF") || info.geoRestricted || info.httpStatus === 502 || info.httpStatus === 503;
+  const isMarketData = comp.includes("MARKET_DATA");
+  const isBinanceAuthOrOrder = comp.includes("BINANCE");
+
+  const source: SelfDiagnosisReport["source"] = isGemini
+    ? "AI_ENGINE"
+    : isMarketData
+    ? "MARKET_DATA"
+    : isTimeout || info.wafBlocked || info.geoRestricted
+    ? "NETWORK"
+    : isBinanceAuthOrOrder
+    ? "EXCHANGE"
+    : isNetwork
+    ? "NETWORK"
+    : "EXECUTION";
+
+  const code = isTimeout
+    ? "NETWORK_TIMEOUT"
+    : isGemini
+    ? "GEMINI_AI_ERROR"
+    : isBinanceAuthOrOrder
+    ? "BINANCE_API_ERROR"
+    : comp;
+
+  return {
+    source,
+    code,
+    title: `${source.replace("_", " ")} Issue (${comp})`,
+    explanation: info.message,
+    remediation: info.recommendedAction || "Inspect System Diagnostics and retry.",
+    timestampMs: nowMs,
+  };
+}
+
 function parseClientSnapshots(raw: unknown): TechnicalSnapshot[] {
   if (!Array.isArray(raw)) return [];
   const out: TechnicalSnapshot[] = [];
@@ -278,6 +321,19 @@ function parseClientSnapshots(raw: unknown): TechnicalSnapshot[] {
     const bias = String(r.trendBias || "NEUTRAL").toUpperCase();
     const htf = String(r.htfTrendBias || "NEUTRAL").toUpperCase();
     const align = String(r.emaAlignment || "MIXED").toUpperCase();
+    const recentSupport = Number(r.recentSupport || lastPrice * 0.98);
+    const recentResistance = Number(r.recentResistance || lastPrice * 1.02);
+    const priorSupport = Number(r.priorSupport || recentSupport);
+    const priorResistance = Number(r.priorResistance || recentResistance);
+    const rawBreakout = String(r.breakoutSignal || "NONE").toUpperCase();
+    const breakoutSignal: TechnicalSnapshot["breakoutSignal"] =
+      rawBreakout === "BULL_BREAKOUT" || rawBreakout === "BEAR_BREAKOUT"
+        ? rawBreakout
+        : priorResistance > 0 && lastPrice > priorResistance * 1.0005 && align !== "BEAR_STACK"
+        ? "BULL_BREAKOUT"
+        : priorSupport > 0 && lastPrice < priorSupport * 0.9995 && align !== "BULL_STACK"
+        ? "BEAR_BREAKOUT"
+        : "NONE";
     out.push({
       symbol,
       lastPrice,
@@ -297,8 +353,12 @@ function parseClientSnapshots(raw: unknown): TechnicalSnapshot[] {
       bbPercentB: Number(r.bbPercentB ?? 0.5),
       emaAlignment:
         align === "BULL_STACK" || align === "BEAR_STACK" ? align : "MIXED",
-      recentSupport: Number(r.recentSupport || lastPrice * 0.98),
-      recentResistance: Number(r.recentResistance || lastPrice * 1.02),
+      recentSupport,
+      recentResistance,
+      priorSupport,
+      priorResistance,
+      breakoutSignal,
+      breakoutStrength: Number(r.breakoutStrength ?? (breakoutSignal === "NONE" ? 0 : 65)),
       volumeSurgeRatio: Number(r.volumeSurgeRatio ?? 1),
       trendBias: bias === "BULLISH" || bias === "BEARISH" ? bias : "NEUTRAL",
       htfTrendBias: htf === "BULLISH" || htf === "BEARISH" ? htf : "NEUTRAL",
@@ -408,7 +468,20 @@ function sanitizeEngineConfig(
     allowNoTrade: raw.allowNoTrade !== undefined ? raw.allowNoTrade !== false : fallback.allowNoTrade,
     keepTrackingEnabled:
       raw.keepTrackingEnabled !== undefined ? raw.keepTrackingEnabled !== false : fallback.keepTrackingEnabled,
-    scanAllMarkets: raw.scanAllMarkets !== undefined ? Boolean(raw.scanAllMarkets) : fallback.scanAllMarkets,
+    ...(() => {
+      const cat = normalizeScannerCategory(
+        raw.scannerCategory,
+        raw.scanAllMarkets !== undefined
+          ? Boolean(raw.scanAllMarkets)
+          : fallback.scannerCategory
+          ? fallback.scannerCategory !== "FAV"
+          : fallback.scanAllMarkets
+      );
+      return {
+        scanAllMarkets: cat !== "FAV",
+        scannerCategory: cat,
+      };
+    })(),
     watchlistPairs: Array.isArray(raw.watchlistPairs) ? watchlist : fallback.watchlistPairs,
     strategyRules: raw.strategyRules !== undefined ? parseStrategyRules(raw.strategyRules) : fallback.strategyRules,
     updatedAtIso: new Date().toISOString(),
@@ -652,6 +725,24 @@ export async function runScheduledUserCycle(
           },
         };
         await vault.pushNotification(uid, notif);
+        await vault.saveClosedTrade(uid, {
+          id: notif.id,
+          symbol: prev.symbol,
+          positionSide: prev.positionSide,
+          mode: prev.mode,
+          leverage: prev.leverage,
+          quantity: prev.quantity,
+          entryPrice: prev.entryPrice,
+          exitPrice: exitPx,
+          grossPnlUsdt: Number(gross.toFixed(4)),
+          feeUsdt: Number(fees.toFixed(4)),
+          netPnlUsdt: Number(netPnl.toFixed(4)),
+          roePct: Number(roePct.toFixed(2)),
+          durationMs,
+          closingReason,
+          openedAtMs: prev.openedAtMs,
+          closedAtMs: now,
+        });
       }
 
       await vault.saveTrackedPositions(uid, nextTracked);
@@ -683,7 +774,9 @@ export async function runScheduledUserCycle(
       .map((s) => validateSymbol(s))
       .filter((v, i, a) => a.indexOf(v) === i)
       .slice(0, 15);
-    if (!config.scanAllMarkets && requestedSymbols.length === 0) {
+    const cronScannerCategory = normalizeScannerCategory(config.scannerCategory, config.scanAllMarkets);
+    const cronScanBroad = cronScannerCategory !== "FAV";
+    if (!cronScanBroad && requestedSymbols.length === 0) {
       const emptyMsg = "NO_WATCHLIST_MARKETS: Watchlist is empty. Star at least one USD-M Futures pair in Favorites.";
       runtime.lastActionSummary = emptyMsg.slice(0, 260);
       runtime.lastRankedSelection = {
@@ -696,6 +789,15 @@ export async function runScheduledUserCycle(
         selectedSymbol: null,
         selectedDirection: null,
         selectedReason: emptyMsg,
+        scannerCategory: cronScannerCategory,
+        diagnosis: {
+          source: "MARKET_DATA",
+          code: "WATCHLIST_EMPTY",
+          title: "Watchlist Favorites Empty",
+          explanation: emptyMsg,
+          remediation: "Star at least one USD-M Futures symbol in Markets or switch scanner filter to ALL / HOT.",
+          timestampMs: now,
+        },
         candidates: [],
       };
       runtime.cycleCount += 1;
@@ -705,7 +807,7 @@ export async function runScheduledUserCycle(
     }
 
     const [tickersRes, fundingRes, filtersRes, acctRes, tracked] = await Promise.all([
-      binanceClient.getFutures24hTickers(config.scanAllMarkets ? [] : requestedSymbols, envMode, {
+      binanceClient.getFutures24hTickers(cronScanBroad ? [] : requestedSymbols, envMode, {
         timeoutMs: 5_000,
         maxRetries: 0,
         maxHosts: 2,
@@ -730,23 +832,18 @@ export async function runScheduledUserCycle(
     ]);
 
     const reqSet = new Set(requestedSymbols);
-    const allTickers = config.scanAllMarkets
+    const allTickers = cronScanBroad
       ? tickersRes
       : tickersRes.filter((t) => reqSet.has(t.symbol.toUpperCase()));
     const fundingMap = new Map(fundingRes.map((f) => [f.symbol, f.fundingRatePct]));
     const tickerBySym = new Map(allTickers.map((t) => [t.symbol, t]));
-    const rankedLiquid = [...allTickers]
-      .filter((t) => {
-        if (t.lastPrice <= 0) return false;
-        if (!config.scanAllMarkets) return reqSet.has(t.symbol.toUpperCase());
-        return reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET";
-      })
-      .sort((a, b) => {
-        return (
-          Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10) -
-          Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10)
-        );
-      });
+    const rankedLiquid = filterTickersByScannerCategory(
+      allTickers,
+      cronScannerCategory,
+      requestedSymbols,
+      10_000_000,
+      envMode === "TESTNET"
+    );
 
     const openSymbols = tracked.map((p) => p.symbol);
     let liveAvailBalance: number | undefined;
@@ -767,7 +864,7 @@ export async function runScheduledUserCycle(
     const cronNoLeverage = Boolean(config.noLeverageMode);
     const cronEffectiveLev = cronNoLeverage ? 1 : Math.min(20, Math.max(1, Math.round(config.futuresLeverage || 5)));
 
-    const pool = config.scanAllMarkets
+    const pool = cronScanBroad
       ? selectBroadScanPool(
           rankedLiquid.length > 0 ? rankedLiquid : allTickers,
           filtersRes,
@@ -780,7 +877,8 @@ export async function runScheduledUserCycle(
             maxExposurePct: config.maxExposurePct,
             openSymbols,
           },
-          24
+          24,
+          cronScannerCategory
         )
       : rankedLiquid.slice(0, 15);
 
@@ -929,7 +1027,7 @@ export async function runScheduledUserCycle(
         deadlineMs: remainingForGemini,
         signal: cronDeadline.signal,
       });
-      aiDecisions = config.scanAllMarkets
+      aiDecisions = cronScanBroad
         ? geminiRes.decisions
         : geminiRes.decisions.filter((d) => reqSet.has(d.symbol.toUpperCase()));
       modelUsed = geminiRes.modelUsed;
@@ -971,6 +1069,8 @@ export async function runScheduledUserCycle(
       minRiskRewardRatio: config.minRiskRewardRatio,
       futuresLeverage: cronEffectiveLev,
       noLeverageMode: cronNoLeverage,
+      scannerCategory: cronScannerCategory,
+      watchlistPairs: requestedSymbols,
       nowMs: now,
     });
 
@@ -2004,6 +2104,40 @@ export default {
           const existingTracked = await vault.getTrackedPositions(uid);
           const posKey = `${symbol}_${resolvedPosSide}`;
           if (reduceOnly) {
+            const closingPos = existingTracked.find((t) => t.key === posKey || t.symbol === symbol);
+            if (closingPos && result.executedQty > 0) {
+              const exitPx = result.avgFillPrice || result.price || closingPos.lastMarkPrice || closingPos.entryPrice;
+              const qty = Math.min(closingPos.quantity, result.executedQty);
+              const isShortClose = closingPos.positionSide === "SHORT";
+              const gross = closingPos.entryPrice > 0 && exitPx > 0
+                ? isShortClose
+                  ? (closingPos.entryPrice - exitPx) * qty
+                  : (exitPx - closingPos.entryPrice) * qty
+                : closingPos.lastUnrealizedPnlUsdt;
+              const fee = (closingPos.entryPrice + exitPx) * qty * 0.0004;
+              const netPnl = gross - fee;
+              const marginUsed = Math.max(0.01, closingPos.initialMarginUsdt);
+              const roePct = (netPnl / marginUsed) * 100;
+              const closedAt = Date.now();
+              await vault.saveClosedTrade(uid, {
+                id: `close-${result.orderId || symbol}-${closedAt}`,
+                symbol: closingPos.symbol,
+                positionSide: closingPos.positionSide,
+                mode: closingPos.mode,
+                leverage: closingPos.leverage,
+                quantity: qty,
+                entryPrice: closingPos.entryPrice,
+                exitPrice: exitPx,
+                grossPnlUsdt: Number(gross.toFixed(4)),
+                feeUsdt: Number(fee.toFixed(4)),
+                netPnlUsdt: Number(netPnl.toFixed(4)),
+                roePct: Number(roePct.toFixed(2)),
+                durationMs: Math.max(1000, closedAt - closingPos.openedAtMs),
+                closingReason: "Manual Futures Close",
+                openedAtMs: closingPos.openedAtMs,
+                closedAtMs: closedAt,
+              });
+            }
             await vault.saveTrackedPositions(uid, existingTracked.filter((t) => t.key !== posKey));
           } else if (result.executedQty > 0) {
             const newTracked: StoredTrackedPosition = {
@@ -2176,17 +2310,31 @@ export default {
             .filter((v: string, i: number, a: string[]) => a.indexOf(v) === i)
             .slice(0, 15);
           const clientSnapshots = parseClientSnapshots(body.marketSnapshots);
-          const scanAllMarkets =
+          const scannerCategory: ScannerCategory = normalizeScannerCategory(
+            body.scannerCategory,
             body.scanAllMarkets !== undefined
               ? body.scanAllMarkets === true
               : !hasExplicitSymbols && clientSnapshots.length > 0
               ? true
-              : Boolean(storedCfg.scanAllMarkets);
+              : storedCfg.scannerCategory
+              ? storedCfg.scannerCategory !== "FAV"
+              : Boolean(storedCfg.scanAllMarkets)
+          );
+          const scanAllMarkets = scannerCategory !== "FAV";
           if (!scanAllMarkets && requestedSymbols.length === 0) {
+            const emptyMsg =
+              "NO_WATCHLIST_MARKETS: No valid Watchlist markets selected. Star at least one USD-M Futures pair in Favorites.";
             return jsonResponse(request, env, 400, {
-              error:
-                "NO_WATCHLIST_MARKETS: No valid Watchlist markets selected. Star at least one USD-M Futures pair in Favorites.",
+              error: emptyMsg,
               component: "WATCHLIST_EMPTY",
+              diagnosis: {
+                source: "MARKET_DATA",
+                code: "WATCHLIST_EMPTY",
+                title: "Watchlist Favorites Empty",
+                explanation: emptyMsg,
+                remediation: "Open Markets and star at least one USD-M Futures pair, or switch scanner filter to ALL / HOT.",
+                timestampMs: Date.now(),
+              },
             });
           }
           const reqSet = new Set(requestedSymbols);
@@ -2216,13 +2364,29 @@ export default {
               : "STOPPED";
           const envMode: BinanceEnvironment = requestedMode === "TESTNET" ? "TESTNET" : "MAINNET";
 
-          const filteredClientSnapshots = scanAllMarkets
-            ? clientSnapshots
-            : clientSnapshots.filter((s) => reqSet.has(s.symbol.toUpperCase()));
+          let filteredClientSnapshots = clientSnapshots;
+          if (!scanAllMarkets) {
+            filteredClientSnapshots = clientSnapshots.filter((s) => reqSet.has(s.symbol.toUpperCase()));
+          } else if (scannerCategory === "GAINERS") {
+            const gainersOnly = clientSnapshots.filter((s) => s.change24hPct > 0);
+            if (gainersOnly.length > 0) filteredClientSnapshots = gainersOnly;
+          } else if (scannerCategory === "LOSERS") {
+            const losersOnly = clientSnapshots.filter((s) => s.change24hPct < 0);
+            if (losersOnly.length > 0) filteredClientSnapshots = losersOnly;
+          }
           if (!scanAllMarkets && clientSnapshots.length > 0 && filteredClientSnapshots.length === 0) {
+            const mismatchMsg = `NO_WATCHLIST_MARKETS: None of the submitted market snapshots matched your Watchlist (${requestedSymbols.join(", ")}).`;
             return jsonResponse(request, env, 400, {
-              error: `NO_WATCHLIST_MARKETS: None of the submitted market snapshots matched your Watchlist (${requestedSymbols.join(", ")}).`,
+              error: mismatchMsg,
               component: "WATCHLIST_EMPTY",
+              diagnosis: {
+                source: "MARKET_DATA",
+                code: "WATCHLIST_EMPTY",
+                title: "Watchlist Snapshot Mismatch",
+                explanation: mismatchMsg,
+                remediation: "Refresh Markets or check your Watchlist selection.",
+                timestampMs: Date.now(),
+              },
             });
           }
           const clientFiltersMap = parseClientSymbolFilters(body.symbolFilters);
@@ -2333,17 +2497,13 @@ export default {
 
             const fundingMap = new Map(fundingList.map((f) => [f.symbol, f.fundingRatePct]));
             const tickerBySym = new Map(allTickers.map((t) => [t.symbol, t]));
-            const rankedLiquid = [...allTickers]
-              .filter((t) => {
-                if (t.lastPrice <= 0) return false;
-                if (!scanAllMarkets) return reqSet.has(t.symbol.toUpperCase());
-                return reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET";
-              })
-              .sort((a, b) => {
-                const scoreA = Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10);
-                const scoreB = Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10);
-                return scoreB - scoreA;
-              });
+            const rankedLiquid = filterTickersByScannerCategory(
+              allTickers,
+              scannerCategory,
+              requestedSymbols,
+              10_000_000,
+              envMode === "TESTNET"
+            );
 
             const preCheckAvail =
               liveAvailBalance !== undefined && liveAvailBalance >= 0
@@ -2368,7 +2528,8 @@ export default {
                     maxExposurePct,
                     openSymbols: openPositionSymbols,
                   },
-                  24
+                  24,
+                  scannerCategory
                 )
               : rankedLiquid.slice(0, 15);
             stageTimingsMs.preFilterMs = Date.now() - preFilterStart;
@@ -2580,6 +2741,8 @@ export default {
               minRiskRewardRatio,
               futuresLeverage,
               noLeverageMode,
+              scannerCategory,
+              watchlistPairs: requestedSymbols,
             });
             const fallbackSymbol =
               eligibilityReport.cheapestOverallSymbol || allEvaluatedSnaps[0]?.symbol || requestedSymbols[0] || "NONE";
@@ -2596,13 +2759,13 @@ export default {
               {
                 stage: "1_AUTH_AND_BALANCE",
                 status: effectiveAvailForCheck > 0 ? "PASS" : "WARN",
-                summary: `Mode=${requestedMode} | Leverage=${futuresLeverage}x${noLeverageMode ? " (NO_LEVERAGE)" : ""} | EffectiveAvail=$${effectiveAvailForCheck.toFixed(2)}`,
+                summary: `Mode=${requestedMode} | Scanner=${scannerCategory} | Leverage=${futuresLeverage}x${noLeverageMode ? " (NO_LEVERAGE)" : ""} | EffectiveAvail=$${effectiveAvailForCheck.toFixed(2)}`,
                 durationMs: stageTimingsMs.marketDataMs ?? 0,
               },
               {
                 stage: "2_MARKET_UNIVERSE_SCAN",
                 status: "PASS",
-                summary: `Scanned ${scannedCount} USD-M perpetual markets; balanced pool=${deepCount}`,
+                summary: `Scanned ${scannedCount} USD-M perpetual markets (${scannerCategory}); pool=${deepCount}`,
                 durationMs: stageTimingsMs.preFilterMs ?? 0,
               },
               {
@@ -2651,10 +2814,12 @@ export default {
               computedNotionalUsdt: 0,
               effectiveLeverage: futuresLeverage,
               noLeverageMode,
+              scannerCategory,
               scannedMarketsCount: scannedCount,
               deepAnalyzedCount: deepCount,
               eligibilityReport,
               rankedSelection: rankedZero.report,
+              diagnosis: rankedZero.report.diagnosis,
               stageLogs: zeroStageLogs,
               cycleDurationMs: stageTimingsMs.totalMs,
               stageTimingsMs,
@@ -2737,6 +2902,8 @@ export default {
             minRiskRewardRatio,
             futuresLeverage,
             noLeverageMode,
+            scannerCategory,
+            watchlistPairs: requestedSymbols,
           });
 
           const decision = ranked.selectedDecision;
@@ -2747,7 +2914,7 @@ export default {
           runtime.cycleCount += 1;
           runtime.lastCycleTimestampMs = Date.now();
           runtime.lastRankedSelection = ranked.report as unknown as Record<string, unknown>;
-          runtime.lastActionSummary = `${decision.action} ${decision.symbol} (${validation.effectiveLeverage}x, scanned ${scannedCount}, ${ranked.report.validLongCount}L/${ranked.report.validShortCount}S/${ranked.report.rejectedCount}R) via ${modelUsed} (${validation.approved ? "APPROVED" : "BLOCKED"})`;
+          runtime.lastActionSummary = `${decision.action} ${decision.symbol} (${scannerCategory}, ${validation.effectiveLeverage}x, scanned ${scannedCount}, ${ranked.report.validLongCount}L/${ranked.report.validShortCount}S/${ranked.report.rejectedCount}R) via ${modelUsed} (${validation.approved ? "APPROVED" : "BLOCKED"})`;
           await vault.saveEngineRuntime(runtime);
 
           stageTimingsMs.totalMs = Date.now() - cycleStartMs;
@@ -2758,19 +2925,19 @@ export default {
             {
               stage: "1_AUTH_AND_BALANCE",
               status: effectiveAvailForCheck > 0 ? "PASS" : "WARN",
-              summary: `Mode=${requestedMode} | Leverage=${validation.effectiveLeverage}x${noLeverageMode ? " (NO_LEVERAGE)" : ""} | EffectiveAvail=$${effectiveAvailForCheck.toFixed(2)}`,
+              summary: `Mode=${requestedMode} | Scanner=${scannerCategory} | Leverage=${validation.effectiveLeverage}x${noLeverageMode ? " (NO_LEVERAGE)" : ""} | EffectiveAvail=$${effectiveAvailForCheck.toFixed(2)}`,
               durationMs: stageTimingsMs.marketDataMs ?? 0,
             },
             {
               stage: "2_MARKET_UNIVERSE_SCAN",
               status: "PASS",
-              summary: `Scanned ${scannedCount} USD-M perpetual markets; balanced pool=${deepCount}`,
+              summary: `Scanned ${scannedCount} USD-M perpetual markets (${scannerCategory}); pool=${deepCount}`,
               durationMs: stageTimingsMs.preFilterMs ?? 0,
             },
             {
               stage: "3_MTF_TECHNICAL_ANALYSIS",
               status: "PASS",
-              summary: `1h/4h telemetry on ${allEvaluatedSnaps.length} contracts (${bullCount} bullish, ${bearCount} bearish, ${htfCount} non-neutral 4h)`,
+              summary: `1h/4h+S/R telemetry on ${allEvaluatedSnaps.length} contracts (${bullCount} bullish, ${bearCount} bearish, ${htfCount} non-neutral 4h)`,
               durationMs: stageTimingsMs.klineScanMs ?? 0,
             },
             {
@@ -2801,10 +2968,12 @@ export default {
             computedNotionalUsdt: validation.computedOrderNotionalUsdt,
             effectiveLeverage: validation.effectiveLeverage,
             noLeverageMode,
+            scannerCategory,
             scannedMarketsCount: scannedCount,
             deepAnalyzedCount: deepCount,
             eligibilityReport,
             rankedSelection: ranked.report,
+            diagnosis: ranked.report.diagnosis,
             stageLogs,
             cycleDurationMs: stageTimingsMs.totalMs,
             stageTimingsMs,
@@ -2863,7 +3032,16 @@ export default {
           requestedMode !== "PAPER" && liveAvailBalance !== undefined ? 0 : runtime.allocatedUsedUsdt;
 
         const clientSnaps = parseClientSnapshots(body.marketSnapshots);
-        if (requestedSymbols.length === 0 && clientSnaps.length === 0) {
+        const eligScannerCategory = normalizeScannerCategory(
+          body.scannerCategory,
+          body.scanAllMarkets !== undefined
+            ? body.scanAllMarkets === true
+            : cfg.scannerCategory
+            ? cfg.scannerCategory !== "FAV"
+            : cfg.scanAllMarkets
+        );
+        const eligScanBroad = eligScannerCategory !== "FAV";
+        if (!eligScanBroad && requestedSymbols.length === 0 && clientSnaps.length === 0) {
           return jsonResponse(request, env, 200, {
             eligibleCount: 0,
             totalChecked: 0,
@@ -2887,7 +3065,18 @@ export default {
 
         let snapshots = clientSnaps;
         if (snapshots.length === 0) {
-          const tickers = await binanceClient.getFutures24hTickers(requestedSymbols, envMode).catch(() => []);
+          const rawTickers = await binanceClient
+            .getFutures24hTickers(eligScanBroad ? [] : requestedSymbols, envMode)
+            .catch(() => []);
+          const tickers = eligScanBroad
+            ? filterTickersByScannerCategory(
+                rawTickers,
+                eligScannerCategory,
+                requestedSymbols,
+                10_000_000,
+                envMode === "TESTNET"
+              ).slice(0, 24)
+            : rawTickers;
           snapshots = tickers.map((t) => ({
             symbol: t.symbol,
             lastPrice: t.lastPrice,
@@ -2908,6 +3097,10 @@ export default {
             emaAlignment: "MIXED" as const,
             recentSupport: t.lastPrice * 0.98,
             recentResistance: t.lastPrice * 1.02,
+            priorSupport: t.lastPrice * 0.98,
+            priorResistance: t.lastPrice * 1.02,
+            breakoutSignal: "NONE" as const,
+            breakoutStrength: 0,
             volumeSurgeRatio: 1,
             trendBias: "NEUTRAL" as const,
             htfTrendBias: "NEUTRAL" as const,
@@ -2929,6 +3122,62 @@ export default {
           }
         );
         return jsonResponse(request, env, 200, report);
+      }
+
+      if (method === "GET" && path === "/api/v1/performance") {
+        const closedTrades = await vault.getClosedTrades(uid);
+        const totalTrades = closedTrades.length;
+        const wins = closedTrades.filter((t) => t.netPnlUsdt > 0).length;
+        const losses = closedTrades.filter((t) => t.netPnlUsdt <= 0).length;
+        const winRatePct = totalTrades > 0 ? Number(((wins / totalTrades) * 100).toFixed(2)) : 0;
+        const grossProfit = closedTrades
+          .filter((t) => t.netPnlUsdt > 0)
+          .reduce((acc, t) => acc + t.netPnlUsdt, 0);
+        const grossLossAbs = closedTrades
+          .filter((t) => t.netPnlUsdt < 0)
+          .reduce((acc, t) => acc + Math.abs(t.netPnlUsdt), 0);
+        const netPnlUsdt = Number(closedTrades.reduce((acc, t) => acc + t.netPnlUsdt, 0).toFixed(4));
+        const grossPnlUsdt = Number(closedTrades.reduce((acc, t) => acc + t.grossPnlUsdt, 0).toFixed(4));
+        const totalFeesUsdt = Number(closedTrades.reduce((acc, t) => acc + t.feeUsdt, 0).toFixed(4));
+        const profitFactor =
+          grossLossAbs > 1e-9
+            ? Number((grossProfit / grossLossAbs).toFixed(2))
+            : grossProfit > 0
+            ? 99.9
+            : 0;
+        const chronological = [...closedTrades].sort((a, b) => a.closedAtMs - b.closedAtMs);
+        let equity = 0;
+        let peak = 0;
+        let maxDrawdownUsdt = 0;
+        for (const t of chronological) {
+          equity += t.netPnlUsdt;
+          if (equity > peak) peak = equity;
+          const dd = peak - equity;
+          if (dd > maxDrawdownUsdt) maxDrawdownUsdt = dd;
+        }
+        const ddBase = Math.max(peak, 1);
+        const maxDrawdownPct = totalTrades > 0 ? Number(Math.min(100, (maxDrawdownUsdt / ddBase) * 100).toFixed(2)) : 0;
+        const avgDurationMs =
+          totalTrades > 0
+            ? Math.round(closedTrades.reduce((acc, t) => acc + Math.max(0, t.durationMs), 0) / totalTrades)
+            : 0;
+        return jsonResponse(request, env, 200, {
+          trades: closedTrades,
+          summary: {
+            totalTrades,
+            wins,
+            losses,
+            winRatePct,
+            netPnlUsdt,
+            grossPnlUsdt,
+            totalFeesUsdt,
+            profitFactor,
+            maxDrawdownUsdt: Number(maxDrawdownUsdt.toFixed(4)),
+            maxDrawdownPct,
+            avgDurationMs,
+          },
+          serverTimestampMs: Date.now(),
+        });
       }
 
       if (method === "POST" && path === "/api/v1/engine/config") {
@@ -2978,7 +3227,8 @@ export default {
           await vault.saveEngineConfig(savedCfg);
         }
 
-        if (!savedCfg.scanAllMarkets && savedCfg.watchlistPairs.length === 0 && mode !== "PAPER") {
+        const startScannerCat = normalizeScannerCategory(savedCfg.scannerCategory, savedCfg.scanAllMarkets);
+        if (startScannerCat === "FAV" && savedCfg.watchlistPairs.length === 0 && mode !== "PAPER") {
           return jsonResponse(request, env, 400, {
             started: false,
             message: "No valid Watchlist markets selected. Star at least one USD-M Futures pair in Favorites before starting AI.",
@@ -3089,6 +3339,7 @@ export default {
         geoRestricted: info.geoRestricted,
         wafBlocked: info.wafBlocked,
         recommendedAction: info.recommendedAction,
+        diagnosis: buildDiagnosisFromError(info),
       });
     }
   },

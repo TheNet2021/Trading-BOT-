@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CachedTickerEntity
 import com.example.domain.AppStrings
+import com.example.domain.ScannerCategory
 import com.example.domain.formatCryptoPrice
 import com.example.domain.formatSyncAgeLabel
 import com.example.ui.components.EmptyStatePanel
@@ -74,12 +75,14 @@ fun MarketsExplorerScreen(
   lastMarketSyncMs: Long,
   isWebSocketConnected: Boolean,
   strings: AppStrings,
+  scannerCategory: String = ScannerCategory.FAV,
+  onSelectScannerCategory: (String) -> Unit = {},
   onToggleFavorite: (String) -> Unit,
   onOpenCoinDetail: (String) -> Unit,
   onRefreshMarkets: () -> Unit
 ) {
   var searchQuery by remember { mutableStateOf("") }
-  var selectedTab by remember { mutableStateOf("ALL") }
+  val selectedTab = remember(scannerCategory) { ScannerCategory.normalize(scannerCategory) }
   var sortBy by remember { mutableStateOf("VOL") }
   var showAllMode by remember { mutableStateOf(false) }
   var currentPage by remember { mutableIntStateOf(1) }
@@ -116,14 +119,14 @@ fun MarketsExplorerScreen(
       q.isBlank() || t.symbol.contains(q)
     }
     val step2 = when (selectedTab) {
-      "FAV" -> step1.filter { it.symbol in watchlistPairs }
-      "GAINERS" -> step1.filter { it.priceChangePercent > 0 }.sortedByDescending { it.priceChangePercent }
-      "LOSERS" -> step1.filter { it.priceChangePercent < 0 }.sortedBy { it.priceChangePercent }
-      "TRENDING" -> step1.sortedByDescending { kotlin.math.abs(it.priceChangePercent) * kotlin.math.ln(it.quoteVolume.coerceAtLeast(10.0)) }
+      ScannerCategory.FAV -> step1.filter { it.symbol in watchlistPairs }
+      ScannerCategory.GAINERS -> step1.filter { it.priceChangePercent > 0 }.sortedByDescending { it.priceChangePercent }
+      ScannerCategory.LOSERS -> step1.filter { it.priceChangePercent < 0 }.sortedBy { it.priceChangePercent }
+      ScannerCategory.HOT -> step1.sortedByDescending { kotlin.math.abs(it.priceChangePercent) * kotlin.math.ln(it.quoteVolume.coerceAtLeast(10.0)) }
       else -> step1
     }
     when {
-      selectedTab in listOf("GAINERS", "LOSERS", "TRENDING") -> step2
+      selectedTab in listOf(ScannerCategory.GAINERS, ScannerCategory.LOSERS, ScannerCategory.HOT) -> step2
       sortBy == "CHG" -> step2.sortedByDescending { it.priceChangePercent }
       sortBy == "PRICE" -> step2.sortedByDescending { it.lastPrice }
       else -> step2.sortedByDescending { it.quoteVolume }
@@ -187,17 +190,34 @@ fun MarketsExplorerScreen(
     }
 
     item {
-      SegmentedTabRow(
-        options = listOf(
-          "ALL" to "All",
-          "FAV" to "Favorites",
-          "GAINERS" to "Gainers",
-          "LOSERS" to "Losers",
-          "TRENDING" to "Hot"
-        ),
-        selectedKey = selectedTab,
-        onSelect = { selectedTab = it }
-      )
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            text = "AI Engine Scanner Sync:",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary
+          )
+          StatusPill(
+            text = "ACTIVE: ${ScannerCategory.label(selectedTab, strings.isArabic).uppercase()}",
+            color = ProfitEmerald
+          )
+        }
+        SegmentedTabRow(
+          options = listOf(
+            ScannerCategory.ALL to "All",
+            ScannerCategory.FAV to "Favorites",
+            ScannerCategory.GAINERS to "Gainers",
+            ScannerCategory.LOSERS to "Losers",
+            ScannerCategory.HOT to "Hot"
+          ),
+          selectedKey = selectedTab,
+          onSelect = { onSelectScannerCategory(it) }
+        )
+      }
     }
 
     item {

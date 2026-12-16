@@ -44,6 +44,7 @@ import com.example.data.model.TradingConfig
 import com.example.data.model.UserProfile
 import com.example.data.remote.EligibilityReportDto
 import com.example.domain.AppStrings
+import com.example.domain.ScannerCategory
 import com.example.ui.components.MetricKeyValueRow
 import com.example.ui.components.OrderEligibilityPanel
 import com.example.ui.components.TerminalCard
@@ -261,8 +262,10 @@ fun RiskManagementScreen(
   strings: AppStrings,
   keepTrackingEnabled: Boolean = true,
   scanAllMarkets: Boolean = false,
+  scannerCategory: String = ScannerCategory.normalize(null, scanAllMarkets),
   onToggleKeepTracking: (Boolean) -> Unit = {},
   onToggleScanAllMarkets: (Boolean) -> Unit = {},
+  onSelectScannerCategory: (String) -> Unit = { cat -> onToggleScanAllMarkets(cat != ScannerCategory.FAV) },
   onSaveConfig: (TradingConfig) -> Unit
 ) {
   var maxRiskPerTrade by remember(tradingConfig.maxRiskPerTradePct) { mutableFloatStateOf(tradingConfig.maxRiskPerTradePct.toFloat()) }
@@ -312,12 +315,31 @@ fun RiskManagementScreen(
           }
           Switch(checked = keepTrackingEnabled, onCheckedChange = onToggleKeepTracking, modifier = Modifier.testTag("risk_keep_tracking_switch"))
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text(strings.scanAllMarketsLabel, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-            Text("Scans all liquid USD-M Perpetual Futures pairs before selecting best setup.", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "${strings.scannerCategoryLabel}: ${ScannerCategory.label(scannerCategory, strings.isArabic)}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextPrimary
+          )
+          Text(
+            text = "Synchronized across Markets Explorer, Home AI Engine, and Worker scanner.",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary
+          )
+          val normCat = ScannerCategory.normalize(scannerCategory)
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            ScannerCategory.ALL_CATEGORIES.forEach { cat ->
+              FilterChip(
+                selected = normCat == cat,
+                onClick = { onSelectScannerCategory(cat) },
+                label = { Text(ScannerCategory.label(cat, strings.isArabic)) },
+                modifier = Modifier.testTag("risk_scanner_cat_${cat.lowercase()}")
+              )
+            }
           }
-          Switch(checked = scanAllMarkets, onCheckedChange = onToggleScanAllMarkets, modifier = Modifier.testTag("risk_scan_all_switch"))
         }
       }
     }

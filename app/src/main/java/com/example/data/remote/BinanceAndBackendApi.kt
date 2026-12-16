@@ -368,6 +368,7 @@ data class EngineConfigSyncDto(
   val allowNoTrade: Boolean = true,
   val keepTrackingEnabled: Boolean = true,
   val scanAllMarkets: Boolean = false,
+  val scannerCategory: String = "FAV",
   val watchlistPairs: List<String> = emptyList(),
   val strategyRules: List<StrategyRulePromptDto> = emptyList()
 )
@@ -439,6 +440,10 @@ data class BackendTechnicalSnapshotDto(
   val emaAlignment: String = "MIXED",
   val recentSupport: Double = 0.0,
   val recentResistance: Double = 0.0,
+  val priorSupport: Double = 0.0,
+  val priorResistance: Double = 0.0,
+  val breakoutSignal: String = "NONE",
+  val breakoutStrength: Int = 0,
   val volumeSurgeRatio: Double = 1.0,
   val trendBias: String = "NEUTRAL",
   val htfTrendBias: String = "NEUTRAL",
@@ -510,6 +515,8 @@ data class EligibilityCheckRequest(
   val tradingMode: String = "PAPER",
   val futuresLeverage: Int = 5,
   val noLeverageMode: Boolean = false,
+  val scanAllMarkets: Boolean = false,
+  val scannerCategory: String = "FAV",
   val marketSnapshots: List<BackendTechnicalSnapshotDto>? = null,
   val symbolFilters: List<SymbolFilterSyncDto>? = null
 )
@@ -518,6 +525,7 @@ data class EligibilityCheckRequest(
 data class AnalyzeMarketsRequest(
   val symbols: List<String> = emptyList(),
   val scanAllMarkets: Boolean = false,
+  val scannerCategory: String = "FAV",
   val openPositionSymbols: List<String> = emptyList(),
   val strategyRules: List<StrategyRulePromptDto> = emptyList(),
   val allocatedCapitalUsdt: Double = 0.0,
@@ -663,12 +671,28 @@ data class StopEngineResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class SelfDiagnosisDto(
+  val source: String = "SYSTEM",
+  val errorCode: String = "NONE",
+  val symbol: String = "",
+  val summary: String = "",
+  val detail: String = "",
+  val actionLabel: String = "",
+  val isBlocking: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
 data class RankedCandidateDto(
   val rank: Int = 0,
   val symbol: String = "",
   val direction: String = "NO_TRADE",
   val confidence: Double = 0.0,
   val signalScore: Double = 0.0,
+  val qualityScore: Int = 0,
+  val trendScore: Int = 0,
+  val technicalScore: Int = 0,
+  val breakoutSrScore: Int = 0,
+  val riskScore: Int = 0,
   val entryPrice: Double = 0.0,
   val stopLoss: Double = 0.0,
   val takeProfit: Double = 0.0,
@@ -696,6 +720,10 @@ data class RankedCandidateDto(
   val trendBias: String = "NEUTRAL",
   val htfTrendBias: String = "NEUTRAL",
   val fundingRatePct: Double = 0.0,
+  val priorSupport: Double = 0.0,
+  val priorResistance: Double = 0.0,
+  val breakoutSignal: String = "NONE",
+  val breakoutStrength: Int = 0,
   val riskApproved: Boolean = false,
   val riskReason: String = "",
   val status: String = "REJECTED_TECHNICAL",
@@ -712,9 +740,11 @@ data class RankedSelectionReportDto(
   val validShortCount: Int = 0,
   val rejectedCount: Int = 0,
   val executionStatus: String = "NO_VALID_CANDIDATE",
+  val scannerCategory: String = "FAV",
   val selectedSymbol: String? = null,
   val selectedDirection: String? = null,
   val selectedReason: String = "",
+  val diagnosis: SelfDiagnosisDto? = null,
   val candidates: List<RankedCandidateDto> = emptyList()
 )
 
@@ -797,7 +827,7 @@ data class AiTestResponse(
 @JsonClass(generateAdapter = true)
 data class AnalyzeMarketsDecisionDto(
   val action: String = "NO_TRADE",
-  val symbol: String = "BTCUSDT",
+  val symbol: String = "",
   val confidence: Double = 0.0,
   val entryPrice: Double = 0.0,
   val stopLoss: Double = 0.0,
@@ -827,10 +857,12 @@ data class AnalyzeMarketsResponse(
   val computedNotionalUsdt: Double = 0.0,
   val effectiveLeverage: Int = 5,
   val noLeverageMode: Boolean = false,
+  val scannerCategory: String = "FAV",
   val scannedMarketsCount: Int = 0,
   val deepAnalyzedCount: Int = 0,
   val eligibilityReport: EligibilityReportDto? = null,
   val rankedSelection: RankedSelectionReportDto? = null,
+  val diagnosis: SelfDiagnosisDto? = null,
   val stageLogs: List<AnalyzeStageLogDto> = emptyList(),
   val cycleDurationMs: Long = 0L,
   val serverTimestampMs: Long = 0L
@@ -904,6 +936,49 @@ data class WalkForwardRequest(
   val rsiBuyMax: Double = 65.0,
   val stopLossPct: Double = 2.0,
   val takeProfitPct: Double = 4.5
+)
+
+@JsonClass(generateAdapter = true)
+data class WorkerPerformanceTradeDto(
+  val id: String = "",
+  val symbol: String = "",
+  val positionSide: String = "LONG",
+  val leverage: Int = 1,
+  val mode: String = "TESTNET",
+  val entryPrice: Double = 0.0,
+  val exitPrice: Double = 0.0,
+  val quantity: Double = 0.0,
+  val grossPnlUsdt: Double = 0.0,
+  val netPnlUsdt: Double = 0.0,
+  val totalFeesUsdt: Double = 0.0,
+  val roePct: Double = 0.0,
+  val durationMs: Long = 0L,
+  val closingReason: String = "",
+  val openedAtMs: Long = 0L,
+  val closedAtMs: Long = 0L,
+  val source: String = "CRON"
+)
+
+@JsonClass(generateAdapter = true)
+data class WorkerPerformanceSummaryDto(
+  val totalTrades: Int = 0,
+  val wins: Int = 0,
+  val losses: Int = 0,
+  val winRatePct: Double = 0.0,
+  val netPnlUsdt: Double = 0.0,
+  val grossPnlUsdt: Double = 0.0,
+  val totalFeesUsdt: Double = 0.0,
+  val profitFactor: Double = 0.0,
+  val maxDrawdownUsdt: Double = 0.0,
+  val maxDrawdownPct: Double = 0.0,
+  val avgDurationMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class WorkerPerformanceResponse(
+  val summary: WorkerPerformanceSummaryDto = WorkerPerformanceSummaryDto(),
+  val closedTrades: List<WorkerPerformanceTradeDto> = emptyList(),
+  val serverTimestampMs: Long = 0L
 )
 
 interface NemotradeBackendApi {
@@ -1104,6 +1179,12 @@ interface NemotradeBackendApi {
     @Header("Authorization") bearer: String,
     @Header("X-Firebase-AppCheck") appCheck: String?
   ): EngineStatusResponse
+
+  @GET("api/v1/performance")
+  suspend fun getPerformance(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?
+  ): WorkerPerformanceResponse
 
   @POST("api/v1/notifications/ack")
   suspend fun ackNotifications(

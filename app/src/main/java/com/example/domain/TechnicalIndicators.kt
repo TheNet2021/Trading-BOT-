@@ -39,7 +39,12 @@ data class IndicatorSnapshot(
   val vwapDistancePct: Double = 0.0,
   val emaAlignment: String = "MIXED",
   val setupRegime: String = "RANGE",
-  val quantScore: Int = 0
+  val quantScore: Int = 0,
+  val priorSupport: Double = 0.0,
+  val priorResistance: Double = 0.0,
+  val breakoutSignal: String = "NONE",
+  val breakoutStrength: Int = 0,
+  val qualityScore: Int = 0
 )
 
 data class BollingerPoint(val upper: Double, val middle: Double, val lower: Double)
@@ -342,9 +347,31 @@ object TechnicalIndicators {
     val recentSupport = lookback.minOfOrNull { it.low } ?: last
     val recentResistance = lookback.maxOfOrNull { it.high } ?: last
 
+    val priorLookback = if (candles.size > 1) candles.dropLast(1).takeLast(24) else candles
+    val priorSupport = priorLookback.minOfOrNull { it.low } ?: last
+    val priorResistance = priorLookback.maxOfOrNull { it.high } ?: last
+
     val recentVol = candles.lastOrNull()?.volume ?: 0.0
     val avgVol = candles.takeLast(20).map { it.volume }.average().takeIf { it > 0 } ?: 1.0
     val volRatio = recentVol / avgVol
+    val prevClose = if (candles.size >= 2) candles[candles.size - 2].close else last
+
+    val breakoutSignal = when {
+      priorResistance > 0.0 && last > priorResistance * 1.001 && (volRatio >= 1.15 || prevClose <= priorResistance * 1.002) -> "BULL_BREAKOUT"
+      priorSupport > 0.0 && last < priorSupport * 0.999 && (volRatio >= 1.15 || prevClose >= priorSupport * 0.998) -> "BEAR_BREAKOUT"
+      else -> "NONE"
+    }
+    val breakoutStrength = when (breakoutSignal) {
+      "BULL_BREAKOUT" -> {
+        val distAtr = if (atr14 > 0.0) ((last - priorResistance) / atr14).coerceIn(0.0, 2.5) else 0.5
+        (45.0 + distAtr * 18.0 + (volRatio.coerceIn(0.5, 2.5) - 0.5) * 15.0).toInt().coerceIn(0, 100)
+      }
+      "BEAR_BREAKOUT" -> {
+        val distAtr = if (atr14 > 0.0) ((priorSupport - last) / atr14).coerceIn(0.0, 2.5) else 0.5
+        (45.0 + distAtr * 18.0 + (volRatio.coerceIn(0.5, 2.5) - 0.5) * 15.0).toInt().coerceIn(0, 100)
+      }
+      else -> 0
+    }
 
     val emaAlignment = when {
       ema9 > ema21 && ema21 > ema50 -> "BULL_STACK"
@@ -381,6 +408,13 @@ object TechnicalIndicators {
       adx14 >= 18.0 && (bbPercentB < 0.25 || bbPercentB > 0.75) -> "PULLBACK"
       else -> "RANGE"
     }
+    val isBull = score >= 0
+    val trendLayer = ((if (emaAlignment != "MIXED") 14 else 6) + if (adx14 >= 25.0) 11 else if (adx14 >= 18.0) 7 else 2).coerceIn(0, 25)
+    val techLayer = ((abs(score) / 100.0 * 16.0).toInt() + if ((isBull && macdPoint.histogram > 0) || (!isBull && macdPoint.histogram < 0)) 9 else 2).coerceIn(0, 25)
+    val breakoutLayer = if (breakoutSignal != "NONE") (14 + (breakoutStrength / 100.0 * 11.0).toInt()).coerceIn(0, 25) else if ((isBull && last >= vwap) || (!isBull && last <= vwap)) 11 else 5
+    val riskLayer = (if (atrPct in 0.2..5.0) 18 else 9) + if (volRatio >= 1.0) 7 else 3
+    val qualityScore = (trendLayer + techLayer + breakoutLayer + riskLayer.coerceIn(0, 25)).coerceIn(0, 100)
+
     return IndicatorSnapshot(
       symbol = symbol,
       lastPrice = last,
@@ -406,7 +440,12 @@ object TechnicalIndicators {
       vwapDistancePct = vwapDistancePct,
       emaAlignment = emaAlignment,
       setupRegime = setupRegime,
-      quantScore = score
+      quantScore = score,
+      priorSupport = priorSupport,
+      priorResistance = priorResistance,
+      breakoutSignal = breakoutSignal,
+      breakoutStrength = breakoutStrength,
+      qualityScore = qualityScore
     )
   }
 

@@ -309,7 +309,7 @@ class OrderExecutionCoordinator(
     for (pos in openPos) {
       val livePrice = priceMap[pos.symbol] ?: continue
       val isShort = pos.positionSide.equals("SHORT", ignoreCase = true)
-      val fee = pos.notionalUsdt * 0.0004
+      val fee = (pos.notionalUsdt + pos.quantity * livePrice) * 0.0004
       val unrealized = if (isShort) {
         (pos.entryPrice - livePrice) * pos.quantity - fee
       } else {

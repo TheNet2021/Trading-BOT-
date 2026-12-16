@@ -31,9 +31,11 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AiDecisionLog
 import com.example.data.model.TradeRecord
 import com.example.domain.AppStrings
+import com.example.domain.SelfDiagnosisUiModel
 import com.example.domain.formatCryptoPrice
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.MetricKeyValueRow
+import com.example.ui.components.SelfDiagnosisCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.ElectricBlue
@@ -138,7 +140,9 @@ fun TradingHistoryScreen(
 @Composable
 fun AiDecisionLogsScreen(
   decisions: List<AiDecisionLog>,
-  strings: AppStrings
+  strings: AppStrings,
+  selfDiagnosis: SelfDiagnosisUiModel? = null,
+  onFixDiagnosis: ((SelfDiagnosisUiModel) -> Unit)? = null
 ) {
   var statusFilter by remember { mutableStateOf("ALL") }
   val filtered = remember(decisions, statusFilter) {
@@ -166,6 +170,15 @@ fun AiDecisionLogsScreen(
         listOf("ALL", "APPROVED", "NO_TRADE", "BLOCKED").forEach { f ->
           FilterChip(selected = statusFilter == f, onClick = { statusFilter = f }, label = { Text(f) })
         }
+      }
+    }
+
+    if (selfDiagnosis != null) {
+      item {
+        SelfDiagnosisCard(
+          diagnosis = selfDiagnosis,
+          onFixAction = onFixDiagnosis
+        )
       }
     }
 

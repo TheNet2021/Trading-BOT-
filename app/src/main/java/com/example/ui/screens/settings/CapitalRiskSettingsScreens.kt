@@ -260,7 +260,7 @@ fun RiskManagementScreen(
   tradingConfig: TradingConfig,
   strings: AppStrings,
   keepTrackingEnabled: Boolean = true,
-  scanAllMarkets: Boolean = true,
+  scanAllMarkets: Boolean = false,
   onToggleKeepTracking: (Boolean) -> Unit = {},
   onToggleScanAllMarkets: (Boolean) -> Unit = {},
   onSaveConfig: (TradingConfig) -> Unit

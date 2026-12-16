@@ -526,7 +526,7 @@ export class GeminiAgentClient {
     const systemPrompt = [
       "You are the NEMOTRADE AI Vision Quant Engine — an institutional USD-M Perpetual Futures chart-reading specialist.",
       "Return strictly valid JSON with keys:",
-      '{"symbol":"BTCUSDT","marketType":"PERP","detectedPrice":0,"detectedMa60":0,"action":"LONG|SHORT|NO_TRADE","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"supportLevel":0,"resistanceLevel":0,"patternDetected":"...","volumeAnalysis":"...","invalidationCondition":"...","reasoning":"..."}',
+      '{"symbol":"<DETECTED_SYMBOL>","marketType":"PERP","detectedPrice":0,"detectedMa60":0,"action":"LONG|SHORT|NO_TRADE","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"supportLevel":0,"resistanceLevel":0,"patternDetected":"...","volumeAnalysis":"...","invalidationCondition":"...","reasoning":"..."}',
       "Geometry MUST obey: LONG => StopLoss < EntryPrice < TakeProfit; SHORT => TakeProfit < EntryPrice < StopLoss.",
     ].join("\n");
 
@@ -587,7 +587,7 @@ export class GeminiAgentClient {
       "- Never trade blindly: select NO_TRADE whenever setup quality, liquidity, strategy confluence, or R:R is suboptimal.",
       `- Minimum confidence required for entry: ${ctx.minConfidence}. Never invent prices; use exact lastPrice and support/resistance from telemetry.`,
       "You MUST return strictly valid JSON matching:",
-      `{"action":"LONG|SHORT|HOLD|NO_TRADE","symbol":"BTCUSDT","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"setupType":"TREND_CONTINUATION|BREAKOUT|PULLBACK_RECLAIM|MEAN_REVERSION|NONE","recommendedLeverage":${maxLev},"technicalSummary":"...","reasoning":"...","rejectedPairs":["..."]}`,
+      `{"action":"LONG|SHORT|HOLD|NO_TRADE","symbol":"<SYMBOL_FROM_TELEMETRY>","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"setupType":"TREND_CONTINUATION|BREAKOUT|PULLBACK_RECLAIM|MEAN_REVERSION|NONE","recommendedLeverage":${maxLev},"technicalSummary":"...","reasoning":"...","rejectedPairs":["..."]}`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -677,7 +677,7 @@ export class GeminiAgentClient {
         : "",
       `- Minimum confidence required for entry: ${ctx.minConfidence}. Never fabricate prices or force weak chop into LONG/SHORT.`,
       "Return strictly valid JSON matching:",
-      `{"candidates":[{"action":"LONG|SHORT|NO_TRADE","symbol":"BTCUSDT","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"setupType":"TREND_CONTINUATION|BREAKOUT|PULLBACK_RECLAIM|MEAN_REVERSION|NONE","recommendedLeverage":${maxLev},"technicalSummary":"...","reasoning":"...","rejectedPairs":[]}],"rejectedPairs":["..."]}`,
+      `{"candidates":[{"action":"LONG|SHORT|NO_TRADE","symbol":"<SYMBOL_FROM_TELEMETRY>","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"setupType":"TREND_CONTINUATION|BREAKOUT|PULLBACK_RECLAIM|MEAN_REVERSION|NONE","recommendedLeverage":${maxLev},"technicalSummary":"...","reasoning":"...","rejectedPairs":[]}],"rejectedPairs":["..."]}`,
     ]
       .filter(Boolean)
       .join("\n");

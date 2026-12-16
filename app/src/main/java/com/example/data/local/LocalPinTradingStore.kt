@@ -83,7 +83,7 @@ object LocalPinTradingStore {
       futuresLeverage = if (cfg.noLeverageMode) 1L else cfg.futuresLeverage.coerceIn(1L, 20L),
       noLeverageMode = cfg.noLeverageMode,
       futuresMarginType = if (cfg.futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED",
-      watchlistPairs = cfg.watchlistPairs.ifEmpty { listOf("BTCUSDT") }.take(15),
+      watchlistPairs = cfg.watchlistPairs.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct().take(15),
       updatedAt = Timestamp.now()
     )
   }

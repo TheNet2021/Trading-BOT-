@@ -367,8 +367,8 @@ data class EngineConfigSyncDto(
   val minConfidence: Double = 0.7,
   val allowNoTrade: Boolean = true,
   val keepTrackingEnabled: Boolean = true,
-  val scanAllMarkets: Boolean = true,
-  val watchlistPairs: List<String> = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT"),
+  val scanAllMarkets: Boolean = false,
+  val watchlistPairs: List<String> = emptyList(),
   val strategyRules: List<StrategyRulePromptDto> = emptyList()
 )
 
@@ -516,8 +516,8 @@ data class EligibilityCheckRequest(
 
 @JsonClass(generateAdapter = true)
 data class AnalyzeMarketsRequest(
-  val symbols: List<String> = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT"),
-  val scanAllMarkets: Boolean = true,
+  val symbols: List<String> = emptyList(),
+  val scanAllMarkets: Boolean = false,
   val openPositionSymbols: List<String> = emptyList(),
   val strategyRules: List<StrategyRulePromptDto> = emptyList(),
   val allocatedCapitalUsdt: Double = 0.0,

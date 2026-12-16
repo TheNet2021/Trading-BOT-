@@ -299,8 +299,8 @@ export class FreePlanStorageVault {
       minConfidence: 0.7,
       allowNoTrade: true,
       keepTrackingEnabled: true,
-      scanAllMarkets: true,
-      watchlistPairs: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"],
+      scanAllMarkets: false,
+      watchlistPairs: [],
       strategyRules: [],
       updatedAtIso: new Date().toISOString(),
     };

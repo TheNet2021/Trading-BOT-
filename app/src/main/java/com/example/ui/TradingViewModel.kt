@@ -223,7 +223,7 @@ class TradingViewModel(
   val currencyDisplayState = prefsStore.currencyDisplayFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "USDT")
   val notificationsEnabledState = prefsStore.notificationsEnabledFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
   val keepTrackingEnabledState = prefsStore.keepTrackingEnabledFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
-  val scanAllMarketsState = prefsStore.scanAllMarketsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
+  val scanAllMarketsState = prefsStore.scanAllMarketsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
   val widgetOrderState = prefsStore.widgetOrderFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DashboardWidgetIds.DEFAULT_ORDER)
   val hiddenWidgetsState = prefsStore.hiddenWidgetsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
 
@@ -267,7 +267,7 @@ class TradingViewModel(
 
   private fun localCredsOrNull(): LocalBinanceCredentials? = secureBinanceVault?.getCredentials(currentUserId)
 
-  private val _selectedSymbol = MutableStateFlow("BTCUSDT")
+  private val _selectedSymbol = MutableStateFlow("")
   val selectedSymbol = _selectedSymbol.asStateFlow()
 
   private val _selectedInterval = MutableStateFlow("1h")
@@ -385,6 +385,17 @@ class TradingViewModel(
       toolsCoordinator.refreshExplorerAndTerminalBook(_selectedSymbol.value)
       toolsCoordinator.refreshFundingRates()
     }
+    viewModelScope.launch {
+      tradingConfigState.collect { cfgState ->
+        if (cfgState is UiState.Success) {
+          val wl = cfgState.data.watchlistPairs.map { it.trim().uppercase() }.filter { it.isNotBlank() }
+          val cur = _selectedSymbol.value
+          if (wl.isNotEmpty() && (cur.isBlank() || (!prefsStore.scanAllMarketsFlow.first() && cur !in wl))) {
+            selectSymbolAndInterval(wl.first(), _selectedInterval.value)
+          }
+        }
+      }
+    }
     observeBinanceWalletSync()
     observeAutonomousEngineLoop()
     observeKeepTrackingLoop()
@@ -421,7 +432,7 @@ class TradingViewModel(
   private fun startRealtimeBinanceWebSocket() {
     viewModelScope.launch {
       combine(tradingConfigState, _selectedSymbol, _selectedInterval) { cfgState, sym, tf ->
-        val pairs = (cfgState as? UiState.Success)?.data?.watchlistPairs ?: listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
+        val pairs = (cfgState as? UiState.Success)?.data?.watchlistPairs.orEmpty()
         Triple(pairs, sym, tf)
       }.distinctUntilChanged().flatMapLatest { (pairs, sym, tf) ->
         marketRepo.observeBinanceStream(pairs, sym, tf, testnet = false)
@@ -727,6 +738,8 @@ class TradingViewModel(
     val prof = (profileState.value as? UiState.Success)?.data
     val activeStrategies = ((strategiesState.value as? UiState.Success)?.data ?: emptyList()).filter { it.active }
     val effLev = if (cfg.noLeverageMode) 1 else cfg.futuresLeverage.toInt().coerceIn(1, 20)
+    val keepTracking = keepTrackingOverride ?: prefsStore.keepTrackingEnabledFlow.first()
+    val scanAll = scanAllOverride ?: prefsStore.scanAllMarketsFlow.first()
     return EngineConfigSyncDto(
       tradingMode = cfg.tradingMode,
       liveModeUnlocked = liveUnlockedOverride ?: (prof?.liveModeUnlocked == true),
@@ -741,8 +754,8 @@ class TradingViewModel(
       minRiskRewardRatio = cfg.minRiskRewardRatio,
       minConfidence = aiCfg.minConfidence,
       allowNoTrade = aiCfg.allowNoTrade,
-      keepTrackingEnabled = keepTrackingOverride ?: keepTrackingEnabledState.value,
-      scanAllMarkets = scanAllOverride ?: scanAllMarketsState.value,
+      keepTrackingEnabled = keepTracking,
+      scanAllMarkets = scanAll,
       watchlistPairs = cfg.watchlistPairs.take(15),
       strategyRules = activeStrategies.map {
         StrategyRulePromptDto(
@@ -820,16 +833,16 @@ class TradingViewModel(
     viewModelScope.launch {
       var counter = 0
       while (isActive) {
-        val pairs = (tradingConfigState.value as? UiState.Success)?.data?.watchlistPairs
-          ?: listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
+        val pairs = (tradingConfigState.value as? UiState.Success)?.data?.watchlistPairs.orEmpty()
         val wsActive = marketRepo.isWebSocketConnected.value
-        if (!wsActive || counter % 3 == 0) {
+        if (pairs.isNotEmpty() && (!wsActive || counter % 3 == 0)) {
           marketRepo.refreshTickers(pairs, false) {
             backendFallbackPair() ?: throw IllegalStateException("No cloud backend proxy URL")
           }
         }
-        if (counter % 2 == 0) {
-          toolsCoordinator.refreshOrderBookOnly(_selectedSymbol.value)
+        val activeSym = _selectedSymbol.value
+        if (counter % 2 == 0 && activeSym.isNotBlank()) {
+          toolsCoordinator.refreshOrderBookOnly(activeSym)
         }
         if (counter % 8 == 0) {
           marketRepo.fetchExplorerMarkets {
@@ -837,14 +850,14 @@ class TradingViewModel(
           }
           toolsCoordinator.refreshFundingRates()
         }
-        if (!wsActive || counter % 4 == 0) {
-          marketRepo.fetchKlines(_selectedSymbol.value, _selectedInterval.value, 140, false) {
+        if (activeSym.isNotBlank() && (!wsActive || counter % 4 == 0)) {
+          marketRepo.fetchKlines(activeSym, _selectedInterval.value, 140, false) {
             backendFallbackPair() ?: throw IllegalStateException("No cloud backend proxy URL")
           }.onSuccess { bars ->
             _candles.value = bars
             if (bars.isNotEmpty()) {
-              _indicatorSnapshot.value = TechnicalIndicators.analyze(_selectedSymbol.value, bars)
-              toolsCoordinator.updateVolatilityForCandles(_selectedSymbol.value, _selectedInterval.value, bars)
+              _indicatorSnapshot.value = TechnicalIndicators.analyze(activeSym, bars)
+              toolsCoordinator.updateVolatilityForCandles(activeSym, _selectedInterval.value, bars)
             }
           }
         }
@@ -941,11 +954,16 @@ class TradingViewModel(
 
   fun refreshMarketsNow() {
     viewModelScope.launch {
-      val pairs = (tradingConfigState.value as? UiState.Success)?.data?.watchlistPairs ?: listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
-      marketRepo.refreshTickers(pairs, false) { backendFallbackPair() ?: throw IllegalStateException("No proxy URL") }
-        .onFailure { _actionBanner.value = formatNetworkThrowable(it) }
-      toolsCoordinator.refreshExplorerAndTerminalBook(_selectedSymbol.value)
-      loadChartForSymbol(_selectedSymbol.value, _selectedInterval.value)
+      val pairs = (tradingConfigState.value as? UiState.Success)?.data?.watchlistPairs.orEmpty()
+      if (pairs.isNotEmpty()) {
+        marketRepo.refreshTickers(pairs, false) { backendFallbackPair() ?: throw IllegalStateException("No proxy URL") }
+          .onFailure { _actionBanner.value = formatNetworkThrowable(it) }
+      }
+      val activeSym = _selectedSymbol.value.ifBlank { pairs.firstOrNull().orEmpty() }
+      toolsCoordinator.refreshExplorerAndTerminalBook(activeSym)
+      if (activeSym.isNotBlank()) {
+        loadChartForSymbol(activeSym, _selectedInterval.value)
+      }
       refreshEligibilityInternal()
     }
   }
@@ -999,23 +1017,60 @@ class TradingViewModel(
         _futuresAccount.value?.positions?.filter { abs(it.positionAmt) > 0.0 }?.map { it.symbol }.orEmpty()
       ).distinct()
     val binEnv = resolveMarketDataEnv(cfg)
+    val scanAll = prefsStore.scanAllMarketsFlow.first()
+    val cleanWatchlist = cfg.watchlistPairs.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
+    val effectiveAvail = computeEffectiveAvailableUsdt(cfg)
+    val hasLiveAcctBalance = cfg.tradingMode != "PAPER" &&
+      (_futuresAccount.value != null || _binanceBalances.value.any { it.asset.equals("USDT", ignoreCase = true) })
+    val effectiveUsedMargin = if (hasLiveAcctBalance) 0.0 else eng.allocatedUsedUsdt
+    val effectiveLev = if (cfg.noLeverageMode) 1 else cfg.futuresLeverage.toInt().coerceIn(1, 20)
+
+    if (!scanAll && cleanWatchlist.isEmpty()) {
+      val emptyRep = EligibilityReportDto(
+        eligibleCount = 0,
+        totalChecked = 0,
+        availableUsdt = (effectiveAvail - effectiveUsedMargin).coerceAtLeast(0.0),
+        configuredLeverage = effectiveLev,
+        noLeverageMode = cfg.noLeverageMode,
+        maxRiskPerTradePct = cfg.maxRiskPerTradePct,
+        maxExposurePct = cfg.maxExposurePct,
+        lowestMinRequiredCapitalUsdt = 0.0,
+        summaryReason = "No Watchlist markets selected. Star at least one USD-M Futures pair in Markets Favorites.",
+        results = emptyList(),
+        checkedAtMs = System.currentTimeMillis()
+      )
+      _eligibilityReport.value = emptyRep
+      return emptyRep
+    }
+
     val explorerList = explorerTickersState.value.ifEmpty {
       withTimeoutOrNull(3_500L) { marketRepo.fetchExplorerMarkets().getOrNull() } ?: emptyList()
     }
-    val tickerPool = (explorerList + tickersState.value).associateBy { it.symbol.uppercase() }
-    val allPerpSymbols = explorerList
-      .asSequence()
-      .filter {
-        (it.symbol.endsWith("USDT") || it.symbol.endsWith("USDC")) &&
-          it.lastPrice > 0.0 &&
-          it.quoteVolume >= 1_000_000.0
+    if (!scanAll && cleanWatchlist.any { w -> explorerList.none { it.symbol.equals(w, true) } && tickersState.value.none { it.symbol.equals(w, true) } }) {
+      withTimeoutOrNull(3_500L) {
+        marketRepo.refreshTickers(cleanWatchlist, binEnv == "TESTNET") {
+          backendFallbackPair() ?: throw IllegalStateException("No proxy URL")
+        }
       }
-      .sortedByDescending { it.quoteVolume }
-      .map { it.symbol.uppercase() }
-      .toList()
-    val scanList = (cfg.watchlistPairs.map { it.uppercase() } + listOf(_selectedSymbol.value.uppercase()) + allPerpSymbols)
-      .distinct()
-      .take(180)
+    }
+    val tickerPool = (explorerList + tickersState.value).associateBy { it.symbol.uppercase() }
+    val scanList = if (scanAll) {
+      val allPerpSymbols = explorerList
+        .asSequence()
+        .filter {
+          (it.symbol.endsWith("USDT") || it.symbol.endsWith("USDC")) &&
+            it.lastPrice > 0.0 &&
+            it.quoteVolume >= 1_000_000.0
+        }
+        .sortedByDescending { it.quoteVolume }
+        .map { it.symbol.uppercase() }
+        .toList()
+      (cleanWatchlist + listOf(_selectedSymbol.value.uppercase()).filter { it.isNotBlank() } + allPerpSymbols)
+        .distinct()
+        .take(180)
+    } else {
+      cleanWatchlist.take(15)
+    }
     val filtersMap = resolveSymbolFiltersForEnv(binEnv)
     val selectedAtrPct = _indicatorSnapshot.value?.atrPct ?: 1.2
     val inputs = scanList.mapNotNull { sym ->
@@ -1035,13 +1090,12 @@ class TradingViewModel(
       )
     }
     if (inputs.isEmpty()) return null
-    val effectiveAvail = computeEffectiveAvailableUsdt(cfg)
     val report = MinimumOrderEligibilityChecker.evaluateBatch(
       candidates = inputs,
       cfg = EligibilityAccountConfig(
         availableUsdt = effectiveAvail,
-        usedMarginUsdt = eng.allocatedUsedUsdt,
-        configuredLeverage = if (cfg.noLeverageMode) 1 else cfg.futuresLeverage.toInt().coerceIn(1, 20),
+        usedMarginUsdt = effectiveUsedMargin,
+        configuredLeverage = effectiveLev,
         noLeverageMode = cfg.noLeverageMode,
         maxRiskPerTradePct = cfg.maxRiskPerTradePct,
         maxExposurePct = cfg.maxExposurePct,
@@ -1060,6 +1114,7 @@ class TradingViewModel(
   }
 
   private fun loadChartForSymbol(symbol: String, interval: String) {
+    if (symbol.isBlank()) return
     viewModelScope.launch {
       marketRepo.fetchKlines(symbol, interval, 140, false) {
         backendFallbackPair() ?: throw IllegalStateException("No proxy URL")
@@ -1576,10 +1631,11 @@ class TradingViewModel(
       tradingRepo.updateTradingConfig(currentUserId, nextCfg).onSuccess {
         syncEngineConfigToWorker(cfgOverride = nextCfg)
         if (enabled && cfg.tradingMode != "PAPER") {
+          val targetSym = _selectedSymbol.value.takeIf { it.isNotBlank() } ?: cfg.watchlistPairs.firstOrNull().orEmpty()
           val api = NetworkFactory.createBackendApi(currentBackendUrl())
           val localCreds = localCredsOrNull()
           val connected = ((binanceStatusState.value as? UiState.Success)?.data?.connected == true) || localCreds != null
-          if (connected) {
+          if (connected && targetSym.isNotBlank()) {
             runCatching {
               if (api != null) {
                 val (b, ac) = authTokens()
@@ -1587,14 +1643,14 @@ class TradingViewModel(
                   b,
                   ac,
                   SetFuturesLeverageRequest(
-                    symbol = _selectedSymbol.value,
+                    symbol = targetSym,
                     leverage = 1,
                     marginType = cfg.futuresMarginType,
                     noLeverageMode = true
                   )
                 )
               } else if (localCreds != null) {
-                directBinanceClient.setLeverageAndMargin(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, _selectedSymbol.value, 1, cfg.futuresMarginType)
+                directBinanceClient.setLeverageAndMargin(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, targetSym, 1, cfg.futuresMarginType)
               }
             }
           }
@@ -1612,21 +1668,41 @@ class TradingViewModel(
   }
   fun updateWatchlistPairs(pairs: List<String>) {
     val clean = pairs.map { it.trim().uppercase() }.filter { Regex("^[A-Z0-9]{5,16}$").matches(it) }.distinct().take(15)
-    if (clean.isEmpty()) { _actionBanner.value = "Keep at least 1 valid USD-M Futures symbol."; return }
     val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
     val nextCfg = cfg.copy(watchlistPairs = clean)
     viewModelScope.launch {
       tradingRepo.updateTradingConfig(currentUserId, nextCfg).onSuccess {
+        if (clean.isNotEmpty() && _selectedSymbol.value !in clean) {
+          selectSymbolAndInterval(clean.first(), _selectedInterval.value)
+        }
         syncEngineConfigToWorker(cfgOverride = nextCfg)
-        refreshMarketsNow()
-        _actionBanner.value = "Watchlist updated (${clean.size} Futures pairs)."
+        if (clean.isNotEmpty()) {
+          marketRepo.refreshTickers(clean, cfg.tradingMode == "TESTNET") {
+            backendFallbackPair() ?: throw IllegalStateException("No proxy URL")
+          }
+        }
+        refreshEligibilityInternal()
+        _actionBanner.value = if (clean.isEmpty()) {
+          "Watchlist cleared. Star at least one USD-M Futures pair in Favorites."
+        } else {
+          "Watchlist updated: ${clean.joinToString(", ")}."
+        }
+        val running = (engineState.value as? UiState.Success)?.data?.status == "RUNNING"
+        if (running && !isStartingEngine && !analysisCycleMutex.isLocked) {
+          activeCycleJob?.cancel()
+          activeCycleJob = viewModelScope.launch {
+            runAnalysisCycleInternal(showBanner = false, overrideStatus = "RUNNING")
+          }
+        }
       }
     }
   }
   fun toggleFavoritePair(symbol: String) {
+    val cleanSym = symbol.trim().uppercase()
+    if (!Regex("^[A-Z0-9]{5,16}$").matches(cleanSym)) return
     val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
-    val current = cfg.watchlistPairs
-    val updated = if (symbol in current && current.size > 1) current - symbol else (current + symbol).distinct().take(15)
+    val current = cfg.watchlistPairs.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
+    val updated = if (cleanSym in current) current - cleanSym else (current + cleanSym).distinct().take(15)
     updateWatchlistPairs(updated)
   }
   fun updateAiConfig(updated: AiConfig) = viewModelScope.launch {
@@ -2233,7 +2309,7 @@ class TradingViewModel(
           directBinanceClient.getAccountTrades(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, meta.symbol, 15)
         } else emptyList()
       }.getOrElse { emptyList() }
-      val exitTrade = recentTrades.firstOrNull { it.time >= meta.openedAtMs - 10_000L }
+      val exitTrade = recentTrades.lastOrNull { it.time >= meta.openedAtMs - 10_000L }
       val exitPx = exitTrade?.price?.takeIf { it > 0.0 }
         ?: tickersState.value.find { it.symbol == meta.symbol }?.lastPrice
         ?: meta.lastMarkPrice
@@ -2322,14 +2398,19 @@ class TradingViewModel(
       if (cfg.tradingMode == "LIVE" && prof?.liveModeUnlocked != true) {
         throw IllegalStateException("Unlock Live Mode in Capital Management first.")
       }
+      val scanAllOnStart = prefsStore.scanAllMarketsFlow.first()
+      val cleanWatchlistOnStart = cfg.watchlistPairs.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
+      if (!scanAllOnStart && cleanWatchlistOnStart.isEmpty()) {
+        throw IllegalStateException("No valid Watchlist markets selected. Star at least one USD-M Futures pair in Markets Favorites before starting AI.")
+      }
       val startLevLabel = if (cfg.noLeverageMode) "1x (No Leverage Mode)" else "${cfg.futuresLeverage}x"
-      emitLiveEvent("STARTING", "Activating Autonomous Engine", "${cfg.tradingMode} • $startLevLabel • Initializing...", "", true)
+      emitLiveEvent("STARTING", "Activating Autonomous Engine", "${cfg.tradingMode} • $startLevLabel • Initializing...", cleanWatchlistOnStart.firstOrNull().orEmpty(), true)
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
       val localCreds = localCredsOrNull()
       if (api != null) {
         try {
           val (b, ac) = authTokens()
-          val syncDto = buildEngineConfigSyncDto(cfgOverride = cfg)
+          val syncDto = buildEngineConfigSyncDto(cfgOverride = cfg, scanAllOverride = scanAllOnStart)
           val startRes = withTimeout(10_000L) {
             api.startEngine(b, ac, StartEngineRequest(cfg.tradingMode, syncDto))
           }
@@ -2354,6 +2435,7 @@ class TradingViewModel(
           activeCycleJob?.cancel()
           activeCycleJob = viewModelScope.launch {
             withTimeoutOrNull(8_000L) { fetchBalancesInternal(false) }
+            syncWorkerStatusAndNotificationsInternal()
             runAnalysisCycleInternal(showBanner = true, overrideStatus = "RUNNING")
           }
           return@launch
@@ -2526,15 +2608,38 @@ class TradingViewModel(
       val prof = (profileState.value as? UiState.Success)?.data ?: UserProfile(userId = currentUserId)
       val openPos = ((positionsState.value as? UiState.Success)?.data ?: emptyList()).filter { it.status == "OPEN" }
       val activeStrategies = ((strategiesState.value as? UiState.Success)?.data ?: emptyList()).filter { it.active }
-      val scanAll = scanAllMarketsState.value
+      val scanAll = prefsStore.scanAllMarketsFlow.first()
+      val cleanWatchlist = cfg.watchlistPairs.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
+
+      if (!scanAll && cleanWatchlist.isEmpty()) {
+        val emptyMsg = "No valid Watchlist markets selected. Star at least one USD-M Futures pair in Markets Favorites before scanning."
+        _rankedSelection.value = null
+        _eligibilityReport.value = EligibilityReportDto(
+          eligibleCount = 0,
+          totalChecked = 0,
+          availableUsdt = computeEffectiveAvailableUsdt(cfg),
+          configuredLeverage = if (cfg.noLeverageMode) 1 else cfg.futuresLeverage.toInt().coerceIn(1, 20),
+          noLeverageMode = cfg.noLeverageMode,
+          maxRiskPerTradePct = cfg.maxRiskPerTradePct,
+          maxExposurePct = cfg.maxExposurePct,
+          lowestMinRequiredCapitalUsdt = 0.0,
+          summaryReason = emptyMsg,
+          results = emptyList(),
+          checkedAtMs = System.currentTimeMillis()
+        )
+        emitLiveEvent("BLOCKED", "No Watchlist Markets Selected", emptyMsg, "", false)
+        tradingRepo.updateEngineState(currentUserId, effectiveStatus, cfg.tradingMode, eng.allocatedUsedUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount, eng.cycleCount, emptyMsg.take(280))
+        if (showBanner) _actionBanner.value = emptyMsg
+        return
+      }
 
       val effectiveConfigLev = if (cfg.noLeverageMode) 1 else cfg.futuresLeverage.toInt().coerceIn(1, 20)
       val levDesc = if (cfg.noLeverageMode) "1x (No Leverage Mode)" else "${effectiveConfigLev}x"
       emitLiveEvent(
         "SCANNING",
-        if (scanAll) "Scanning All Liquid USD-M Markets" else "Scanning Watchlist Pairs",
+        if (scanAll) "Scanning All Liquid USD-M Markets" else "Scanning Watchlist Pairs (${cleanWatchlist.joinToString(", ")})",
         "${cfg.tradingMode} • $levDesc • ${activeStrategies.size} active rule(s)",
-        "",
+        cleanWatchlist.firstOrNull().orEmpty(),
         true
       )
 
@@ -2545,15 +2650,24 @@ class TradingViewModel(
       val liveAvailBalance = _futuresAccount.value?.availableBalance
         ?: _binanceBalances.value.find { it.asset.equals("USDT", ignoreCase = true) }?.free
       val deviceFiltersMap = resolveSymbolFiltersForEnv(binEnvForFilters)
-      val watchlistPriority = (cfg.watchlistPairs + listOf(_selectedSymbol.value))
-        .map { it.uppercase() }
-        .distinct()
-      val prioritizedFilterSummaries = (
-        watchlistPriority.mapNotNull { deviceFiltersMap[it] } +
-          deviceFiltersMap.values
-            .filter { it.symbol !in watchlistPriority && (it.symbol.endsWith("USDT") || it.symbol.endsWith("USDC")) }
-            .sortedBy { it.minNotional }
-        ).distinctBy { it.symbol }.take(200)
+      val watchlistPriority = if (scanAll) {
+        (cleanWatchlist + listOf(_selectedSymbol.value))
+          .map { it.trim().uppercase() }
+          .filter { it.isNotBlank() }
+          .distinct()
+      } else {
+        cleanWatchlist
+      }
+      val prioritizedFilterSummaries = if (scanAll) {
+        (
+          watchlistPriority.mapNotNull { deviceFiltersMap[it] } +
+            deviceFiltersMap.values
+              .filter { it.symbol !in watchlistPriority && (it.symbol.endsWith("USDT") || it.symbol.endsWith("USDC")) }
+              .sortedBy { it.minNotional }
+          ).distinctBy { it.symbol }.take(200)
+      } else {
+        watchlistPriority.mapNotNull { deviceFiltersMap[it] }
+      }
       val deviceFilterDtos = prioritizedFilterSummaries.map {
         SymbolFilterSyncDto(
           symbol = it.symbol,
@@ -2569,7 +2683,7 @@ class TradingViewModel(
         val aiCfgReq = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
         val liveOpenSyms = (openPos.map { it.symbol } + _futuresAccount.value?.positions?.filter { abs(it.positionAmt) > 0.0 }?.map { it.symbol }.orEmpty()).distinct()
         val baseReq = AnalyzeMarketsRequest(
-          symbols = cfg.watchlistPairs.take(8),
+          symbols = cleanWatchlist.take(15),
           scanAllMarkets = scanAll,
           openPositionSymbols = liveOpenSyms,
           strategyRules = activeStrategies.map {
@@ -2614,8 +2728,8 @@ class TradingViewModel(
           if (isTokenError) throw err
           if (!DirectBinanceFuturesClient.isWorkerEdgeBlocked(err)) throw err
 
-          emitLiveEvent("SCANNING", "Worker Edge Blocked -> Building Device Snapshots", "Scanning all liquid USD-M perpetuals directly from device...", "", true)
-          val (deviceSnaps, totalScanned) = buildDeviceMarketSnapshotsForWorker(cfg.watchlistPairs, scanAll)
+          emitLiveEvent("SCANNING", "Worker Edge Blocked -> Building Device Snapshots", "Scanning selected USD-M perpetuals directly from device...", "", true)
+          val (deviceSnaps, totalScanned) = buildDeviceMarketSnapshotsForWorker(cleanWatchlist, scanAll)
           if (deviceSnaps.isEmpty()) throw err
           val t0 = System.currentTimeMillis()
           val res = withTimeout(22_000L) {
@@ -2899,6 +3013,7 @@ class TradingViewModel(
           }
 
           val candFilter = deviceFiltersMap[candItem.symbol.uppercase()]
+          val effectiveUsedForRisk = if (cfg.tradingMode != "PAPER" && liveAvail != null) 0.0 else eng.allocatedUsedUsdt
           val risk = DeterministicRiskValidator.evaluate(
             RiskEvaluationInput(
               action = candItem.direction,
@@ -2909,7 +3024,7 @@ class TradingViewModel(
               takeProfit = tp,
               positionFraction = candItem.positionFraction.takeIf { it > 0.0 } ?: 0.25,
               allocatedCapitalUsdt = effectiveCap,
-              usedCapitalUsdt = eng.allocatedUsedUsdt,
+              usedCapitalUsdt = effectiveUsedForRisk,
               dailyPnlUsdt = eng.dailyPnlUsdt,
               openPositionsCount = liveOpenSyms.size,
               openSymbols = liveOpenSyms,
@@ -3264,9 +3379,9 @@ class TradingViewModel(
         val losers = perpPool.sortedBy { it.priceChangePercent }.take(8).map { it.symbol }
         val topVol = perpPool.sortedByDescending { it.quoteVolume }.take(8).map { it.symbol }
         val affordable = perpPool.filter { it.lastPrice < 25.0 }.sortedByDescending { it.quoteVolume }.take(8).map { it.symbol }
-        (gainers + losers + topVol + affordable + cfg.watchlistPairs).distinct().take(24)
+        (gainers + losers + topVol + affordable + cleanWatchlist).distinct().take(24)
       } else {
-        val list = (cfg.watchlistPairs + listOf(_selectedSymbol.value)).distinct().take(10)
+        val list = cleanWatchlist.take(15)
         _lastScannedMarketsCount.value = list.size
         list
       }
@@ -3321,6 +3436,9 @@ class TradingViewModel(
 
       val maxLev = if (cfg.noLeverageMode) 1 else cfg.futuresLeverage.toInt().coerceIn(1, 20)
       val effectiveAvailFallback = computeEffectiveAvailableUsdt(cfg)
+      val hasLiveAcctFallback = cfg.tradingMode != "PAPER" &&
+        (_futuresAccount.value != null || _binanceBalances.value.any { it.asset.equals("USDT", ignoreCase = true) })
+      val effectiveUsedFallback = if (hasLiveAcctFallback) 0.0 else eng.allocatedUsedUsdt
       val liveOpenSymsFallback = (
         openPos.map { it.symbol } +
           _futuresAccount.value?.positions?.filter { abs(it.positionAmt) > 0.0 }?.map { it.symbol }.orEmpty()
@@ -3340,7 +3458,7 @@ class TradingViewModel(
         },
         cfg = EligibilityAccountConfig(
           availableUsdt = effectiveAvailFallback,
-          usedMarginUsdt = eng.allocatedUsedUsdt,
+          usedMarginUsdt = effectiveUsedFallback,
           configuredLeverage = maxLev,
           noLeverageMode = cfg.noLeverageMode,
           maxRiskPerTradePct = cfg.maxRiskPerTradePct,
@@ -3399,7 +3517,7 @@ class TradingViewModel(
       val prop = aiAgent.analyzeMarkets(
         candidates = eligibleCandidates,
         allocatedCapitalUsdt = effectiveAvailFallback,
-        usedCapitalUsdt = eng.allocatedUsedUsdt,
+        usedCapitalUsdt = effectiveUsedFallback,
         openSymbols = liveOpenSymsFallback,
         recentPerformanceSummary = "Futures Daily=${eng.dailyPnlUsdt} | Scanned=${_lastScannedMarketsCount.value}" +
           (if (skippedEligSummary.isNotBlank()) " | Eligibility Skipped: $skippedEligSummary" else ""),
@@ -3464,7 +3582,7 @@ class TradingViewModel(
           takeProfit = tp,
           positionFraction = prop.positionFraction.takeIf { it > 0.0 } ?: 0.25,
           allocatedCapitalUsdt = effectiveAvailFallback,
-          usedCapitalUsdt = eng.allocatedUsedUsdt,
+          usedCapitalUsdt = effectiveUsedFallback,
           dailyPnlUsdt = eng.dailyPnlUsdt,
           openPositionsCount = liveOpenSymsFallback.size,
           openSymbols = liveOpenSymsFallback,
@@ -3712,7 +3830,7 @@ class TradingViewModel(
       val affordable = perpPool.filter { it.lastPrice < 25.0 }.sortedByDescending { it.quoteVolume }.take(8).map { it.symbol }
       (gainers + losers + topVol + affordable + watchlist).distinct().take(24)
     } else {
-      (watchlist + listOf(_selectedSymbol.value)).distinct().take(10)
+      watchlist.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct().take(15)
     }
     val tickerBySym = (allTickers + tickersState.value).associateBy { it.symbol }
     val fundingBySym = fundingRatesState.value.associate { it.symbol to it.fundingRatePct }

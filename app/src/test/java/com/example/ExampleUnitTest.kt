@@ -1457,6 +1457,83 @@ class ExampleUnitTest {
     assertEquals("gemini-4-hydrogen", diag.geminiModel)
     assertEquals("DOGEUSDT LONG", diag.lastCycleSummary)
   }
+
+  @Test
+  fun `watchlist single source of truth has no BTCUSDT default and capital math validates TRXUSDT at 1x`() {
+    val defaultCfg = TradingConfig()
+    assertTrue(defaultCfg.watchlistPairs.isEmpty())
+    val defaultMap = defaultCfg.toCreateMap()
+    @Suppress("UNCHECKED_CAST")
+    val defaultList = defaultMap["watchlistPairs"] as List<String>
+    assertTrue(defaultList.isEmpty())
+    assertFalse(defaultList.contains("BTCUSDT"))
+
+    LocalPinTradingStore.updateTradingConfig(TradingConfig(watchlistPairs = listOf("TRXUSDT"), noLeverageMode = true, futuresLeverage = 1L))
+    assertEquals(listOf("TRXUSDT"), LocalPinTradingStore.tradingConfig.value.watchlistPairs)
+    LocalPinTradingStore.updateTradingConfig(TradingConfig(watchlistPairs = emptyList()))
+    assertTrue(LocalPinTradingStore.tradingConfig.value.watchlistPairs.isEmpty())
+
+    val streamUrl = BinanceStreamParser.buildCombinedStreamUrl(
+      symbols = listOf("TRXUSDT"),
+      activeSymbol = "TRXUSDT",
+      interval = "1h",
+      testnet = true
+    )
+    assertTrue(streamUrl.contains("trxusdt@ticker"))
+    assertFalse(streamUrl.contains("btcusdt"))
+    assertEquals("", BinanceStreamParser.buildCombinedStreamUrl(emptyList(), "", "1h", false))
+
+    val trx455 = com.example.domain.MinimumOrderEligibilityChecker.evaluateBatch(
+      candidates = listOf(
+        com.example.domain.SymbolEligibilityInput("TRXUSDT", lastPrice = 0.25, minNotional = 5.0, minQty = 1.0, stepSize = 1.0)
+      ),
+      cfg = com.example.domain.EligibilityAccountConfig(
+        availableUsdt = 4.55,
+        usedMarginUsdt = 0.0,
+        configuredLeverage = 1,
+        noLeverageMode = true,
+        maxRiskPerTradePct = 5.0,
+        maxExposurePct = 90.0
+      )
+    )
+    assertEquals(0, trx455.eligibleCount)
+    assertTrue(trx455.results.first().rejectionReason.contains("TRXUSDT"))
+
+    val trx650 = DeterministicRiskValidator.evaluate(
+      RiskEvaluationInput(
+        action = "LONG",
+        symbol = "TRXUSDT",
+        confidence = 0.88,
+        entryPrice = 0.25,
+        stopLoss = 0.245,
+        takeProfit = 0.265,
+        positionFraction = 0.8,
+        allocatedCapitalUsdt = 6.50,
+        usedCapitalUsdt = 0.0,
+        dailyPnlUsdt = 0.0,
+        openPositionsCount = 0,
+        openSymbols = emptyList(),
+        maxRiskPerTradePct = 5.0,
+        maxDailyLossPct = 10.0,
+        maxOpenPositions = 4,
+        maxExposurePct = 90.0,
+        minRiskRewardRatio = 1.5,
+        engineStatus = "RUNNING",
+        tradingMode = "TESTNET",
+        liveModeUnlocked = false,
+        minConfidence = 0.7,
+        marketCategory = "FUTURES",
+        futuresLeverage = 1,
+        noLeverageMode = true,
+        minNotionalUsdt = 5.0,
+        minQty = 1.0,
+        stepSize = 1.0
+      )
+    )
+    assertTrue("Expected $6.50 @ 1x TRXUSDT to approve: ${trx650.reason}", trx650.approved)
+    assertTrue("Expected 1x leverage in reason: ${trx650.reason}", trx650.reason.contains("1x"))
+    assertTrue(trx650.notionalUsdt >= 5.0 && trx650.notionalUsdt <= 6.50)
+  }
 }
 
 

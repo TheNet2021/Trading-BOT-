@@ -698,7 +698,7 @@ class AutonomousAiAgent {
       "HOLD" -> "HOLD"
       else -> "NO_TRADE"
     }
-    val symbol = json.optString("symbol", candidates.firstOrNull()?.symbol ?: "BTCUSDT").uppercase().trim()
+    val symbol = json.optString("symbol", candidates.firstOrNull()?.symbol ?: "").uppercase().trim()
     val confidence = json.optDouble("confidence", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
     val entryPrice = json.optDouble("entryPrice", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
     val stopLoss = json.optDouble("stopLoss", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0

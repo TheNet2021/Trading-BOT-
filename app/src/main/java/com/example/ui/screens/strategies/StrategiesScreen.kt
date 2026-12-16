@@ -33,6 +33,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,7 +79,12 @@ fun StrategiesScreen(
 ) {
   var selectedTab by remember { mutableStateOf("ACTIVE") }
   var stratName by remember { mutableStateOf("EMA Momentum Futures") }
-  var stratSymbol by remember { mutableStateOf(watchlistPairs.firstOrNull() ?: "BTCUSDT") }
+  var stratSymbol by remember { mutableStateOf(watchlistPairs.firstOrNull().orEmpty()) }
+  LaunchedEffect(watchlistPairs) {
+    if (stratSymbol.isBlank() || (watchlistPairs.isNotEmpty() && stratSymbol !in watchlistPairs)) {
+      stratSymbol = watchlistPairs.firstOrNull().orEmpty()
+    }
+  }
   var stratTimeframe by remember { mutableStateOf("1h") }
   var fastEma by remember { mutableFloatStateOf(9f) }
   var slowEma by remember { mutableFloatStateOf(21f) }
@@ -89,8 +95,8 @@ fun StrategiesScreen(
   var tpPct by remember { mutableFloatStateOf(4.5f) }
 
   val templates = remember(watchlistPairs) {
-    val sym = watchlistPairs.firstOrNull() ?: "BTCUSDT"
-    listOf(
+    val sym = watchlistPairs.firstOrNull().orEmpty()
+    if (sym.isBlank()) emptyList() else listOf(
       TradingStrategy(
         id = "tpl-ema-rsi",
         name = "EMA 9/21 + RSI Momentum",
@@ -293,9 +299,17 @@ fun StrategiesScreen(
               modifier = Modifier.fillMaxWidth().testTag("strategy_name_input")
             )
             Text("Symbol & Timeframe", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              watchlistPairs.ifEmpty { listOf("BTCUSDT", "ETHUSDT", "SOLUSDT") }.forEach { sym ->
-                FilterChip(selected = stratSymbol == sym, onClick = { stratSymbol = sym }, label = { Text(sym) })
+            if (watchlistPairs.isEmpty()) {
+              Text(
+                "Star at least one USD-M Futures pair in Markets Favorites to select a strategy symbol.",
+                style = MaterialTheme.typography.bodySmall,
+                color = WarningAmber
+              )
+            } else {
+              Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                watchlistPairs.forEach { sym ->
+                  FilterChip(selected = stratSymbol == sym, onClick = { stratSymbol = sym }, label = { Text(sym) })
+                }
               }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -340,7 +354,7 @@ fun StrategiesScreen(
                   )
                 )
               },
-              enabled = !isBusy,
+              enabled = !isBusy && stratSymbol.isNotBlank(),
               modifier = Modifier.fillMaxWidth().height(50.dp).testTag("build_run_strategy_btn"),
               colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
               shape = RoundedCornerShape(14.dp)

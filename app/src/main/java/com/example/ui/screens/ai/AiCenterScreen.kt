@@ -102,7 +102,7 @@ fun AiCenterScreen(
   lastStrategyGate: StrategyGateResult? = null,
   liveActivityFeed: List<LiveEngineEvent> = emptyList(),
   keepTrackingEnabled: Boolean = true,
-  scanAllMarkets: Boolean = true,
+  scanAllMarkets: Boolean = false,
   eligibilityReport: EligibilityReportDto? = null,
   rankedSelection: RankedSelectionReportDto? = null,
   onAnalyzeNow: () -> Unit,

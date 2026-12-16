@@ -155,7 +155,7 @@ class AppPreferencesStore(context: Context) {
   val currencyDisplayFlow: Flow<String> = appContext.dataStore.data.map { it[keyCurrencyDisplay] ?: "USDT" }
   val notificationsEnabledFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyNotificationsEnabled] ?: true }
   val keepTrackingEnabledFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyKeepTrackingEnabled] ?: true }
-  val scanAllMarketsFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyScanAllMarkets] ?: true }
+  val scanAllMarketsFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyScanAllMarkets] ?: false }
 
   val widgetOrderFlow: Flow<List<String>> = appContext.dataStore.data.map { prefs ->
     val saved = prefs[keyWidgetOrder]?.split(",")?.filter { it.isNotBlank() }.orEmpty()

@@ -82,8 +82,10 @@ object BinanceStreamParser {
       .distinct()
       .take(16)
     val tickerStreams = cleanSymbols.map { "${it}@ticker" }
-    val klineStream = "${activeSymbol.trim().lowercase()}@kline_${interval.trim()}"
+    val cleanActive = activeSymbol.trim().lowercase()
+    val klineStream = if (cleanActive.length >= 5) listOf("${cleanActive}@kline_${interval.trim()}") else emptyList()
     val allStreams = (tickerStreams + klineStream).distinct().joinToString("/")
+    if (allStreams.isBlank()) return ""
     return "$base?streams=$allStreams"
   }
 
@@ -301,8 +303,13 @@ class MarketDataRepository(
     interval: String,
     testnet: Boolean = false
   ): Flow<Boolean> = flow {
-    val cleanSymbols = symbols.ifEmpty { listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT") }
+    val cleanSymbols = symbols.map { it.trim().uppercase() }.filter { it.length >= 5 }.distinct()
     val url = BinanceStreamParser.buildCombinedStreamUrl(cleanSymbols, activeSymbol, interval, testnet)
+    if (url.isBlank()) {
+      _isWebSocketConnected.value = false
+      emit(false)
+      return@flow
+    }
     val streamHostLabel = if (testnet) "stream.binancefuture.com" else "fstream.binance.com"
 
     var retryDelayMs = 2000L
@@ -378,8 +385,9 @@ class MarketDataRepository(
     testnet: Boolean = false,
     backendFallback: (suspend () -> Pair<NemotradeBackendApi, Pair<String, String?>>)? = null
   ): Result<List<CachedTickerEntity>> {
-    val clean = symbols.map { it.trim().uppercase() }.filter { it.length >= 5 }.ifEmpty {
-      listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
+    val clean = symbols.map { it.trim().uppercase() }.filter { it.length >= 5 }.distinct()
+    if (clean.isEmpty()) {
+      return Result.success(emptyList())
     }
     val wantedSet = clean.toSet()
 

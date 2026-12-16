@@ -1614,8 +1614,8 @@ test("Minimum Order Eligibility Checker skips high-minimum BTCUSDT, passes only 
     assert.equal(jsonA.eligibilityReport.cheapestEligibleSymbol, "SOLUSDT");
     const btcRow = jsonA.eligibilityReport.results.find((r) => r.symbol === "BTCUSDT");
     assert.ok(btcRow && !btcRow.eligible);
-    assert.equal(btcRow.rejectionCode, "MARGIN_AND_FEES");
-    assert.ok(btcRow.minRequiredCapitalUsdt >= 20);
+    assert.equal(btcRow!.rejectionCode, "MARGIN_AND_FEES");
+    assert.ok(btcRow!.minRequiredCapitalUsdt >= 20);
     assert.equal(jsonA.decision.symbol, "SOLUSDT");
     assert.equal(jsonA.effectiveLeverage, 5); // Never increased leverage!
     assert.ok(!lastGeminiPrompt.includes('"symbol":"BTCUSDT"'));
@@ -1681,9 +1681,9 @@ test("Minimum Order Eligibility Checker skips high-minimum BTCUSDT, passes only 
     assert.equal(eligJson.eligibleCount, 0);
     const solElig = eligJson.results.find((r) => r.symbol === "SOLUSDT");
     assert.ok(solElig);
-    assert.equal(solElig.rejectionCode, "RISK_LIMIT");
-    assert.ok(solElig.minMarginPlusFeesUsdt > 3.0 && solElig.minMarginPlusFeesUsdt < 4.0);
-    assert.ok(solElig.minCapitalForRiskUsdt > 4.0);
+    assert.equal(solElig!.rejectionCode, "RISK_LIMIT");
+    assert.ok(solElig!.minMarginPlusFeesUsdt > 3.0 && solElig!.minMarginPlusFeesUsdt < 4.0);
+    assert.ok(solElig!.minCapitalForRiskUsdt > 4.0);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -3310,5 +3310,310 @@ test("Worker /api/v1/ai/analyze-now scans multiple LONG/SHORT markets without pi
     globalThis.fetch = originalFetch;
   }
 });
+
+test("Watchlist-only TRXUSDT enforces single source of truth, blocks empty watchlist, skips $4.55@1x cleanly, and tracks open->close in Cron", async () => {
+  const { runScheduledUserCycle } = await import("../worker");
+  const { FreePlanStorageVault } = await import("../storageVault");
+  const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key-1234", NEMOTRADE_KV: undefined });
+  const originalFetch = globalThis.fetch;
+  const vault = new FreePlanStorageVault(env);
+  const uid = "worker_owner";
+  const headers = { Authorization: "Bearer test-worker-secret-token", "Content-Type": "application/json" };
+
+  let seenGeminiPrompt = "";
+  let leverageSetTo: number[] = [];
+  let binancePositionOpen = false;
+  let userTradesReturnClosing = false;
+
+  // Set default empty watchlist first and assert analyze-now returns clear WATCHLIST_EMPTY error without BTCUSDT fallback
+  try {
+    const emptyEligRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/markets/eligibility", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ availableUsdt: 4.55, noLeverageMode: true, tradingMode: "TESTNET" }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(emptyEligRes.status, 200);
+    const emptyEligJson = (await emptyEligRes.json()) as { totalChecked: number; summaryReason: string };
+    assert.equal(emptyEligJson.totalChecked, 0);
+    assert.ok(emptyEligJson.summaryReason.includes("NO_WATCHLIST_MARKETS"));
+
+    const emptyAnalyzeRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ tradingMode: "TESTNET", availableUsdt: 4.55, noLeverageMode: true }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(emptyAnalyzeRes.status, 400);
+    const emptyAnalyzeJson = (await emptyAnalyzeRes.json()) as { error: string; component: string };
+    assert.equal(emptyAnalyzeJson.component, "WATCHLIST_EMPTY");
+    assert.ok(!emptyAnalyzeJson.error.includes("BTCUSDT"));
+
+    // Save ONLY TRXUSDT in Watchlist (single source of truth) with scanAllMarkets = false
+    const cfgRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/engine/config", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          tradingMode: "TESTNET",
+          allocatedCapitalUsdt: 0,
+          futuresLeverage: 1,
+          noLeverageMode: true,
+          maxRiskPerTradePct: 5.0,
+          maxExposurePct: 90.0,
+          scanAllMarkets: false,
+          watchlistPairs: ["TRXUSDT"],
+          keepTrackingEnabled: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(cfgRes.status, 200);
+
+    // Put stale Paper allocatedUsedUsdt in runtime to prove TESTNET/LIVE does not double-count Paper margin!
+    const rt = await vault.getEngineRuntime(uid);
+    rt.allocatedUsedUsdt = 50;
+    rt.status = "RUNNING";
+    rt.activeMode = "TESTNET";
+    await vault.saveEngineRuntime(rt);
+    await vault.saveEncryptedCredentials(
+      uid,
+      "test-api-key",
+      "test-api-secret",
+      "TESTNET",
+      1,
+      true,
+      6.5,
+      6.5
+    );
+
+    let availBalanceMock = "4.55";
+    let priceCursor = 0.235;
+    const trxCandles = Array.from({ length: 80 }, (_, i) => {
+      const open = priceCursor;
+      const step = i % 4 === 2 ? -0.00012 : 0.00024;
+      const close = open + step;
+      priceCursor = close;
+      const high = Math.max(open, close) + 0.00025;
+      const low = Math.min(open, close) - 0.0002;
+      const openT = 1700000000000 + i * 3600000;
+      return [openT, open.toFixed(5), high.toFixed(5), low.toFixed(5), close.toFixed(5), String(25000 + (i % 5) * 300), openT + 3599000];
+    });
+    const nowTs = Date.now();
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const bodyStr = init?.body ? String(init.body) : "";
+      if (url.includes("/fapi/v1/time")) {
+        return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+      }
+      if (url.includes("/fapi/v2/account")) {
+        return new Response(
+          JSON.stringify({
+            canTrade: true,
+            totalWalletBalance: availBalanceMock,
+            availableBalance: availBalanceMock,
+            assets: [{ asset: "USDT", walletBalance: availBalanceMock, availableBalance: availBalanceMock }],
+            positions: binancePositionOpen
+              ? [{
+                  symbol: "TRXUSDT",
+                  positionSide: "LONG",
+                  positionAmt: "25",
+                  entryPrice: "0.25",
+                  markPrice: "0.26",
+                  unRealizedProfit: "0.25",
+                  leverage: "1",
+                  isolatedMargin: "6.25",
+                  liquidationPrice: "0.01",
+                }]
+              : [],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/positionSide/dual")) {
+        return new Response(JSON.stringify({ dualSidePosition: false }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/exchangeInfo")) {
+        return new Response(
+          JSON.stringify({
+            symbols: [
+              { symbol: "BTCUSDT", status: "TRADING", filters: [{ filterType: "LOT_SIZE", stepSize: "0.001", minQty: "0.001" }, { filterType: "MIN_NOTIONAL", notional: "5" }] },
+              { symbol: "TRXUSDT", status: "TRADING", filters: [{ filterType: "LOT_SIZE", stepSize: "1", minQty: "1" }, { filterType: "PRICE_FILTER", tickSize: "0.0001" }, { filterType: "MIN_NOTIONAL", notional: "5" }] },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/ticker/24hr")) {
+        // Deliberately return BTCUSDT alongside TRXUSDT to verify strict Watchlist filtering!
+        return new Response(
+          JSON.stringify([
+            { symbol: "BTCUSDT", lastPrice: "95000", priceChangePercent: "5.5", quoteVolume: "9000000000", highPrice: "96000", lowPrice: "91000" },
+            { symbol: "TRXUSDT", lastPrice: "0.25", priceChangePercent: "2.8", quoteVolume: "650000000", highPrice: "0.258", lowPrice: "0.242" },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/premiumIndex")) {
+        return new Response(JSON.stringify([{ symbol: "TRXUSDT", markPrice: "0.25", lastFundingRate: "0.0001" }]), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/klines")) {
+        assert.ok(url.includes("TRXUSDT"), `Unexpected klines fetch outside TRXUSDT Watchlist: ${url}`);
+        return new Response(JSON.stringify(trxCandles), { status: 200 });
+      }
+      if (url.includes(":generateContent")) {
+        seenGeminiPrompt = bodyStr;
+        // Deliberately include BTCUSDT in Gemini response to verify worker strips non-watchlist pairs!
+        const aiPayload = JSON.stringify({
+          candidates: [
+            {
+              action: "LONG",
+              symbol: "BTCUSDT",
+              confidence: 0.95,
+              entryPrice: 95000,
+              stopLoss: 94000,
+              takeProfit: 98000,
+              positionFraction: 0.5,
+              setupType: "BREAKOUT",
+              recommendedLeverage: 1,
+              technicalSummary: "Contaminated BTCUSDT decision",
+              reasoning: "Should be stripped",
+            },
+            {
+              action: "LONG",
+              symbol: "TRXUSDT",
+              confidence: 0.88,
+              entryPrice: 0.25,
+              stopLoss: 0.245,
+              takeProfit: 0.265,
+              positionFraction: 0.8,
+              setupType: "EMA_PULLBACK",
+              recommendedLeverage: 5,
+              technicalSummary: "Bullish TRXUSDT 1h + 4h",
+              reasoning: "Aligned momentum",
+            },
+          ],
+        });
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: aiPayload }] } }] }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/leverage")) {
+        const m = bodyStr.match(/leverage=(\d+)/);
+        if (m) leverageSetTo.push(Number(m[1]));
+        return new Response(JSON.stringify({ leverage: Number(m?.[1] || 1), symbol: "TRXUSDT" }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/marginType")) {
+        return new Response(JSON.stringify({ code: 200, msg: "success" }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/order") && init?.method === "POST") {
+        assert.ok(bodyStr.includes("symbol=TRXUSDT"));
+        if (bodyStr.includes("type=MARKET")) {
+          binancePositionOpen = true;
+          return new Response(JSON.stringify({ orderId: 9101, executedQty: "25", avgPrice: "0.25", cummulativeQuoteQty: "6.25" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ orderId: bodyStr.includes("STOP") ? 9102 : 9103, status: "NEW" }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/openOrders")) {
+        return new Response(JSON.stringify([{ orderId: 9102, type: "STOP_MARKET" }, { orderId: 9103, type: "TAKE_PROFIT_MARKET" }]), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/userTrades")) {
+        return new Response(
+          JSON.stringify(
+            userTradesReturnClosing
+              ? [{ id: 1, orderId: 9101, symbol: "TRXUSDT", side: "BUY", price: "0.25", qty: "25", commission: "0.0025", realizedPnl: "0", time: nowTs },
+                 { id: 2, orderId: 9103, symbol: "TRXUSDT", side: "SELL", price: "0.265", qty: "25", commission: "0.0026", realizedPnl: "0.375", time: nowTs + 60000 }]
+              : []
+          ),
+          { status: 200 }
+        );
+      }
+      return new Response("[]", { status: 200 });
+    }) as typeof fetch;
+
+    // Step 1: With $4.55 @ 1x, TRXUSDT ($5.00 minNotional) cleanly skips & explains without BTCUSDT
+    const res455 = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ tradingMode: "TESTNET", noLeverageMode: true, maxRiskPerTradePct: 5.0 }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(res455.status, 200);
+    const json455 = (await res455.json()) as {
+      approved: boolean;
+      reason: string;
+      decision: { symbol: string; action: string };
+      rankedSelection: { candidates: Array<{ symbol: string }> };
+    };
+    assert.equal(json455.approved, false);
+    assert.equal(json455.decision.action, "NO_TRADE");
+    assert.equal(json455.decision.symbol, "TRXUSDT");
+    assert.ok(json455.reason.includes("INSUFFICIENT BALANCE"));
+    assert.ok(json455.rankedSelection.candidates.every((c) => c.symbol === "TRXUSDT"));
+
+    // Step 2: With $7.00 @ 1x on TESTNET (above $6.56 min capital req at 80% max exposure), analyze-now approves ONLY TRXUSDT 1x LONG
+    availBalanceMock = "7.00";
+    const res650 = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ tradingMode: "TESTNET", noLeverageMode: true, maxRiskPerTradePct: 5.0 }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(res650.status, 200);
+    const json650 = (await res650.json()) as {
+      approved: boolean;
+      effectiveLeverage: number;
+      decision: { symbol: string; action: string };
+      rankedSelection: { candidates: Array<{ symbol: string }> };
+    };
+    assert.equal(
+      json650.approved,
+      true,
+      `Expected approved=true for $6.50@1x TRXUSDT: reason=${(json650 as { reason?: string }).reason} decision=${JSON.stringify(json650.decision)}`
+    );
+    assert.equal(json650.effectiveLeverage, 1);
+    assert.equal(json650.decision.symbol, "TRXUSDT");
+    assert.equal(json650.decision.action, "LONG");
+    assert.ok(!seenGeminiPrompt.includes("BTCUSDT"), "BTCUSDT must never enter Gemini prompt in Watchlist mode");
+    assert.ok(json650.rankedSelection.candidates.every((c) => c.symbol === "TRXUSDT"));
+
+    // Step 3: Cron Cycle 1 -> opens TRXUSDT 1x LONG + verifies SL/TP + Keep Tracking stores TRXUSDT_LONG
+    await runScheduledUserCycle(uid, env, vault);
+    assert.ok(leverageSetTo.every((l) => l === 1), `1x No Leverage violated: ${leverageSetTo.join(",")}`);
+    const trackedAfterOpen = await vault.getTrackedPositions(uid);
+    assert.equal(trackedAfterOpen.length, 1);
+    assert.equal(trackedAfterOpen[0].symbol, "TRXUSDT");
+    assert.equal(trackedAfterOpen[0].leverage, 1);
+    const openNotifs = await vault.getNotifications(uid);
+    assert.ok(openNotifs.some((n) => n.category === "ORDER" && n.symbol === "TRXUSDT"));
+
+    // Step 4: Cron Cycle 2 -> position closed on exchange -> Keep Tracking emits TRADE_CLOSE with PnL, fees, duration, exit reason
+    binancePositionOpen = false;
+    userTradesReturnClosing = true;
+    await runScheduledUserCycle(uid, env, vault);
+    const closeNotifs = await vault.getNotifications(uid);
+    const closeEvt = closeNotifs.find((n) => n.category === "TRADE_CLOSE" && n.symbol === "TRXUSDT");
+    assert.ok(closeEvt, "Expected TRADE_CLOSE notification for TRXUSDT");
+    assert.ok(closeEvt!.body.includes("Fees"), "Expected Fees in TRADE_CLOSE notification");
+    assert.ok(closeEvt!.body.includes("Duration"), "Expected Duration in TRADE_CLOSE notification");
+    assert.ok(closeEvt!.tradeClose!.netPnlUsdt > 0, "Expected positive net PnL on winning TP exit");
+    assert.ok(closeEvt!.tradeClose!.closingReason.includes("Take-Profit"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 
 

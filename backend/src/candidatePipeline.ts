@@ -798,7 +798,7 @@ export function evaluateRankedCandidatesPipeline(params: {
         }
       : {
           action: "NO_TRADE",
-          symbol: "BTCUSDT",
+          symbol: allSnapshots[0]?.symbol || "NONE",
           confidence: 0,
           entryPrice: 0,
           stopLoss: 0,

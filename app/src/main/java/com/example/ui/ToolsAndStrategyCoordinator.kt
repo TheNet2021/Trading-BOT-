@@ -40,11 +40,15 @@ class ToolsAndStrategyCoordinator(
 
   suspend fun refreshExplorerAndTerminalBook(activeSymbol: String) {
     marketRepo.fetchExplorerMarkets { safeFallback() }
-    marketRepo.fetchOrderBookAndTrades(activeSymbol) { safeFallback() }
+    if (activeSymbol.isNotBlank()) {
+      marketRepo.fetchOrderBookAndTrades(activeSymbol) { safeFallback() }
+    }
   }
 
   suspend fun refreshOrderBookOnly(symbol: String) {
-    marketRepo.fetchOrderBookAndTrades(symbol) { safeFallback() }
+    if (symbol.isNotBlank()) {
+      marketRepo.fetchOrderBookAndTrades(symbol) { safeFallback() }
+    }
   }
 
   suspend fun refreshFundingRates() {

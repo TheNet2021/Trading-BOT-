@@ -74,7 +74,8 @@ fun SupportResistanceToolCard(
   TerminalCard {
     Text("9. Live Support & Resistance Analyzer", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      watchlistPairs.ifEmpty { listOf("BTCUSDT", "ETHUSDT", "SOLUSDT") }.forEach { sym ->
+      val chips = (watchlistPairs + selectedSymbol).filter { it.isNotBlank() }.distinct()
+      chips.forEach { sym ->
         FilterChip(selected = sym == selectedSymbol, onClick = { onSelectSymbolAndInterval(sym, selectedInterval) }, label = { Text(sym) })
       }
     }
@@ -109,7 +110,8 @@ fun VolatilityAnalyzerToolCard(
   TerminalCard {
     Text("10. Live Volatility Analyzer", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      watchlistPairs.ifEmpty { listOf("BTCUSDT", "ETHUSDT", "SOLUSDT") }.forEach { sym ->
+      val chips = (watchlistPairs + selectedSymbol).filter { it.isNotBlank() }.distinct()
+      chips.forEach { sym ->
         FilterChip(selected = sym == selectedSymbol, onClick = { onSelectSymbolAndInterval(sym, selectedInterval) }, label = { Text(sym) })
       }
     }
@@ -141,9 +143,9 @@ fun CorrelationMatrixToolCard(
   state: CorrelationMatrixState,
   onComputeCorrelation: (List<String>, String) -> Unit
 ) {
-  val pairs = watchlistPairs.ifEmpty { listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT") }.take(5)
+  val pairs = watchlistPairs.filter { it.isNotBlank() }.distinct().take(5)
   LaunchedEffect(pairs, selectedInterval) {
-    if (state.symbols.isEmpty() && !state.isLoading && state.error == null) {
+    if (pairs.isNotEmpty() && state.symbols.isEmpty() && !state.isLoading && state.error == null) {
       onComputeCorrelation(pairs, selectedInterval)
     }
   }
@@ -253,7 +255,7 @@ fun PriceAlertManagerToolCard(
   TerminalCard {
     Text("13. Real-Time Price Alert Manager", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      watchlistPairs.ifEmpty { listOf("BTCUSDT", "ETHUSDT", "SOLUSDT") }.forEach { s ->
+      (watchlistPairs + selectedSymbol).filter { it.isNotBlank() }.distinct().forEach { s ->
         FilterChip(selected = sym == s, onClick = { sym = s }, label = { Text(s) })
       }
     }

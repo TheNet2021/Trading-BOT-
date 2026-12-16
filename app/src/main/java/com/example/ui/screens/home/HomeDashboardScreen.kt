@@ -132,7 +132,7 @@ fun HomeDashboardScreen(
   isBusy: Boolean,
   strings: AppStrings,
   keepTrackingEnabled: Boolean = true,
-  scanAllMarkets: Boolean = true,
+  scanAllMarkets: Boolean = false,
   liveEnginePhase: String = "IDLE",
   liveActivityFeed: List<LiveEngineEvent> = emptyList(),
   lastScannedMarketsCount: Int = 0,

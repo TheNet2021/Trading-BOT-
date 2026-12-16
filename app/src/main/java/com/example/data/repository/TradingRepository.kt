@@ -199,7 +199,7 @@ class TradingRepository(
         "futuresLeverage" to if (config.noLeverageMode) 1L else config.futuresLeverage.coerceIn(1L, 20L),
         "noLeverageMode" to config.noLeverageMode,
         "futuresMarginType" to if (config.futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED",
-        "watchlistPairs" to config.watchlistPairs.ifEmpty { listOf("BTCUSDT") }.take(15),
+        "watchlistPairs" to config.watchlistPairs.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct().take(15),
         "updatedAt" to FieldValue.serverTimestamp()
       )
       userDoc(uid).collection("configs").document("trading").update(updates).await()

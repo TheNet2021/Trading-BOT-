@@ -49,7 +49,7 @@ data class TradingConfig(
   val futuresLeverage: Long = 5L,
   val noLeverageMode: Boolean = false,
   val futuresMarginType: String = "ISOLATED",
-  val watchlistPairs: List<String> = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"),
+  val watchlistPairs: List<String> = emptyList(),
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -69,7 +69,7 @@ data class TradingConfig(
     "futuresLeverage" to if (noLeverageMode) 1L else futuresLeverage.coerceIn(1L, 20L),
     "noLeverageMode" to noLeverageMode,
     "futuresMarginType" to if (futuresMarginType == "CROSSED") "CROSSED" else "ISOLATED",
-    "watchlistPairs" to watchlistPairs.ifEmpty { listOf("BTCUSDT") }.take(15),
+    "watchlistPairs" to watchlistPairs.take(15),
     "createdAt" to FieldValue.serverTimestamp(),
     "updatedAt" to FieldValue.serverTimestamp()
   )
@@ -327,7 +327,7 @@ data class TradingStrategy(
   val userId: String = "",
   val name: String = "",
   val description: String = "",
-  val symbol: String = "BTCUSDT",
+  val symbol: String = "",
   val timeframe: String = "1h",
   val fastEma: Long = 9L,
   val slowEma: Long = 21L,

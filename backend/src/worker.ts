@@ -408,8 +408,8 @@ function sanitizeEngineConfig(
     allowNoTrade: raw.allowNoTrade !== undefined ? raw.allowNoTrade !== false : fallback.allowNoTrade,
     keepTrackingEnabled:
       raw.keepTrackingEnabled !== undefined ? raw.keepTrackingEnabled !== false : fallback.keepTrackingEnabled,
-    scanAllMarkets: raw.scanAllMarkets !== undefined ? raw.scanAllMarkets !== false : fallback.scanAllMarkets,
-    watchlistPairs: watchlist.length > 0 ? watchlist : ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"],
+    scanAllMarkets: raw.scanAllMarkets !== undefined ? Boolean(raw.scanAllMarkets) : fallback.scanAllMarkets,
+    watchlistPairs: Array.isArray(raw.watchlistPairs) ? watchlist : fallback.watchlistPairs,
     strategyRules: raw.strategyRules !== undefined ? parseStrategyRules(raw.strategyRules) : fallback.strategyRules,
     updatedAtIso: new Date().toISOString(),
   };
@@ -620,11 +620,20 @@ export async function runScheduledUserCycle(
             : "Exchange Position Closed";
 
         const sign = netPnl >= 0 ? "+" : "";
+        const durationMs = Math.max(1000, now - prev.openedAtMs);
+        const totalSecs = Math.floor(durationMs / 1000);
+        const durMins = Math.floor(totalSecs / 60);
+        const durSecs = totalSecs % 60;
+        const durationLabel = durMins >= 60
+          ? `${Math.floor(durMins / 60)}h ${durMins % 60}m`
+          : durMins > 0
+          ? `${durMins}m ${durSecs}s`
+          : `${durSecs}s`;
         const notif: StoredNotificationEvent = {
           id: `close-${prev.key}-${now}`,
           category: "TRADE_CLOSE",
           title: `Closed ${prev.symbol} ${prev.positionSide} (${sign}${netPnl.toFixed(2)} USDT)`,
-          body: `${closingReason} | Entry ${prev.entryPrice.toFixed(4)} -> Exit ${exitPx.toFixed(4)} | Fees ${fees.toFixed(4)} USDT | ROE ${sign}${roePct.toFixed(2)}%`,
+          body: `${closingReason} | Entry ${prev.entryPrice.toFixed(4)} -> Exit ${exitPx.toFixed(4)} | Fees ${fees.toFixed(4)} USDT | Net ${sign}${netPnl.toFixed(4)} (${sign}${roePct.toFixed(2)}%) | Duration ${durationLabel}`,
           symbol: prev.symbol,
           createdAtMs: now,
           tradeClose: {
@@ -638,7 +647,7 @@ export async function runScheduledUserCycle(
             netPnlUsdt: Number(netPnl.toFixed(4)),
             roePct: Number(roePct.toFixed(2)),
             totalFeesUsdt: Number(fees.toFixed(4)),
-            durationMs: Math.max(1000, now - prev.openedAtMs),
+            durationMs,
             closingReason,
           },
         };
@@ -670,7 +679,31 @@ export async function runScheduledUserCycle(
   const cronStartMs = Date.now();
   const cronDeadline = linkAbortSignals(20_000);
   try {
-    const requestedSymbols = config.watchlistPairs.slice(0, 10);
+    const requestedSymbols = config.watchlistPairs
+      .map((s) => validateSymbol(s))
+      .filter((v, i, a) => a.indexOf(v) === i)
+      .slice(0, 15);
+    if (!config.scanAllMarkets && requestedSymbols.length === 0) {
+      const emptyMsg = "NO_WATCHLIST_MARKETS: Watchlist is empty. Star at least one USD-M Futures pair in Favorites.";
+      runtime.lastActionSummary = emptyMsg.slice(0, 260);
+      runtime.lastRankedSelection = {
+        totalMarketsAnalyzed: 0,
+        deepAnalyzedCount: 0,
+        validLongCount: 0,
+        validShortCount: 0,
+        rejectedCount: 0,
+        executionStatus: "NO_WATCHLIST_MARKETS",
+        selectedSymbol: null,
+        selectedDirection: null,
+        selectedReason: emptyMsg,
+        candidates: [],
+      };
+      runtime.cycleCount += 1;
+      runtime.lastCycleTimestampMs = now;
+      await vault.saveEngineRuntime(runtime);
+      return;
+    }
+
     const [tickersRes, fundingRes, filtersRes, acctRes, tracked] = await Promise.all([
       binanceClient.getFutures24hTickers(config.scanAllMarkets ? [] : requestedSymbols, envMode, {
         timeoutMs: 5_000,
@@ -696,12 +729,18 @@ export async function runScheduledUserCycle(
       vault.getTrackedPositions(uid),
     ]);
 
-    const allTickers = tickersRes;
+    const reqSet = new Set(requestedSymbols);
+    const allTickers = config.scanAllMarkets
+      ? tickersRes
+      : tickersRes.filter((t) => reqSet.has(t.symbol.toUpperCase()));
     const fundingMap = new Map(fundingRes.map((f) => [f.symbol, f.fundingRatePct]));
     const tickerBySym = new Map(allTickers.map((t) => [t.symbol, t]));
-    const reqSet = new Set(requestedSymbols);
     const rankedLiquid = [...allTickers]
-      .filter((t) => t.lastPrice > 0 && (reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET"))
+      .filter((t) => {
+        if (t.lastPrice <= 0) return false;
+        if (!config.scanAllMarkets) return reqSet.has(t.symbol.toUpperCase());
+        return reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET";
+      })
       .sort((a, b) => {
         return (
           Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10) -
@@ -723,24 +762,27 @@ export async function runScheduledUserCycle(
           ? Math.min(config.allocatedCapitalUsdt, liveAvailBalance)
           : liveAvailBalance
         : config.allocatedCapitalUsdt;
+    const effectiveUsedMargin = mode !== "PAPER" && liveAvailBalance !== undefined ? 0 : runtime.allocatedUsedUsdt;
 
     const cronNoLeverage = Boolean(config.noLeverageMode);
     const cronEffectiveLev = cronNoLeverage ? 1 : Math.min(20, Math.max(1, Math.round(config.futuresLeverage || 5)));
 
-    const pool = selectBroadScanPool(
-      rankedLiquid.length > 0 ? rankedLiquid : allTickers,
-      filtersRes,
-      {
-        availableUsdt: effectiveAvailForCheck,
-        usedMarginUsdt: runtime.allocatedUsedUsdt,
-        configuredLeverage: cronEffectiveLev,
-        noLeverageMode: cronNoLeverage,
-        maxRiskPerTradePct: config.maxRiskPerTradePct,
-        maxExposurePct: config.maxExposurePct,
-        openSymbols,
-      },
-      24
-    );
+    const pool = config.scanAllMarkets
+      ? selectBroadScanPool(
+          rankedLiquid.length > 0 ? rankedLiquid : allTickers,
+          filtersRes,
+          {
+            availableUsdt: effectiveAvailForCheck,
+            usedMarginUsdt: effectiveUsedMargin,
+            configuredLeverage: cronEffectiveLev,
+            noLeverageMode: cronNoLeverage,
+            maxRiskPerTradePct: config.maxRiskPerTradePct,
+            maxExposurePct: config.maxExposurePct,
+            openSymbols,
+          },
+          24
+        )
+      : rankedLiquid.slice(0, 15);
 
     const klines1hMap = new Map<string, OHLCVCandle[]>();
     const kline1hResults = await mapWithConcurrency(
@@ -774,7 +816,7 @@ export async function runScheduledUserCycle(
 
     const eligCfg = {
       availableUsdt: effectiveAvailForCheck,
-      usedMarginUsdt: runtime.allocatedUsedUsdt,
+      usedMarginUsdt: effectiveUsedMargin,
       configuredLeverage: cronEffectiveLev,
       noLeverageMode: cronNoLeverage,
       maxRiskPerTradePct: config.maxRiskPerTradePct,
@@ -873,7 +915,7 @@ export async function runScheduledUserCycle(
       const geminiRes = await agent.analyzeMarketsRanked({
         snapshots: eligibleSnaps,
         allocatedCapitalUsdt: effectiveAvailForCheck,
-        usedCapitalUsdt: runtime.allocatedUsedUsdt,
+        usedCapitalUsdt: effectiveUsedMargin,
         openPositionSymbols: openSymbols,
         recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
         minConfidence: config.minConfidence,
@@ -887,7 +929,9 @@ export async function runScheduledUserCycle(
         deadlineMs: remainingForGemini,
         signal: cronDeadline.signal,
       });
-      aiDecisions = geminiRes.decisions;
+      aiDecisions = config.scanAllMarkets
+        ? geminiRes.decisions
+        : geminiRes.decisions.filter((d) => reqSet.has(d.symbol.toUpperCase()));
       modelUsed = geminiRes.modelUsed;
     }
 
@@ -917,7 +961,7 @@ export async function runScheduledUserCycle(
       },
       runtimeSnapshot: {
         status: runtime.status,
-        allocatedUsedUsdt: runtime.allocatedUsedUsdt,
+        allocatedUsedUsdt: effectiveUsedMargin,
         dailyPnlUsdt: runtime.dailyPnlUsdt,
         openPositionsCount: openSymbols.length,
         openSymbols,
@@ -1002,7 +1046,7 @@ export async function runScheduledUserCycle(
         },
         {
           status: runtime.status,
-          allocatedUsedUsdt: runtime.allocatedUsedUsdt,
+          allocatedUsedUsdt: effectiveUsedMargin,
           dailyPnlUsdt: runtime.dailyPnlUsdt,
           openPositionsCount: openSymbols.length,
           openSymbols,
@@ -1029,6 +1073,7 @@ export async function runScheduledUserCycle(
             stopLoss: cand.stopLoss,
             takeProfit: cand.takeProfit,
             leverage: candValidation.effectiveLeverage,
+            noLeverageMode: cronNoLeverage,
             marginType: config.futuresMarginType,
             positionSide: posSide,
           });
@@ -1244,9 +1289,7 @@ export default {
               .map((s) => s.trim().toUpperCase())
               .filter((s) => /^[A-Z0-9]{4,16}$/.test(s))
               .slice(0, 100)
-          : path === "/api/v1/markets/explorer"
-          ? []
-          : ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"];
+          : [];
         const binEnv: BinanceEnvironment =
           url.searchParams.get("env") === "TESTNET" ? "TESTNET" : "MAINNET";
         const allTickers = await binanceClient.getFutures24hTickers(symbols, binEnv);
@@ -2120,10 +2163,33 @@ export default {
         const stageTimingsMs: Record<string, number> = {};
         try {
           const body = await readJsonBody(request, 256 * 1024);
-          const requestedSymbols: string[] = Array.isArray(body.symbols)
-            ? body.symbols.map((s) => validateSymbol(s)).slice(0, 12)
-            : ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
-          const scanAllMarkets = body.scanAllMarkets !== false;
+          const [runtime, storedCfg] = await Promise.all([
+            vault.getEngineRuntime(uid),
+            vault.getEngineConfig(uid),
+          ]);
+          const hasExplicitSymbols = Array.isArray(body.symbols);
+          const requestedSymbols: string[] = (
+            hasExplicitSymbols
+              ? (body.symbols as unknown[]).map((s: unknown) => validateSymbol(s))
+              : storedCfg.watchlistPairs.map((s) => validateSymbol(s))
+          )
+            .filter((v: string, i: number, a: string[]) => a.indexOf(v) === i)
+            .slice(0, 15);
+          const clientSnapshots = parseClientSnapshots(body.marketSnapshots);
+          const scanAllMarkets =
+            body.scanAllMarkets !== undefined
+              ? body.scanAllMarkets === true
+              : !hasExplicitSymbols && clientSnapshots.length > 0
+              ? true
+              : Boolean(storedCfg.scanAllMarkets);
+          if (!scanAllMarkets && requestedSymbols.length === 0) {
+            return jsonResponse(request, env, 400, {
+              error:
+                "NO_WATCHLIST_MARKETS: No valid Watchlist markets selected. Star at least one USD-M Futures pair in Favorites.",
+              component: "WATCHLIST_EMPTY",
+            });
+          }
+          const reqSet = new Set(requestedSymbols);
           const allocatedCapitalUsdt = Math.max(0, Number(body.allocatedCapitalUsdt || 0));
           const noLeverageMode = body.noLeverageMode === true;
           const futuresLeverage = noLeverageMode
@@ -2138,7 +2204,6 @@ export default {
             : [];
           const strategyRules: StrategyRulePromptDto[] = parseStrategyRules(body.strategyRules);
 
-          const runtime = await vault.getEngineRuntime(uid);
           const requestedMode =
             body.tradingMode === "TESTNET" || body.tradingMode === "LIVE" || body.tradingMode === "PAPER"
               ? body.tradingMode
@@ -2151,7 +2216,15 @@ export default {
               : "STOPPED";
           const envMode: BinanceEnvironment = requestedMode === "TESTNET" ? "TESTNET" : "MAINNET";
 
-          const clientSnapshots = parseClientSnapshots(body.marketSnapshots);
+          const filteredClientSnapshots = scanAllMarkets
+            ? clientSnapshots
+            : clientSnapshots.filter((s) => reqSet.has(s.symbol.toUpperCase()));
+          if (!scanAllMarkets && clientSnapshots.length > 0 && filteredClientSnapshots.length === 0) {
+            return jsonResponse(request, env, 400, {
+              error: `NO_WATCHLIST_MARKETS: None of the submitted market snapshots matched your Watchlist (${requestedSymbols.join(", ")}).`,
+              component: "WATCHLIST_EMPTY",
+            });
+          }
           const clientFiltersMap = parseClientSymbolFilters(body.symbolFilters);
           let liveAvailBalance: number | undefined =
             body.availableUsdt !== undefined && Number(body.availableUsdt) >= 0
@@ -2166,11 +2239,11 @@ export default {
           let filtersMap = clientFiltersMap;
 
           const stage1Start = Date.now();
-          if (clientSnapshots.length > 0) {
-            finalSnapshots = clientSnapshots;
-            prelimSnapshots = clientSnapshots;
-            scannedCount = Math.max(scannedCount, clientSnapshots.length);
-            deepCount = clientSnapshots.length;
+          if (filteredClientSnapshots.length > 0) {
+            finalSnapshots = filteredClientSnapshots;
+            prelimSnapshots = filteredClientSnapshots;
+            scannedCount = Math.max(scannedCount, filteredClientSnapshots.length);
+            deepCount = filteredClientSnapshots.length;
             if (requestedMode !== "PAPER" && liveAvailBalance === undefined) {
               const creds = await vault.getCredentials(uid);
               if (creds && creds.environment === envMode) {
@@ -2246,7 +2319,9 @@ export default {
             if (tickersSettled.status === "rejected") {
               throw tickersSettled.reason;
             }
-            const allTickers = tickersSettled.value;
+            const allTickers = scanAllMarkets
+              ? tickersSettled.value
+              : tickersSettled.value.filter((t) => reqSet.has(t.symbol.toUpperCase()));
             const fundingList = fundingSettled.value;
             if (filtersMap.size === 0) filtersMap = filtersSettled;
             if (acctSettled) {
@@ -2258,9 +2333,12 @@ export default {
 
             const fundingMap = new Map(fundingList.map((f) => [f.symbol, f.fundingRatePct]));
             const tickerBySym = new Map(allTickers.map((t) => [t.symbol, t]));
-            const reqSet = new Set(requestedSymbols);
             const rankedLiquid = [...allTickers]
-              .filter((t) => t.lastPrice > 0 && (reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET"))
+              .filter((t) => {
+                if (t.lastPrice <= 0) return false;
+                if (!scanAllMarkets) return reqSet.has(t.symbol.toUpperCase());
+                return reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET";
+              })
               .sort((a, b) => {
                 const scoreA = Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10);
                 const scoreB = Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10);
@@ -2273,24 +2351,28 @@ export default {
                   ? Math.min(allocatedCapitalUsdt, liveAvailBalance)
                   : liveAvailBalance
                 : allocatedCapitalUsdt;
+            const effectiveUsedMarginStage1 =
+              requestedMode !== "PAPER" && liveAvailBalance !== undefined ? 0 : runtime.allocatedUsedUsdt;
 
             const preFilterStart = Date.now();
-            const finalPool = selectBroadScanPool(
-              rankedLiquid.length > 0 ? rankedLiquid : allTickers,
-              filtersMap,
-              {
-                availableUsdt: preCheckAvail,
-                usedMarginUsdt: runtime.allocatedUsedUsdt,
-                configuredLeverage: futuresLeverage,
-                noLeverageMode,
-                maxRiskPerTradePct,
-                maxExposurePct,
-                openSymbols: openPositionSymbols,
-              },
-              24
-            );
+            const finalPool = scanAllMarkets
+              ? selectBroadScanPool(
+                  rankedLiquid.length > 0 ? rankedLiquid : allTickers,
+                  filtersMap,
+                  {
+                    availableUsdt: preCheckAvail,
+                    usedMarginUsdt: effectiveUsedMarginStage1,
+                    configuredLeverage: futuresLeverage,
+                    noLeverageMode,
+                    maxRiskPerTradePct,
+                    maxExposurePct,
+                    openSymbols: openPositionSymbols,
+                  },
+                  24
+                )
+              : rankedLiquid.slice(0, 15);
             stageTimingsMs.preFilterMs = Date.now() - preFilterStart;
-            scannedCount = allTickers.length;
+            scannedCount = scanAllMarkets ? allTickers.length : Math.max(requestedSymbols.length, allTickers.length);
             deepCount = finalPool.length;
 
             const klineStart = Date.now();
@@ -2342,11 +2424,13 @@ export default {
                   ? Math.min(allocatedCapitalUsdt, liveAvailBalance)
                   : liveAvailBalance
                 : allocatedCapitalUsdt;
+            const effectiveUsedMarginPrelim =
+              requestedMode !== "PAPER" && liveAvailBalance !== undefined ? 0 : runtime.allocatedUsedUsdt;
             const prelimEligibilityCheck = evaluateMarketEligibilityBatch(
               snapshotsToEligibilityInputs(prelimSnapshots, filtersMap),
               {
                 availableUsdt: prelimAvail,
-                usedMarginUsdt: runtime.allocatedUsedUsdt,
+                usedMarginUsdt: effectiveUsedMarginPrelim,
                 configuredLeverage: futuresLeverage,
                 noLeverageMode,
                 maxRiskPerTradePct,
@@ -2430,9 +2514,12 @@ export default {
                 : liveAvailBalance
               : allocatedCapitalUsdt;
 
+          const effectiveUsedMargin =
+            requestedMode !== "PAPER" && liveAvailBalance !== undefined ? 0 : runtime.allocatedUsedUsdt;
+
           const eligibilityCfg = {
             availableUsdt: effectiveAvailForCheck,
-            usedMarginUsdt: runtime.allocatedUsedUsdt,
+            usedMarginUsdt: effectiveUsedMargin,
             configuredLeverage: futuresLeverage,
             noLeverageMode,
             maxRiskPerTradePct,
@@ -2469,7 +2556,7 @@ export default {
           };
           const runtimeSnapshot = {
             status: effectiveStatus,
-            allocatedUsedUsdt: runtime.allocatedUsedUsdt,
+            allocatedUsedUsdt: effectiveUsedMargin,
             dailyPnlUsdt: runtime.dailyPnlUsdt,
             openPositionsCount: runtime.openPositionsCount,
             openSymbols: openPositionSymbols,
@@ -2495,7 +2582,7 @@ export default {
               noLeverageMode,
             });
             const fallbackSymbol =
-              eligibilityReport.cheapestOverallSymbol || allEvaluatedSnaps[0]?.symbol || requestedSymbols[0] || "BTCUSDT";
+              eligibilityReport.cheapestOverallSymbol || allEvaluatedSnaps[0]?.symbol || requestedSymbols[0] || "NONE";
             runtime.status = effectiveStatus;
             runtime.activeMode = requestedMode;
             runtime.cycleCount += 1;
@@ -2595,10 +2682,10 @@ export default {
             (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
             model
           );
-          const { decisions: aiDecisions, modelUsed } = await agent.analyzeMarketsRanked({
+          const { decisions: rawAiDecisions, modelUsed } = await agent.analyzeMarketsRanked({
             snapshots: eligibleSnaps,
             allocatedCapitalUsdt: effectiveAvailForCheck,
-            usedCapitalUsdt: runtime.allocatedUsedUsdt,
+            usedCapitalUsdt: effectiveUsedMargin,
             openPositionSymbols,
             recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
             minConfidence,
@@ -2613,6 +2700,9 @@ export default {
             signal: cycleDeadline.signal,
           });
           stageTimingsMs.geminiMs = Date.now() - geminiStart;
+          const aiDecisions = scanAllMarkets
+            ? rawAiDecisions
+            : rawAiDecisions.filter((d) => reqSet.has(d.symbol.toUpperCase()));
 
           // Fetch missing symbol filters for AI directional candidates if needed
           for (const aiDec of aiDecisions) {
@@ -2769,8 +2859,26 @@ export default {
               ? Math.min(allocatedCapitalUsdt, liveAvailBalance)
               : liveAvailBalance
             : allocatedCapitalUsdt;
+        const effectiveUsedMargin =
+          requestedMode !== "PAPER" && liveAvailBalance !== undefined ? 0 : runtime.allocatedUsedUsdt;
 
         const clientSnaps = parseClientSnapshots(body.marketSnapshots);
+        if (requestedSymbols.length === 0 && clientSnaps.length === 0) {
+          return jsonResponse(request, env, 200, {
+            eligibleCount: 0,
+            totalChecked: 0,
+            availableUsdt: Number(Math.max(0, effectiveAvail - effectiveUsedMargin).toFixed(4)),
+            effectiveLeverage: futuresLeverage,
+            noLeverageMode,
+            maxRiskPerTradePct,
+            maxExposurePct,
+            lowestMinRequiredCapitalUsdt: 0,
+            summaryReason:
+              "NO_WATCHLIST_MARKETS: No valid Watchlist markets selected. Star at least one pair in Favorites.",
+            results: [],
+            checkedAtMs: Date.now(),
+          });
+        }
         const clientFiltersMap = parseClientSymbolFilters(body.symbolFilters);
         const filtersMap =
           clientFiltersMap.size > 0
@@ -2812,7 +2920,7 @@ export default {
           snapshotsToEligibilityInputs(snapshots, filtersMap),
           {
             availableUsdt: effectiveAvail,
-            usedMarginUsdt: runtime.allocatedUsedUsdt,
+            usedMarginUsdt: effectiveUsedMargin,
             configuredLeverage: futuresLeverage,
             noLeverageMode,
             maxRiskPerTradePct,
@@ -2864,10 +2972,17 @@ export default {
         const body = await readJsonBody(request);
         const mode = body.mode === "TESTNET" || body.mode === "LIVE" ? body.mode : "PAPER";
 
+        let savedCfg = await vault.getEngineConfig(uid);
         if (body.config && typeof body.config === "object" && !Array.isArray(body.config)) {
-          const existingCfg = await vault.getEngineConfig(uid);
-          const merged = sanitizeEngineConfig(uid, { ...(body.config as Record<string, unknown>), tradingMode: mode }, existingCfg);
-          await vault.saveEngineConfig(merged);
+          savedCfg = sanitizeEngineConfig(uid, { ...(body.config as Record<string, unknown>), tradingMode: mode }, savedCfg);
+          await vault.saveEngineConfig(savedCfg);
+        }
+
+        if (!savedCfg.scanAllMarkets && savedCfg.watchlistPairs.length === 0 && mode !== "PAPER") {
+          return jsonResponse(request, env, 400, {
+            started: false,
+            message: "No valid Watchlist markets selected. Star at least one USD-M Futures pair in Favorites before starting AI.",
+          });
         }
 
         if (mode !== "PAPER") {
@@ -2891,7 +3006,7 @@ export default {
             });
           }
         } else {
-          await binanceClient.getFutures24hTickers(["BTCUSDT"], "MAINNET", {
+          await binanceClient.getFutures24hTickers(savedCfg.watchlistPairs.slice(0, 1), "MAINNET", {
             timeoutMs: 4_500,
             maxRetries: 0,
             maxHosts: 2,
@@ -2925,7 +3040,11 @@ export default {
 
       if (method === "POST" && path === "/api/v1/analytics/walk-forward") {
         const body = await readJsonBody(request);
-        const symbol = validateSymbol(body.symbol || "BTCUSDT");
+        const rawWfSymbol = String(body.symbol || "").trim().toUpperCase();
+        if (!rawWfSymbol) {
+          return jsonResponse(request, env, 400, { error: "Select a USD-M Futures symbol before running walk-forward backtest." });
+        }
+        const symbol = validateSymbol(rawWfSymbol);
         const timeframe = ["15m", "1h", "4h", "1d"].includes(String(body.timeframe))
           ? String(body.timeframe)
           : "1h";

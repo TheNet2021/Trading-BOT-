@@ -13,6 +13,12 @@ import {
   snapshotsToEligibilityInputs,
 } from "./eligibilityChecker";
 import {
+  AiGatewayFailureError,
+  MultiProviderAiGateway,
+  normalizeAiGatewayMode,
+  normalizeAiProviderId,
+} from "./aiGateway";
+import {
   AiDecision,
   GeminiAgentClient,
   GeminiTimeoutError,
@@ -167,6 +173,21 @@ interface StructuredErrorInfo {
 
 function extractBinanceErrorDetails(err: unknown): StructuredErrorInfo {
   const message = err instanceof Error ? err.message : "Worker request failed";
+  if (err instanceof AiGatewayFailureError) {
+    return {
+      responseStatus: err.httpStatus >= 400 && err.httpStatus < 600 ? err.httpStatus : 502,
+      message,
+      component: err.component,
+      httpStatus: err.httpStatus,
+      binanceCode: null,
+      wafBlocked: false,
+      geoRestricted: false,
+      recommendedAction:
+        err.httpStatus === 429 || err.httpStatus === 503
+          ? "Selected AI provider hit rate limit or capacity. Enable Auto Failover or choose another provider in AI Agent Config."
+          : "Verify Worker AI provider secrets (GROQ_API_KEY, OPENROUTER_API_KEY, SAMBANOVA_API_KEY, GEMINI_API_KEY) and test providers in AI Agent Config.",
+    };
+  }
   if (err instanceof GeminiTimeoutError) {
     return {
       responseStatus: 504,
@@ -273,7 +294,13 @@ function extractBinanceErrorDetails(err: unknown): StructuredErrorInfo {
 
 function buildDiagnosisFromError(info: StructuredErrorInfo, nowMs = Date.now()): SelfDiagnosisReport {
   const comp = info.component.toUpperCase();
-  const isGemini = comp.includes("GEMINI");
+  const isGemini =
+    comp.includes("GEMINI") ||
+    comp.includes("GROQ") ||
+    comp.includes("OPENROUTER") ||
+    comp.includes("SAMBANOVA") ||
+    comp.includes("AI_GATEWAY") ||
+    comp.includes("VISION_UNSUPPORTED");
   const isTimeout = info.httpStatus === 504 || comp.includes("TIMEOUT");
   const isNetwork = isTimeout || comp.includes("WAF") || info.geoRestricted || info.httpStatus === 502 || info.httpStatus === 503;
   const isMarketData = comp.includes("MARKET_DATA");
@@ -484,6 +511,18 @@ function sanitizeEngineConfig(
     })(),
     watchlistPairs: Array.isArray(raw.watchlistPairs) ? watchlist : fallback.watchlistPairs,
     strategyRules: raw.strategyRules !== undefined ? parseStrategyRules(raw.strategyRules) : fallback.strategyRules,
+    preferredProvider:
+      raw.preferredProvider !== undefined
+        ? normalizeAiGatewayMode(String(raw.preferredProvider))
+        : fallback.preferredProvider ?? "AUTO",
+    preferredModel:
+      raw.preferredModel !== undefined
+        ? String(raw.preferredModel || "").trim().slice(0, 120)
+        : fallback.preferredModel ?? "",
+    allowProviderFailover:
+      raw.allowProviderFailover !== undefined
+        ? raw.allowProviderFailover !== false
+        : fallback.allowProviderFailover ?? true,
     updatedAtIso: new Date().toISOString(),
   };
 }
@@ -758,7 +797,8 @@ export async function runScheduledUserCycle(
   if (runtime.status !== "RUNNING") {
     return;
   }
-  if (!env.GEMINI_API_KEY) {
+  const cronGateway = new MultiProviderAiGateway(env);
+  if (!cronGateway.hasAnyConfiguredProvider()) {
     return;
   }
 
@@ -1002,35 +1042,48 @@ export async function runScheduledUserCycle(
 
     let aiDecisions: AiDecision[] = [];
     let modelUsed = "eligibility-guard";
+    let providerUsed = "NONE";
     if (eligibleSnaps.length > 0) {
-      const remainingForGemini = Math.max(4_000, 20_000 - (Date.now() - cronStartMs) - 1_000);
-      const model = GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen");
-      const agent = new GeminiAgentClient(
-        env.GEMINI_API_KEY,
-        (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
-        model
-      );
-      const geminiRes = await agent.analyzeMarketsRanked({
-        snapshots: eligibleSnaps,
-        allocatedCapitalUsdt: effectiveAvailForCheck,
-        usedCapitalUsdt: effectiveUsedMargin,
-        openPositionSymbols: openSymbols,
-        recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
-        minConfidence: config.minConfidence,
-        minRiskRewardRatio: config.minRiskRewardRatio,
-        allowNoTrade: config.allowNoTrade,
-        futuresLeverage: cronEffectiveLev,
-        noLeverageMode: cronNoLeverage,
-        scannedMarketsCount: allTickers.length,
-        strategyRules: config.strategyRules,
-        rejectedForEligibility,
-        deadlineMs: remainingForGemini,
-        signal: cronDeadline.signal,
-      });
-      aiDecisions = cronScanBroad
-        ? geminiRes.decisions
-        : geminiRes.decisions.filter((d) => reqSet.has(d.symbol.toUpperCase()));
-      modelUsed = geminiRes.modelUsed;
+      const remainingForAi = Math.max(4_000, 20_000 - (Date.now() - cronStartMs) - 1_000);
+      const telemetryBefore = await vault.getAiTelemetry(uid);
+      try {
+        const aiRes = await cronGateway.analyzeMarketsRanked(
+          {
+            snapshots: eligibleSnaps,
+            allocatedCapitalUsdt: effectiveAvailForCheck,
+            usedCapitalUsdt: effectiveUsedMargin,
+            openPositionSymbols: openSymbols,
+            recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
+            minConfidence: config.minConfidence,
+            minRiskRewardRatio: config.minRiskRewardRatio,
+            allowNoTrade: config.allowNoTrade,
+            futuresLeverage: cronEffectiveLev,
+            noLeverageMode: cronNoLeverage,
+            scannedMarketsCount: allTickers.length,
+            strategyRules: config.strategyRules,
+            rejectedForEligibility,
+            deadlineMs: remainingForAi,
+            signal: cronDeadline.signal,
+          },
+          {
+            preferredProvider: config.preferredProvider,
+            modelId: config.preferredModel,
+            allowProviderFailover: config.allowProviderFailover,
+            telemetry: telemetryBefore,
+          }
+        );
+        await vault.recordAiGatewayTelemetry(uid, aiRes.meta.attempts);
+        aiDecisions = cronScanBroad
+          ? aiRes.decisions
+          : aiRes.decisions.filter((d) => reqSet.has(d.symbol.toUpperCase()));
+        providerUsed = aiRes.meta.providerUsed;
+        modelUsed = `${aiRes.meta.providerUsed}:${aiRes.meta.resolvedModel}`;
+      } catch (aiErr) {
+        if (aiErr instanceof AiGatewayFailureError) {
+          await vault.recordAiGatewayTelemetry(uid, aiErr.attempts);
+        }
+        throw aiErr;
+      }
     }
 
     const ranked = evaluateRankedCandidatesPipeline({
@@ -1317,6 +1370,8 @@ export default {
     // Public Health Check
     if (method === "GET" && path === "/health") {
       const colo = (request as Request & { cf?: { colo?: string } }).cf?.colo || "EDGE";
+      const healthGateway = new MultiProviderAiGateway(env);
+      const providersConfigured = healthGateway.getConfiguredProviders();
       return jsonResponse(request, env, 200, {
         status: "ok",
         service: "nemotrade-ai-usd-m-futures-worker",
@@ -1324,6 +1379,13 @@ export default {
         runtime: "cloudflare-workers-free",
         colo,
         model: GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen"),
+        defaultAiProvider: healthGateway.defaultProviderMode(),
+        aiProvidersConfigured: {
+          groq: providersConfigured.GROQ,
+          openrouter: providersConfigured.OPENROUTER,
+          sambaNova: providersConfigured.SAMBANOVA,
+          gemini: providersConfigured.GEMINI,
+        },
         kvBound: Boolean(env.NEMOTRADE_KV),
         binanceSecretsConfigured: Boolean(env.BINANCE_API_KEY && env.BINANCE_API_SECRET),
         geminiConfigured: Boolean(env.GEMINI_API_KEY),
@@ -1518,7 +1580,9 @@ export default {
               })()
             : Promise.resolve(null);
 
-          const [hosts, geminiCheck, credOutcome, diagExec, engineCfg, engineRuntime, tracked] =
+          const diagGateway = new MultiProviderAiGateway(env);
+          const aiProvidersConfigured = diagGateway.getConfiguredProviders();
+          const [hosts, geminiCheck, credOutcome, diagExec, engineCfg, engineRuntime, tracked, aiTelemetry] =
             await Promise.all([
               binanceClient.diagnoseConnectivity(binEnv, {
                 timeoutMs: 4_000,
@@ -1543,6 +1607,7 @@ export default {
               vault.getEngineConfig(uid),
               vault.getEngineRuntime(uid),
               vault.getTrackedPositions(uid),
+              vault.getAiTelemetry(uid),
             ]);
 
           const anyGeo451 = hosts.some((h) => h.geoRestricted451);
@@ -1597,7 +1662,7 @@ export default {
             : geminiCheck.component === "GEMINI_API_KEY_MISSING"
             ? "Add GEMINI_API_KEY secret in Cloudflare Worker Dashboard -> Variables & Secrets."
             : geminiCheck.httpStatus === 503 || geminiCheck.httpStatus === 429
-            ? "Gemini upstream high demand / rate limit — retry diagnostics or Test AI Agent."
+            ? "Gemini upstream high demand / rate limit — retry diagnostics or use Multi-Provider AI Gateway."
             : "Verify GEMINI_API_KEY and GEMINI_MODEL in Cloudflare Worker Secrets.";
 
           const checks: DiagnosticCheckItem[] = [
@@ -1681,7 +1746,7 @@ export default {
                 : `Worker PoP hit HTTP ${anyGeo451 ? 451 : anyWaf403 ? 403 : 502}; device-direct market telemetry available.`,
               recommendedAction: tradingReachable
                 ? "Ready"
-                : "Android device automatically supplies market snapshots directly to Worker Gemini AI.",
+                : "Android device automatically supplies market snapshots directly to Worker AI Gateway.",
             },
             {
               key: "ORDER_EXECUTION_READY",
@@ -1765,6 +1830,15 @@ export default {
             geoRestrictedDetected: anyGeo451,
             geminiLatencyMs: geminiCheck.latencyMs,
             geminiModel: geminiCheck.modelUsed,
+            aiProvidersConfigured: {
+              groq: aiProvidersConfigured.GROQ,
+              openrouter: aiProvidersConfigured.OPENROUTER,
+              sambaNova: aiProvidersConfigured.SAMBANOVA,
+              gemini: aiProvidersConfigured.GEMINI,
+            },
+            aiGatewayMode: engineCfg.preferredProvider || "AUTO",
+            aiGatewayFailoverEnabled: engineCfg.allowProviderFailover ?? true,
+            aiTelemetry,
             lastCycleSummary: engineRuntime.lastActionSummary,
             overallReady: !criticalFail && geminiCheck.ok,
             summary: `${checks.filter((c) => c.status === "PASS").length}/10 checks passed`,
@@ -2221,7 +2295,7 @@ export default {
         return jsonResponse(request, env, 200, { environment: creds.environment, market: "FUTURES", symbol, trades });
       }
 
-      // --- Autonomous AI & Engine Endpoints (USD-M Futures Only) ---
+      // --- Autonomous AI & Multi-Provider Gateway Endpoints ---
       if (
         (method === "POST" || method === "GET") &&
         (path === "/api/v1/ai/test-connection" || path === "/api/v1/ai/test")
@@ -2229,16 +2303,88 @@ export default {
         const body = method === "POST"
           ? await readJsonBody(request).catch(() => ({} as Record<string, unknown>))
           : ({} as Record<string, unknown>);
-        const model = GeminiAgentClient.sanitizeSupportedModel(
-          String(body.modelId || url.searchParams.get("modelId") || env.GEMINI_MODEL || "gemini-4-hydrogen")
-        );
-        const agent = new GeminiAgentClient(
-          (env.GEMINI_API_KEY || "").trim(),
-          (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
-          model
-        );
-        const status = await agent.testConnectivity({ deadlineMs: 11_000 });
+        const [storedCfg, telemetry] = await Promise.all([
+          vault.getEngineConfig(uid),
+          vault.getAiTelemetry(uid),
+        ]);
+        const gateway = new MultiProviderAiGateway(env);
+        const preferredProvider =
+          body.preferredProvider !== undefined || body.provider !== undefined
+            ? String(body.preferredProvider || body.provider || "")
+            : url.searchParams.get("provider") || storedCfg.preferredProvider || gateway.defaultProviderMode();
+        const modelId = String(
+          body.modelId || url.searchParams.get("modelId") || storedCfg.preferredModel || ""
+        ).trim();
+        const allowProviderFailover =
+          body.allowProviderFailover !== undefined
+            ? body.allowProviderFailover !== false
+            : body.allowFailover !== undefined
+            ? body.allowFailover !== false
+            : storedCfg.allowProviderFailover ?? true;
+
+        const status = await gateway.testGatewayConnection({
+          preferredProvider,
+          modelId,
+          allowProviderFailover,
+          telemetry,
+          deadlineMs: 11_000,
+        });
+        await vault.recordAiGatewayTelemetry(uid, status.attempts);
         return jsonResponse(request, env, status.ok ? 200 : status.httpStatus || 503, status);
+      }
+
+      if ((method === "POST" || method === "GET") && path === "/api/v1/ai/providers/test") {
+        const body = method === "POST"
+          ? await readJsonBody(request).catch(() => ({} as Record<string, unknown>))
+          : ({} as Record<string, unknown>);
+        const gateway = new MultiProviderAiGateway(env);
+        const singleProviderRaw = String(
+          body.provider || url.searchParams.get("provider") || ""
+        ).trim();
+        const singleProvider = normalizeAiProviderId(singleProviderRaw);
+        const modelOverride = String(
+          body.modelId || url.searchParams.get("modelId") || ""
+        ).trim();
+
+        if (singleProvider) {
+          const single = await gateway.testProviderIndependently(singleProvider, modelOverride, 9_000);
+          const telemetry = single.attempt
+            ? await vault.recordAiGatewayTelemetry(uid, [single.attempt])
+            : await vault.getAiTelemetry(uid);
+          return jsonResponse(request, env, 200, {
+            results: [single.result],
+            anyOk: single.result.ok,
+            passedCount: single.result.ok ? 1 : 0,
+            configuredCount: single.result.configured ? 1 : 0,
+            telemetry,
+            testedAtMs: Date.now(),
+          });
+        }
+
+        const overrides: Partial<Record<"GROQ" | "OPENROUTER" | "SAMBANOVA" | "GEMINI", string>> = {};
+        if (body.models && typeof body.models === "object" && !Array.isArray(body.models)) {
+          const mObj = body.models as Record<string, unknown>;
+          for (const key of ["GROQ", "OPENROUTER", "SAMBANOVA", "GEMINI"] as const) {
+            if (typeof mObj[key] === "string" && mObj[key].trim()) {
+              overrides[key] = mObj[key].trim();
+            }
+          }
+        }
+        const batch = await gateway.testAllProvidersIndependently(overrides);
+        const telemetry = await vault.recordAiGatewayTelemetry(uid, batch.attempts);
+        return jsonResponse(request, env, 200, {
+          results: batch.results,
+          anyOk: batch.anyOk,
+          passedCount: batch.passedCount,
+          configuredCount: batch.configuredCount,
+          telemetry,
+          testedAtMs: Date.now(),
+        });
+      }
+
+      if (method === "GET" && path === "/api/v1/ai/telemetry") {
+        const telemetry = await vault.getAiTelemetry(uid);
+        return jsonResponse(request, env, 200, telemetry);
       }
 
       if (method === "POST" && path === "/api/v1/ai/chat") {
@@ -2253,16 +2399,47 @@ export default {
           .filter((h): h is Record<string, unknown> => typeof h === "object" && h !== null)
           .map((h) => ({ isUser: Boolean(h.isUser), text: String(h.text || "") }));
 
-        const model = GeminiAgentClient.sanitizeSupportedModel(
-          String(body.modelId || env.GEMINI_MODEL || "gemini-4-hydrogen")
-        );
-        const agent = new GeminiAgentClient(
-          (env.GEMINI_API_KEY || "").trim(),
-          (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
-          model
-        );
-        const result = await agent.chatWithContext(question, contextSummary, history);
-        return jsonResponse(request, env, 200, result);
+        const [storedCfg, telemetry] = await Promise.all([
+          vault.getEngineConfig(uid),
+          vault.getAiTelemetry(uid),
+        ]);
+        const gateway = new MultiProviderAiGateway(env);
+        const preferredProvider =
+          body.preferredProvider !== undefined || body.provider !== undefined
+            ? String(body.preferredProvider || body.provider || "")
+            : storedCfg.preferredProvider || gateway.defaultProviderMode();
+        const modelId = String(body.modelId || storedCfg.preferredModel || "").trim();
+        const allowProviderFailover =
+          body.allowProviderFailover !== undefined
+            ? body.allowProviderFailover !== false
+            : storedCfg.allowProviderFailover ?? true;
+
+        try {
+          const { text, meta } = await gateway.chatWithContext(question, contextSummary, history, {
+            preferredProvider,
+            modelId,
+            allowProviderFailover,
+            telemetry,
+          });
+          await vault.recordAiGatewayTelemetry(uid, meta.attempts);
+          return jsonResponse(request, env, 200, {
+            text,
+            modelUsed: meta.modelUsed,
+            resolvedModel: meta.resolvedModel,
+            providerUsed: meta.providerUsed,
+            requestedProvider: meta.requestedProvider,
+            requestedModel: meta.requestedModel,
+            failoverOccurred: meta.failoverOccurred,
+            latencyMs: meta.latencyMs,
+            tokenUsage: meta.tokenUsage,
+            attempts: meta.attempts,
+          });
+        } catch (chatErr) {
+          if (chatErr instanceof AiGatewayFailureError) {
+            await vault.recordAiGatewayTelemetry(uid, chatErr.attempts);
+          }
+          throw chatErr;
+        }
       }
 
       if (method === "POST" && path === "/api/v1/ai/vision") {
@@ -2271,23 +2448,39 @@ export default {
         if (imageBase64.length < 32) {
           return jsonResponse(request, env, 400, { error: "Base64 chart image is required." });
         }
-        const model = GeminiAgentClient.sanitizeSupportedModel(
-          String(body.modelId || env.GEMINI_MODEL || "gemini-4-hydrogen")
-        );
-        const agent = new GeminiAgentClient(
-          (env.GEMINI_API_KEY || "").trim(),
-          (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
-          model
-        );
-        const result = await agent.analyzeChartVision({
+        const storedCfg = await vault.getEngineConfig(uid);
+        const gateway = new MultiProviderAiGateway(env);
+        const requestedProvider =
+          body.preferredProvider !== undefined
+            ? String(body.preferredProvider || "")
+            : storedCfg.preferredProvider || "GEMINI";
+        const allowProviderFailover =
+          body.allowProviderFailover !== undefined
+            ? body.allowProviderFailover !== false
+            : storedCfg.allowProviderFailover ?? true;
+        const { vision, meta } = await gateway.analyzeChartVision({
           imageBase64,
           mimeType: String(body.mimeType || "image/jpeg"),
           note: String(body.note || ""),
           liveTickerContext: String(body.liveTickerContext || ""),
           minConfidence: Number(body.minConfidence || 0.7),
           minRiskRewardRatio: Number(body.minRiskRewardRatio || 1.6),
+          requestedProvider,
+          modelId: String(body.modelId || "").trim(),
+          allowProviderFailover,
         });
-        return jsonResponse(request, env, 200, result);
+        await vault.recordAiGatewayTelemetry(uid, meta.attempts);
+        return jsonResponse(request, env, 200, {
+          vision,
+          modelUsed: meta.modelUsed,
+          resolvedModel: meta.resolvedModel,
+          providerUsed: meta.providerUsed,
+          requestedProvider: meta.requestedProvider,
+          failoverOccurred: meta.failoverOccurred,
+          latencyMs: meta.latencyMs,
+          tokenUsage: meta.tokenUsage,
+          attempts: meta.attempts,
+        });
       }
 
       if (method === "POST" && path === "/api/v1/ai/analyze-now") {
@@ -2838,33 +3031,58 @@ export default {
             .filter((r) => !r.eligible)
             .map((r) => r.rejectionReason);
 
-          const geminiStart = Date.now();
-          const model = GeminiAgentClient.sanitizeSupportedModel(
-            String(body.modelId || env.GEMINI_MODEL || "gemini-4-hydrogen")
-          );
-          const agent = new GeminiAgentClient(
-            (env.GEMINI_API_KEY || "").trim(),
-            (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
-            model
-          );
-          const { decisions: rawAiDecisions, modelUsed } = await agent.analyzeMarketsRanked({
-            snapshots: eligibleSnaps,
-            allocatedCapitalUsdt: effectiveAvailForCheck,
-            usedCapitalUsdt: effectiveUsedMargin,
-            openPositionSymbols,
-            recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
-            minConfidence,
-            minRiskRewardRatio,
-            allowNoTrade: body.allowNoTrade !== false,
-            futuresLeverage,
-            noLeverageMode,
-            scannedMarketsCount: scannedCount,
-            strategyRules,
-            rejectedForEligibility: rejectedReasons,
-            deadlineMs: remainingMs - 500,
-            signal: cycleDeadline.signal,
-          });
-          stageTimingsMs.geminiMs = Date.now() - geminiStart;
+          const aiStart = Date.now();
+          const gateway = new MultiProviderAiGateway(env);
+          const aiTelemetryBefore = await vault.getAiTelemetry(uid);
+          const preferredProvider =
+            body.preferredProvider !== undefined || body.provider !== undefined
+              ? String(body.preferredProvider || body.provider || "")
+              : storedCfg.preferredProvider || gateway.defaultProviderMode();
+          const preferredModel = String(body.modelId || storedCfg.preferredModel || "").trim();
+          const allowProviderFailover =
+            body.allowProviderFailover !== undefined
+              ? body.allowProviderFailover !== false
+              : storedCfg.allowProviderFailover ?? true;
+
+          let rawAiDecisions: AiDecision[] = [];
+          let aiMeta;
+          try {
+            const rankedAiRes = await gateway.analyzeMarketsRanked(
+              {
+                snapshots: eligibleSnaps,
+                allocatedCapitalUsdt: effectiveAvailForCheck,
+                usedCapitalUsdt: effectiveUsedMargin,
+                openPositionSymbols,
+                recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
+                minConfidence,
+                minRiskRewardRatio,
+                allowNoTrade: body.allowNoTrade !== false,
+                futuresLeverage,
+                noLeverageMode,
+                scannedMarketsCount: scannedCount,
+                strategyRules,
+                rejectedForEligibility: rejectedReasons,
+                deadlineMs: remainingMs - 500,
+                signal: cycleDeadline.signal,
+              },
+              {
+                preferredProvider,
+                modelId: preferredModel,
+                allowProviderFailover,
+                telemetry: aiTelemetryBefore,
+              }
+            );
+            rawAiDecisions = rankedAiRes.decisions;
+            aiMeta = rankedAiRes.meta;
+            await vault.recordAiGatewayTelemetry(uid, aiMeta.attempts);
+          } catch (aiErr) {
+            if (aiErr instanceof AiGatewayFailureError) {
+              await vault.recordAiGatewayTelemetry(uid, aiErr.attempts);
+            }
+            throw aiErr;
+          }
+          const modelUsed = `${aiMeta.providerUsed}:${aiMeta.resolvedModel}`;
+          stageTimingsMs.geminiMs = Date.now() - aiStart;
           const aiDecisions = scanAllMarkets
             ? rawAiDecisions
             : rawAiDecisions.filter((d) => reqSet.has(d.symbol.toUpperCase()));
@@ -2949,7 +3167,7 @@ export default {
             {
               stage: "5_AI_STRATEGY_GATE",
               status: ranked.report.validLongCount + ranked.report.validShortCount > 0 ? "PASS" : "WARN",
-              summary: `Model=${modelUsed} | ${ranked.report.validLongCount}L/${ranked.report.validShortCount}S valid, ${ranked.report.rejectedCount} rejected`,
+              summary: `Gateway=${aiMeta.providerUsed} (${aiMeta.resolvedModel}${aiMeta.failoverOccurred ? ", FAILOVER" : ""}) | Tokens=${aiMeta.tokenUsage.totalTokens} | ${ranked.report.validLongCount}L/${ranked.report.validShortCount}S valid, ${ranked.report.rejectedCount} rejected`,
               durationMs: stageTimingsMs.geminiMs ?? 0,
             },
             {
@@ -2964,7 +3182,14 @@ export default {
             decision,
             approved: validation.approved,
             reason: validation.reason,
-            modelUsed,
+            modelUsed: aiMeta.resolvedModel,
+            providerUsed: aiMeta.providerUsed,
+            requestedProvider: aiMeta.requestedProvider,
+            requestedModel: aiMeta.requestedModel,
+            resolvedModel: aiMeta.resolvedModel,
+            failoverOccurred: aiMeta.failoverOccurred,
+            tokenUsage: aiMeta.tokenUsage,
+            aiAttempts: aiMeta.attempts,
             computedNotionalUsdt: validation.computedOrderNotionalUsdt,
             effectiveLeverage: validation.effectiveLeverage,
             noLeverageMode,
@@ -3331,6 +3556,16 @@ export default {
         binanceCode: info.binanceCode,
         message: info.message,
       });
+      const gatewayExtras =
+        err instanceof AiGatewayFailureError
+          ? {
+              requestedProvider: err.requestedProvider,
+              requestedModel: err.requestedModel,
+              failoverOccurred: false,
+              tokenUsage: err.tokenUsage,
+              attempts: err.attempts,
+            }
+          : {};
       return jsonResponse(request, env, info.responseStatus, {
         error: info.message,
         component: info.component,
@@ -3340,6 +3575,7 @@ export default {
         wafBlocked: info.wafBlocked,
         recommendedAction: info.recommendedAction,
         diagnosis: buildDiagnosisFromError(info),
+        ...gatewayExtras,
       });
     }
   },

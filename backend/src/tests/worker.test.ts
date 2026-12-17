@@ -12,6 +12,13 @@ import { GeminiAgentClient } from "../geminiAgent";
 import { IsolateRateLimiter } from "../rateLimit";
 import { DeterministicRiskEngine } from "../riskEngine";
 import { buildTechnicalSnapshot, OHLCVCandle } from "../technicalAnalysis";
+import {
+  MultiProviderAiGateway,
+  normalizeAiGatewayMode,
+  normalizeAiProviderId,
+  parseDurationHintMs,
+  stripReasoningAndMarkdown,
+} from "../aiGateway";
 import { KVNamespaceLike, WorkerEnv } from "../types";
 import worker from "../worker";
 
@@ -3815,6 +3822,480 @@ test("ScannerCategory filtering, non-lookahead S/R breakout detection, 4-layer q
   assert.equal(emptyJson.summary.winRatePct, 0);
   assert.equal(emptyJson.summary.profitFactor, 0);
 });
+
+test("MultiProviderAiGateway normalizes modes, strips reasoning/markdown, parses quotas, and calls Groq/OpenRouter/SambaNova/Gemini", async () => {
+  assert.equal(normalizeAiGatewayMode("groq"), "GROQ");
+  assert.equal(normalizeAiGatewayMode("openrouter"), "OPENROUTER");
+  assert.equal(normalizeAiGatewayMode("samba-nova"), "SAMBANOVA");
+  assert.equal(normalizeAiGatewayMode("google"), "GEMINI");
+  assert.equal(normalizeAiGatewayMode("anything_else"), "AUTO");
+  assert.equal(normalizeAiProviderId("AUTO"), null);
+  assert.equal(normalizeAiProviderId("SAMBA_NOVA"), "SAMBANOVA");
+
+  assert.equal(parseDurationHintMs("15"), 15_000);
+  assert.equal(parseDurationHintMs("1m30s"), 90_000);
+  assert.equal(parseDurationHintMs("500ms"), 500);
+  assert.equal(
+    stripReasoningAndMarkdown('<think>chain of thought</think>\n```json\n{"status":"READY"}\n```'),
+    '{"status":"READY"}'
+  );
+
+  const env = makeEnv({
+    GROQ_API_KEY: "gsk_test_groq_key",
+    GROQ_BASE_URL: "https://api.groq.com/openai/v1",
+    GROQ_MODEL: "openai/gpt-oss-120b",
+    OPENROUTER_API_KEY: "sk-or-test-key",
+    OPENROUTER_BASE_URL: "https://openrouter.ai/api/v1",
+    OPENROUTER_MODEL: "openrouter/free",
+    OPENROUTER_APP_NAME: "NEMOTRADE AI",
+    SAMBANOVA_API_KEY: "sn-test-key",
+    SAMBANOVA_BASE_URL: "https://api.sambanova.ai/v1",
+    SAMBANOVA_MODEL: "gpt-oss-120b",
+    GEMINI_API_KEY: "gem-test-key",
+  });
+  const gateway = new MultiProviderAiGateway(env);
+  const originalFetch = globalThis.fetch;
+  const capturedCalls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headersObj = new Headers(init?.headers || {});
+      const headersRec: Record<string, string> = {};
+      headersObj.forEach((v, k) => {
+        headersRec[k.toLowerCase()] = v;
+      });
+      const bodyObj = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      capturedCalls.push({ url, headers: headersRec, body: bodyObj });
+
+      if (url.startsWith("https://api.groq.com/openai/v1/chat/completions")) {
+        return new Response(
+          JSON.stringify({
+            model: "openai/gpt-oss-120b",
+            choices: [{ message: { content: '<think>checking</think>{"status":"READY"}' } }],
+            usage: { prompt_tokens: 18, completion_tokens: 9, total_tokens: 27 },
+          }),
+          {
+            status: 200,
+            headers: { "x-ratelimit-remaining-requests": "29", "x-ratelimit-remaining-tokens": "5800" },
+          }
+        );
+      }
+      if (url.startsWith("https://openrouter.ai/api/v1/chat/completions")) {
+        return new Response(
+          JSON.stringify({
+            model: "meta-llama/llama-3.3-70b-instruct:free",
+            choices: [{ message: { content: '{"status":"READY"}' } }],
+            usage: { prompt_tokens: 20, completion_tokens: 8, total_tokens: 28 },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("https://api.sambanova.ai/v1/chat/completions")) {
+        return new Response(
+          JSON.stringify({
+            model: "gpt-oss-120b",
+            choices: [{ message: { content: '```json\n{"status":"READY"}\n```' } }],
+            usage: { prompt_tokens: 22, completion_tokens: 10, total_tokens: 32 },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes(":generateContent")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"status":"READY"}' }] } }],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const batch = await gateway.testAllProvidersIndependently();
+    assert.equal(batch.configuredCount, 4);
+    assert.equal(batch.passedCount, 4);
+    assert.equal(batch.anyOk, true);
+
+    const groqRes = batch.results.find((r) => r.provider === "GROQ")!;
+    const openRouterRes = batch.results.find((r) => r.provider === "OPENROUTER")!;
+    const sambaRes = batch.results.find((r) => r.provider === "SAMBANOVA")!;
+    const geminiRes = batch.results.find((r) => r.provider === "GEMINI")!;
+
+    assert.equal(groqRes.ok, true);
+    assert.equal(groqRes.modelRequested, "openai/gpt-oss-120b");
+    assert.equal(groqRes.tokenUsage.totalTokens, 27);
+    assert.equal(groqRes.remainingRequests, 29);
+
+    assert.equal(openRouterRes.ok, true);
+    assert.equal(openRouterRes.modelRequested, "openrouter/free");
+    assert.equal(openRouterRes.resolvedModel, "meta-llama/llama-3.3-70b-instruct:free");
+
+    assert.equal(sambaRes.ok, true);
+    assert.equal(sambaRes.modelRequested, "gpt-oss-120b");
+    assert.equal(sambaRes.tokenUsage.totalTokens, 32);
+
+    assert.equal(geminiRes.ok, true);
+
+    const groqCall = capturedCalls.find((c) => c.url.includes("api.groq.com"))!;
+    assert.equal(groqCall.headers["authorization"], "Bearer gsk_test_groq_key");
+    assert.deepEqual(groqCall.body.response_format, { type: "json_object" });
+
+    const orCall = capturedCalls.find((c) => c.url.includes("openrouter.ai"))!;
+    assert.equal(orCall.headers["authorization"], "Bearer sk-or-test-key");
+    assert.equal(orCall.headers["x-title"], "NEMOTRADE AI");
+    assert.ok(Boolean(orCall.headers["http-referer"]));
+
+    const snCall = capturedCalls.find((c) => c.url.includes("api.sambanova.ai"))!;
+    assert.equal(snCall.headers["authorization"], "Bearer sn-test-key");
+    assert.equal(snCall.body.model, "gpt-oss-120b");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Multi-Provider AI Gateway failover, rate-limit cooldown, manual pinning (no silent switch), and telemetry endpoints", async () => {
+  const env = makeEnv({
+    GROQ_API_KEY: "gsk_test",
+    OPENROUTER_API_KEY: "sk-or_test",
+    SAMBANOVA_API_KEY: "sn_test",
+    GEMINI_API_KEY: "gem_test",
+  });
+  const headers = {
+    Authorization: "Bearer test-worker-secret-token",
+    "Content-Type": "application/json",
+    "CF-Connecting-IP": "203.0.113.31",
+  };
+  const originalFetch = globalThis.fetch;
+  let groqCalls = 0;
+  let openRouterCalls = 0;
+  let sambaCalls = 0;
+  let geminiCalls = 0;
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("api.groq.com")) {
+        groqCalls++;
+        return new Response(
+          JSON.stringify({ error: { message: "Rate limit reached for model", code: "rate_limit_exceeded" } }),
+          {
+            status: 429,
+            headers: { "retry-after": "20", "x-ratelimit-remaining-requests": "0" },
+          }
+        );
+      }
+      if (url.includes("openrouter.ai")) {
+        openRouterCalls++;
+        return new Response(JSON.stringify({ error: { message: "Upstream overloaded" } }), { status: 503 });
+      }
+      if (url.includes("api.sambanova.ai")) {
+        sambaCalls++;
+        return new Response(
+          JSON.stringify({
+            model: "gpt-oss-120b",
+            choices: [{ message: { content: "SambaNova institutional quant reply: LONG bias above VWAP." } }],
+            usage: { prompt_tokens: 40, completion_tokens: 15, total_tokens: 55 },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes(":generateContent")) {
+        geminiCalls++;
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"status":"ready"}' }] } }] }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    // 1. AUTO failover: Groq 429 -> OpenRouter 503 -> SambaNova 200
+    const chatRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/chat", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          question: "Summarize BTCUSDT perp bias",
+          contextSummary: "BTCUSDT 95000",
+          preferredProvider: "AUTO",
+          allowProviderFailover: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(chatRes.status, 200);
+    const chatJson = (await chatRes.json()) as {
+      providerUsed: string;
+      resolvedModel: string;
+      failoverOccurred: boolean;
+      tokenUsage: { totalTokens: number };
+      attempts: Array<{ provider: string; ok: boolean; httpStatus: number; rateLimited: boolean }>;
+    };
+    assert.equal(chatJson.providerUsed, "SAMBANOVA");
+    assert.equal(chatJson.resolvedModel, "gpt-oss-120b");
+    assert.equal(chatJson.failoverOccurred, true);
+    assert.equal(chatJson.tokenUsage.totalTokens, 55);
+    assert.equal(chatJson.attempts.length, 3);
+    assert.equal(chatJson.attempts[0].provider, "GROQ");
+    assert.equal(chatJson.attempts[0].rateLimited, true);
+    assert.equal(chatJson.attempts[1].provider, "OPENROUTER");
+    assert.equal(chatJson.attempts[2].provider, "SAMBANOVA");
+    assert.equal(chatJson.attempts[2].ok, true);
+    assert.equal(groqCalls, 1);
+
+    // 2. Immediate subsequent AUTO call respects Groq's KV cooldownUntilMs without hitting Groq again
+    const chatRes2 = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/chat", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          question: "Check cooling state",
+          preferredProvider: "AUTO",
+          allowProviderFailover: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(chatRes2.status, 200);
+    const chatJson2 = (await chatRes2.json()) as {
+      providerUsed: string;
+      attempts: Array<{ provider: string; httpStatus: number; error: string }>;
+    };
+    assert.equal(chatJson2.providerUsed, "SAMBANOVA");
+    assert.equal(groqCalls, 1, "Cooling Groq must be skipped via stored cooldownUntilMs");
+    assert.ok(chatJson2.attempts[0].error.includes("cooldown"));
+
+    // 3. Manual pin with allowProviderFailover=false MUST NOT silently switch away from Groq
+    const pinnedRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/chat", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          question: "Test strict pinning",
+          preferredProvider: "GROQ",
+          modelId: "openai/gpt-oss-120b",
+          allowProviderFailover: false,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(pinnedRes.status, 429);
+    const pinnedJson = (await pinnedRes.json()) as {
+      error: string;
+      attempts: Array<{ provider: string }>;
+    };
+    assert.equal(pinnedJson.attempts.length, 1);
+    assert.equal(pinnedJson.attempts[0].provider, "GROQ");
+    assert.equal(groqCalls, 2);
+    assert.equal(sambaCalls, 2, "SambaNova must NOT run when failover is disabled");
+
+    // 4. Chart vision with pinned text-only provider & allowProviderFailover=false must fail cleanly without silent Gemini switch
+    const visionPinnedRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/vision", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          imageBase64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          mimeType: "image/png",
+          preferredProvider: "SAMBANOVA",
+          allowProviderFailover: false,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(visionPinnedRes.status, 400);
+    const visionErr = (await visionPinnedRes.json()) as { component: string; error: string };
+    assert.equal(visionErr.component, "VISION_UNSUPPORTED_BY_PROVIDER");
+    assert.equal(geminiCalls, 0);
+
+    // 5. Telemetry endpoint aggregates calls, tokens, rate limits, and recentAttempts
+    const telRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/telemetry", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(telRes.status, 200);
+    const telJson = (await telRes.json()) as {
+      providers: Record<string, { requestsTotal: number; successTotal: number; failureTotal: number; totalTokens: number; cooldownUntilMs: number }>;
+      recentAttempts: Array<{ provider: string }>;
+    };
+    assert.ok(telJson.providers.GROQ.failureTotal >= 2);
+    assert.ok(telJson.providers.GROQ.cooldownUntilMs > Date.now());
+    assert.equal(telJson.providers.SAMBANOVA.successTotal, 2);
+    assert.equal(telJson.providers.SAMBANOVA.totalTokens, 110);
+    assert.ok(telJson.recentAttempts.length >= 4);
+
+    // 6. POST /api/v1/ai/providers/test tests all 4 providers independently
+    const testAllRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/providers/test", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({}),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(testAllRes.status, 200);
+    const testAllJson = (await testAllRes.json()) as {
+      passedCount: number;
+      configuredCount: number;
+      results: Array<{ provider: string; status: string; ok: boolean }>;
+    };
+    assert.equal(testAllJson.configuredCount, 4);
+    assert.equal(testAllJson.passedCount, 2); // SambaNova & Gemini pass; Groq 429 & OpenRouter 503 fail
+    assert.equal(testAllJson.results.find((r) => r.provider === "GROQ")?.status, "FAIL");
+    assert.equal(testAllJson.results.find((r) => r.provider === "OPENROUTER")?.status, "FAIL");
+    assert.equal(testAllJson.results.find((r) => r.provider === "SAMBANOVA")?.status, "PASS");
+    assert.equal(testAllJson.results.find((r) => r.provider === "GEMINI")?.status, "PASS");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Unverified or malformed AI fallback response is blocked from executing a trade in /api/v1/ai/analyze-now", async () => {
+  const env = makeEnv({
+    GROQ_API_KEY: "gsk_test",
+    SAMBANOVA_API_KEY: "sn_test",
+  });
+  const headers = {
+    Authorization: "Bearer test-worker-secret-token",
+    "Content-Type": "application/json",
+    "CF-Connecting-IP": "203.0.113.32",
+  };
+  const originalFetch = globalThis.fetch;
+
+  await worker.fetch(
+    new Request("https://worker.example.dev/api/v1/engine/config", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        tradingMode: "PAPER",
+        allocatedCapitalUsdt: 100,
+        futuresLeverage: 1,
+        noLeverageMode: true,
+        scanAllMarkets: false,
+        watchlistPairs: ["TRXUSDT"],
+        preferredProvider: "GROQ",
+        preferredModel: "openai/gpt-oss-120b",
+        allowProviderFailover: true,
+      }),
+    }),
+    env,
+    dummyCtx
+  );
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/fapi/v1/exchangeInfo")) {
+        return new Response(
+          JSON.stringify({
+            symbols: [
+              {
+                symbol: "TRXUSDT",
+                status: "TRADING",
+                filters: [
+                  { filterType: "LOT_SIZE", stepSize: "1", minQty: "1" },
+                  { filterType: "MIN_NOTIONAL", notional: "5" },
+                ],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/ticker/24hr")) {
+        return new Response(
+          JSON.stringify([{ symbol: "TRXUSDT", lastPrice: "0.25", priceChangePercent: "0.1", quoteVolume: "300000000", highPrice: "0.252", lowPrice: "0.248" }]),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/premiumIndex")) {
+        return new Response(JSON.stringify([{ symbol: "TRXUSDT", markPrice: "0.25", lastFundingRate: "0.0001" }]), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/klines")) {
+        // Flat chop candles
+        const flat = Array.from({ length: 60 }, (_, i) => {
+          const p = (0.25 + (i % 2 === 0 ? 0.0001 : -0.0001)).toFixed(5);
+          const t = 1700000000000 + i * 3600000;
+          return [t, p, "0.2505", "0.2495", p, "10000", t + 3599000];
+        });
+        return new Response(JSON.stringify(flat), { status: 200 });
+      }
+      if (url.includes("api.groq.com")) {
+        return new Response(JSON.stringify({ error: { message: "Temporary 503" } }), { status: 503 });
+      }
+      if (url.includes("api.sambanova.ai")) {
+        // Fallback tries to push an invalid/unverified LONG with inverted SL > Entry!
+        return new Response(
+          JSON.stringify({
+            model: "gpt-oss-120b",
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    candidates: [
+                      {
+                        action: "LONG",
+                        symbol: "TRXUSDT",
+                        confidence: 0.92,
+                        entryPrice: 0.25,
+                        stopLoss: 0.28, // INVALID: SL above entry for LONG
+                        takeProfit: 0.27,
+                        positionFraction: 0.5,
+                        recommendedLeverage: 1,
+                        technicalSummary: "Unverified fallback",
+                        reasoning: "Bad geometry",
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 30, total_tokens: 130 },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const res = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          tradingMode: "PAPER",
+          allocatedCapitalUsdt: 100,
+          noLeverageMode: true,
+          preferredProvider: "GROQ",
+          allowProviderFailover: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as {
+      approved: boolean;
+      providerUsed: string;
+      failoverOccurred: boolean;
+      decision: { action: string };
+    };
+    assert.equal(json.providerUsed, "SAMBANOVA");
+    assert.equal(json.failoverOccurred, true);
+    assert.equal(json.approved, false, "Unverified invalid fallback decision must NEVER be approved");
+    assert.equal(json.decision.action, "NO_TRADE");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 
 
 

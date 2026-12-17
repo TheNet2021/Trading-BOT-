@@ -32,6 +32,9 @@ import com.example.data.model.UserProfile
 import com.example.data.remote.AckNotificationsRequest
 import com.example.data.remote.AiChatHistoryItemDto
 import com.example.data.remote.AiChatRequest
+import com.example.data.remote.AiProvidersTestResponse
+import com.example.data.remote.AiTelemetryResponse
+import com.example.data.remote.AiTestRequest
 import com.example.data.remote.AiVisionRequest
 import com.example.data.remote.AnalyzeMarketsRequest
 import com.example.data.remote.AnalyzeMarketsResponse
@@ -56,6 +59,7 @@ import com.example.data.remote.SetFuturesLeverageRequest
 import com.example.data.remote.StartEngineRequest
 import com.example.data.remote.StrategyRulePromptDto
 import com.example.data.remote.SymbolFilterSyncDto
+import com.example.data.remote.TestAiProvidersRequest
 import com.example.data.remote.EligibilityCheckRequest
 import com.example.data.remote.EligibilityReportDto
 import com.example.data.remote.UpdateFuturesProtectionRequest
@@ -69,6 +73,7 @@ import com.example.data.repository.TradingFeaturesRepository
 import com.example.data.repository.TradingRepository
 import com.example.domain.AgentChatMessage
 import com.example.domain.AiMarketCandidate
+import com.example.domain.AiProviderCatalog
 import com.example.domain.AutonomousAiAgent
 import com.example.domain.CandleBar
 import com.example.domain.DeterministicRiskValidator
@@ -233,6 +238,9 @@ class TradingViewModel(
   val keepTrackingEnabledState = prefsStore.keepTrackingEnabledFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
   val scanAllMarketsState = prefsStore.scanAllMarketsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
   val scannerCategoryState = prefsStore.scannerCategoryFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ScannerCategory.FAV)
+  val preferredAiProviderState = prefsStore.preferredAiProviderFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AiProviderCatalog.MODE_AUTO)
+  val preferredAiModelState = prefsStore.preferredAiModelFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
+  val allowAiFailoverState = prefsStore.allowAiFailoverFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
   val widgetOrderState = prefsStore.widgetOrderFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DashboardWidgetIds.DEFAULT_ORDER)
   val hiddenWidgetsState = prefsStore.hiddenWidgetsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
 
@@ -295,6 +303,12 @@ class TradingViewModel(
 
   private val _binanceDiagnostics = MutableStateFlow<BinanceDiagnosticsResponse?>(null)
   val binanceDiagnostics = _binanceDiagnostics.asStateFlow()
+
+  private val _aiProvidersTestState = MutableStateFlow<AiProvidersTestResponse?>(null)
+  val aiProvidersTestState = _aiProvidersTestState.asStateFlow()
+
+  private val _aiTelemetryState = MutableStateFlow<AiTelemetryResponse?>(null)
+  val aiTelemetryState = _aiTelemetryState.asStateFlow()
 
   private val _hasLocalBinanceCreds = MutableStateFlow(secureBinanceVault?.hasCredentials(currentUserId) == true)
   val hasLocalBinanceCredsState = _hasLocalBinanceCreds.asStateFlow()
@@ -783,6 +797,7 @@ class TradingViewModel(
     }
     val scannerCat = ScannerCategory.normalize(rawCat, scanAllOverride ?: prefsStore.scanAllMarketsFlow.first())
     val scanAll = scannerCat != ScannerCategory.FAV
+    val (prefProvider, prefModel, allowFailover) = resolveWorkerAiGatewayPrefs(aiCfg.modelId)
     return EngineConfigSyncDto(
       tradingMode = cfg.tradingMode,
       liveModeUnlocked = liveUnlockedOverride ?: (prof?.liveModeUnlocked == true),
@@ -812,8 +827,24 @@ class TradingViewModel(
           requireMacd = it.requireMacd,
           requireVwap = it.requireVwap
         )
-      }
+      },
+      preferredProvider = prefProvider,
+      preferredModel = prefModel,
+      allowProviderFailover = allowFailover
     )
+  }
+
+  private suspend fun resolveWorkerAiGatewayPrefs(fallbackModel: String = ""): Triple<String, String, Boolean> {
+    val provider = AiProviderCatalog.normalizeMode(prefsStore.preferredAiProviderFlow.first())
+    val savedModel = prefsStore.preferredAiModelFlow.first().trim()
+    val effectiveModel = when {
+      savedModel.isNotBlank() -> savedModel
+      provider == AiProviderCatalog.PROVIDER_GEMINI -> AutonomousAiAgent.sanitizeSupportedModel(fallbackModel)
+      provider == AiProviderCatalog.MODE_AUTO -> ""
+      else -> AiProviderCatalog.defaultModelFor(provider)
+    }
+    val allowFailover = prefsStore.allowAiFailoverFlow.first()
+    return Triple(provider, effectiveModel, allowFailover)
   }
 
   private suspend fun syncEngineConfigToWorker(
@@ -1421,25 +1452,34 @@ class TradingViewModel(
       val aiDiag = if (authOk) {
         try {
           val (b, ac) = authTokens()
-          val aiRes = api.testAiAgent(b, ac)
           val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
-          val model = aiRes.modelUsed.ifBlank { AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId) }
+          val (prefProvider, effModel, allowFailover) = resolveWorkerAiGatewayPrefs(aiCfg.modelId)
+          val aiRes = api.testAiAgent(b, ac, AiTestRequest(prefProvider, effModel, allowFailover))
+          val model = aiRes.resolvedModel.ifBlank { aiRes.modelUsed }.ifBlank { effModel.ifBlank { AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId) } }
+          val providerLabel = aiRes.providerUsed.ifBlank { prefProvider }
+          val hostLabel = if (providerLabel == AiProviderCatalog.PROVIDER_GEMINI) "cloudflare-worker" else "worker:${providerLabel.lowercase()}"
           tradingRepo.updateAiConfig(
             currentUserId,
             aiCfg.copy(
               modelId = model,
-              endpointHost = "cloudflare-worker",
+              endpointHost = hostLabel,
               connectionStatus = if (aiRes.ok) "CONNECTED" else "ERROR",
               lastLatencyMs = aiRes.latencyMs
             )
           )
-          if (aiRes.ok) "Gemini=OK ($model ${aiRes.latencyMs}ms)" else "Gemini=FAIL (${aiRes.message})"
+          runCatching { _aiTelemetryState.value = api.getAiTelemetry(b, ac) }
+          if (aiRes.ok) {
+            "AI=OK ($providerLabel:$model ${aiRes.latencyMs}ms${if (aiRes.failoverOccurred) " failover" else ""})"
+          } else {
+            "AI=FAIL (${aiRes.message})"
+          }
         } catch (aiErr: Exception) {
-          Log.w("TradingVM", "Worker Gemini AI probe failed during health check: ${aiErr.message}")
-          "Gemini=FAIL (${formatNetworkThrowable(aiErr)})"
+          Log.w("TradingVM", "Worker AI Gateway probe failed during health check: ${aiErr.message}")
+          "AI=FAIL (${formatNetworkThrowable(aiErr)})"
         }
       } else {
-        if (health.geminiConfigured) "Gemini=AuthBlocked" else "Gemini=NoSecret"
+        val anyAi = health.geminiConfigured || health.aiProvidersConfigured?.let { it.groq || it.openrouter || it.sambaNova || it.gemini } == true
+        if (anyAi) "AI=AuthBlocked" else "AI=NoSecret"
       }
 
       val coloSuffix = health.colo.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
@@ -1447,7 +1487,7 @@ class TradingViewModel(
       _workerHealthSummary.value = summary
       if (showBanner) {
         _actionBanner.value = when {
-          authOk && aiDiag.startsWith("Gemini=OK") -> "Cloudflare Worker, Auth & Gemini AI OK (${health.model})"
+          authOk && aiDiag.startsWith("AI=OK") -> "Cloudflare Worker, Auth & AI Gateway OK (${health.model})"
           authOk -> "Worker & Auth OK, $aiDiag"
           else -> "Worker reachable, $authDiag"
         }
@@ -1509,14 +1549,17 @@ class TradingViewModel(
       val deviceDiag = directBinanceClient.diagnoseConnectivity(binEnv)
 
       val aiCfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
+      workerDiag?.aiTelemetry?.let { _aiTelemetryState.value = it }
       if (workerDiag != null && workerDiag.checks.isNotEmpty()) {
         val workerGemini = workerDiag.checks.find { it.key == "GEMINI_CONNECTED" }
         if (workerGemini != null) {
           tradingRepo.updateAiConfig(
             currentUserId,
             aiCfg.copy(
+              modelId = workerDiag.geminiModel?.takeIf { it.isNotBlank() } ?: aiCfg.modelId,
               endpointHost = "cloudflare-worker",
-              connectionStatus = if (workerGemini.ok) "CONNECTED" else "ERROR"
+              connectionStatus = if (workerGemini.ok) "CONNECTED" else "ERROR",
+              lastLatencyMs = workerDiag.geminiLatencyMs ?: aiCfg.lastLatencyMs
             )
           )
         }
@@ -1607,32 +1650,36 @@ class TradingViewModel(
           }
         }
 
-        // Real Gemini probe fallback when Worker /health succeeded & auth exists, or Firebase AI Logic is available
+        // Real AI Gateway probe fallback when Worker /health succeeded & auth exists, or Firebase AI Logic is available
         var geminiOk = AutonomousAiAgent.isFirebaseAiAvailable()
         var geminiStatus = if (geminiOk) "PASS" else "FAIL"
         var geminiHttp = if (geminiOk) 200 else 0
-        var geminiComponent = "GEMINI_AI_ENGINE"
+        var geminiComponent = "AI_GATEWAY_ENGINE"
         var geminiMsg = ""
         var geminiAction = "Test AI in AI Agent Config."
+        val (diagPrefProvider, diagEffModel, diagFailover) = resolveWorkerAiGatewayPrefs(aiCfg.modelId)
 
-        if (geminiOk) {
-          val fbRes = runCatching { aiAgent.verifyConnectivity(aiCfg.modelId) }.getOrNull()
-          geminiOk = fbRes?.ok == true
-          geminiStatus = if (geminiOk) "PASS" else "FAIL"
-          geminiHttp = if (geminiOk) 200 else 502
-          geminiMsg = fbRes?.message ?: "Firebase AI Logic check failed."
-          geminiAction = if (geminiOk) "Ready" else "Verify Firebase AI Logic setup or Worker GEMINI_API_KEY."
-        } else if (api != null && workerAuthPair != null && healthOk != null) {
-          val aiAttempt = runCatching { api.testAiAgent(workerAuthPair.first, workerAuthPair.second) }
+        if (api != null && workerAuthPair != null && healthOk != null &&
+          (diagPrefProvider != AiProviderCatalog.PROVIDER_GEMINI || !geminiOk)
+        ) {
+          val aiAttempt = runCatching {
+            api.testAiAgent(
+              workerAuthPair.first,
+              workerAuthPair.second,
+              AiTestRequest(diagPrefProvider, diagEffModel, diagFailover)
+            )
+          }
           val aiRes = aiAttempt.getOrNull()
           val aiErr = aiAttempt.exceptionOrNull()
           if (aiRes != null && aiRes.ok) {
-            val model = aiRes.modelUsed.ifBlank { AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId) }
+            val model = aiRes.resolvedModel.ifBlank { aiRes.modelUsed }.ifBlank { diagEffModel.ifBlank { AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId) } }
+            val provUsed = aiRes.providerUsed.ifBlank { diagPrefProvider }
+            val hostLabel = if (provUsed == AiProviderCatalog.PROVIDER_GEMINI) "cloudflare-worker" else "worker:${provUsed.lowercase()}"
             tradingRepo.updateAiConfig(
               currentUserId,
               aiCfg.copy(
                 modelId = model,
-                endpointHost = "cloudflare-worker",
+                endpointHost = hostLabel,
                 connectionStatus = "CONNECTED",
                 lastLatencyMs = aiRes.latencyMs
               )
@@ -1640,24 +1687,28 @@ class TradingViewModel(
             geminiOk = true
             geminiStatus = "PASS"
             geminiHttp = 200
-            geminiComponent = aiRes.component ?: "GEMINI_AI_ENGINE"
-            geminiMsg = aiRes.message.ifBlank { "Connected to $model (${aiRes.latencyMs}ms)" }
+            geminiComponent = aiRes.component ?: "AI_GATEWAY_ENGINE"
+            geminiMsg = aiRes.message.ifBlank { "Connected to $provUsed ($model, ${aiRes.latencyMs}ms)" }
             geminiAction = "Ready"
           } else {
             geminiOk = false
             geminiStatus = "FAIL"
             geminiHttp = aiRes?.httpStatus ?: (aiErr as? retrofit2.HttpException)?.code() ?: 502
-            geminiComponent = aiRes?.component ?: "GEMINI_AI_ERROR"
+            geminiComponent = aiRes?.component ?: "AI_GATEWAY_ERROR"
             geminiMsg = aiRes?.message?.takeIf { it.isNotBlank() }
               ?: aiErr?.let { formatNetworkThrowable(it) }
-              ?: "Gemini AI connectivity failed."
-            geminiAction = if (healthOk.geminiConfigured) {
-              "Check GEMINI_API_KEY validity and model quota in Cloudflare Worker Secrets."
-            } else {
-              "Add GEMINI_API_KEY secret in Cloudflare Worker Dashboard -> Settings -> Variables & Secrets."
-            }
+              ?: "AI Gateway connectivity failed."
+            geminiAction = "Verify GROQ_API_KEY, OPENROUTER_API_KEY, SAMBANOVA_API_KEY, or GEMINI_API_KEY in Cloudflare Worker Secrets."
             tradingRepo.updateAiConfig(currentUserId, aiCfg.copy(connectionStatus = "ERROR"))
           }
+        } else if (geminiOk) {
+          val fbRes = runCatching { aiAgent.verifyConnectivity(aiCfg.modelId) }.getOrNull()
+          geminiOk = fbRes?.ok == true
+          geminiStatus = if (geminiOk) "PASS" else "FAIL"
+          geminiHttp = if (geminiOk) 200 else 502
+          geminiComponent = "GEMINI_AI_ENGINE"
+          geminiMsg = fbRes?.message ?: "Firebase AI Logic check failed."
+          geminiAction = if (geminiOk) "Ready" else "Verify Firebase AI Logic setup or Worker AI secrets."
         } else {
           geminiOk = aiCfg.connectionStatus == "CONNECTED"
           geminiStatus = if (geminiOk) "PASS" else "WARN"
@@ -1845,10 +1896,51 @@ class TradingViewModel(
     updateWatchlistPairs(updated)
   }
   fun updateAiConfig(updated: AiConfig) = viewModelScope.launch {
-    val clean = AutonomousAiAgent.sanitizeSupportedModel(updated.modelId)
-    tradingRepo.updateAiConfig(currentUserId, updated.copy(modelId = clean, endpointHost = "firebase-ai-logic")).onSuccess {
+    val activeProvider = AiProviderCatalog.normalizeMode(preferredAiProviderState.value)
+    val cleanModel = if (activeProvider == AiProviderCatalog.PROVIDER_GEMINI) {
+      AutonomousAiAgent.sanitizeSupportedModel(updated.modelId)
+    } else {
+      updated.modelId.trim()
+    }
+    val host = if (activeProvider == AiProviderCatalog.PROVIDER_GEMINI && AutonomousAiAgent.isFirebaseAiAvailable() && currentBackendUrl().isBlank()) {
+      "firebase-ai-logic"
+    } else {
+      "worker:${activeProvider.lowercase()}"
+    }
+    tradingRepo.updateAiConfig(currentUserId, updated.copy(modelId = cleanModel.ifBlank { AiProviderCatalog.defaultModelFor(activeProvider) }, endpointHost = host)).onSuccess {
       syncEngineConfigToWorker()
-      _actionBanner.value = "AI Agent configuration saved ($clean)."
+      _actionBanner.value = "AI Agent configuration saved ($activeProvider${if (cleanModel.isNotBlank()) " • $cleanModel" else ""})."
+    }
+  }
+
+  fun saveAiGatewayConfig(
+    provider: String,
+    model: String,
+    allowFailover: Boolean,
+    updated: AiConfig
+  ) = viewModelScope.launch {
+    val normProvider = AiProviderCatalog.normalizeMode(provider)
+    val cleanModel = when {
+      model.trim().isBlank() -> ""
+      normProvider == AiProviderCatalog.PROVIDER_GEMINI -> AutonomousAiAgent.sanitizeSupportedModel(model)
+      else -> model.trim()
+    }
+    prefsStore.setPreferredAiGateway(normProvider, cleanModel, allowFailover)
+    val displayModel = cleanModel.ifBlank { AiProviderCatalog.defaultModelFor(normProvider) }
+    val hostLabel = if (normProvider == AiProviderCatalog.PROVIDER_GEMINI && AutonomousAiAgent.isFirebaseAiAvailable() && currentBackendUrl().isBlank()) {
+      "firebase-ai-logic"
+    } else {
+      "worker:${normProvider.lowercase()}"
+    }
+    tradingRepo.updateAiConfig(
+      currentUserId,
+      updated.copy(
+        modelId = displayModel,
+        endpointHost = hostLabel
+      )
+    ).onSuccess {
+      syncEngineConfigToWorker()
+      _actionBanner.value = "AI Gateway saved: $normProvider ($displayModel) • Failover=${if (allowFailover) "ON" else "OFF"}."
     }
   }
   fun syncAllocatedCapitalToRealBinance() = viewModelScope.launch {
@@ -2144,23 +2236,138 @@ class TradingViewModel(
     _isBusy.value = true
     val cfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
     try {
-      if (AutonomousAiAgent.isFirebaseAiAvailable()) {
-        val res = aiAgent.verifyConnectivity(cfg.modelId)
-        tradingRepo.updateAiConfig(currentUserId, cfg.copy(modelId = AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId), endpointHost = "firebase-ai-logic", connectionStatus = if (res.ok) "CONNECTED" else "ERROR", lastLatencyMs = res.latencyMs))
+      val (prefProvider, effModel, allowFailover) = resolveWorkerAiGatewayPrefs(cfg.modelId)
+      val api = NetworkFactory.createBackendApi(currentBackendUrl())
+      if (api != null && (prefProvider != AiProviderCatalog.PROVIDER_GEMINI || !AutonomousAiAgent.isFirebaseAiAvailable())) {
+        val (b, ac) = authTokens()
+        val wRes = api.testAiAgent(b, ac, AiTestRequest(prefProvider, effModel, allowFailover))
+        val provUsed = wRes.providerUsed.ifBlank { prefProvider }
+        val model = wRes.resolvedModel.ifBlank { wRes.modelUsed }.ifBlank { effModel.ifBlank { AiProviderCatalog.defaultModelFor(provUsed) } }
+        val hostLabel = if (provUsed == AiProviderCatalog.PROVIDER_GEMINI) "cloudflare-worker" else "worker:${provUsed.lowercase()}"
+        tradingRepo.updateAiConfig(
+          currentUserId,
+          cfg.copy(
+            modelId = model,
+            endpointHost = hostLabel,
+            connectionStatus = if (wRes.ok) "CONNECTED" else "ERROR",
+            lastLatencyMs = wRes.latencyMs
+          )
+        )
+        runCatching { _aiTelemetryState.value = api.getAiTelemetry(b, ac) }
+        val failoverTag = if (wRes.failoverOccurred) " [failover from ${wRes.requestedProvider}]" else ""
+        val tokTag = wRes.tokenUsage?.takeIf { it.totalTokens > 0 }?.let { " • ${it.totalTokens} tok" }.orEmpty()
+        _actionBanner.value = wRes.message.ifBlank {
+          "Worker AI ${if (wRes.ok) "active" else "failed"}: $provUsed ($model)$failoverTag$tokTag"
+        }
+      } else if (AutonomousAiAgent.isFirebaseAiAvailable()) {
+        val res = aiAgent.verifyConnectivity(effModel.ifBlank { cfg.modelId })
+        tradingRepo.updateAiConfig(
+          currentUserId,
+          cfg.copy(
+            modelId = AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId),
+            endpointHost = "firebase-ai-logic",
+            connectionStatus = if (res.ok) "CONNECTED" else "ERROR",
+            lastLatencyMs = res.latencyMs
+          )
+        )
         _actionBanner.value = res.message
       } else {
-        val api = NetworkFactory.createBackendApi(currentBackendUrl())
-          ?: throw IllegalStateException("AI requires google-services.json OR Cloudflare Worker URL + Worker Access Token + GEMINI_API_KEY in Settings.")
-        val (b, ac) = authTokens()
-        val wRes = api.testAiAgent(b, ac)
-        val model = wRes.modelUsed.ifBlank { AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId) }
-        tradingRepo.updateAiConfig(currentUserId, cfg.copy(modelId = model, endpointHost = "cloudflare-worker", connectionStatus = if (wRes.ok) "CONNECTED" else "ERROR", lastLatencyMs = wRes.latencyMs))
-        _actionBanner.value = wRes.message.ifBlank { "Worker AI ${if (wRes.ok) "active" else "failed"} ($model)" }
+        throw IllegalStateException("Configure Cloudflare Worker URL + Worker Access Token in Settings (with GROQ_API_KEY, OPENROUTER_API_KEY, SAMBANOVA_API_KEY, or GEMINI_API_KEY in Worker Secrets).")
       }
     } catch (e: Exception) {
       tradingRepo.updateAiConfig(currentUserId, cfg.copy(connectionStatus = "ERROR"))
       _actionBanner.value = "AI Agent check failed: ${formatNetworkThrowable(e)}"
     } finally { _isBusy.value = false }
+  }
+
+  fun testAllAiProvidersIndependently() = viewModelScope.launch {
+    _isBusy.value = true
+    try {
+      val api = NetworkFactory.createBackendApi(currentBackendUrl())
+        ?: throw IllegalStateException("Set your Cloudflare Worker HTTPS URL & Token in Settings first.")
+      val (b, ac) = authTokens()
+      val t0 = System.currentTimeMillis()
+      val res = api.testAiProviders(b, ac, TestAiProvidersRequest())
+      recordWorkerSync(t0)
+      _aiProvidersTestState.value = res
+      res.telemetry?.let { _aiTelemetryState.value = it }
+      if (res.anyOk) {
+        val cfg = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
+        val firstOk = res.results.firstOrNull { it.ok }
+        if (firstOk != null) {
+          tradingRepo.updateAiConfig(
+            currentUserId,
+            cfg.copy(
+              connectionStatus = "CONNECTED",
+              lastLatencyMs = firstOk.latencyMs
+            )
+          )
+        }
+      }
+      _actionBanner.value = "AI Providers: ${res.passedCount}/${res.results.size} PASS (${res.configuredCount} secrets configured)"
+    } catch (e: Exception) {
+      _actionBanner.value = "Provider matrix test failed: ${formatNetworkThrowable(e)}"
+    } finally {
+      _isBusy.value = false
+    }
+  }
+
+  fun testSingleAiProvider(provider: String, modelOverride: String? = null) = viewModelScope.launch {
+    _isBusy.value = true
+    try {
+      val norm = AiProviderCatalog.normalizeMode(provider)
+      if (norm == AiProviderCatalog.MODE_AUTO) {
+        testAllAiProvidersIndependently()
+        return@launch
+      }
+      val api = NetworkFactory.createBackendApi(currentBackendUrl())
+        ?: throw IllegalStateException("Set your Cloudflare Worker HTTPS URL & Token in Settings first.")
+      val (b, ac) = authTokens()
+      val t0 = System.currentTimeMillis()
+      val cleanModel = modelOverride?.trim()?.takeIf { it.isNotBlank() }
+      val res = api.testAiProviders(b, ac, TestAiProvidersRequest(provider = norm, modelId = cleanModel))
+      recordWorkerSync(t0)
+      res.telemetry?.let { _aiTelemetryState.value = it }
+
+      val singleResult = res.results.firstOrNull()
+      val existing = _aiProvidersTestState.value
+      if (singleResult != null) {
+        val mergedResults = if (existing == null || existing.results.isEmpty()) {
+          listOf(singleResult)
+        } else {
+          val updatedList = existing.results.map { if (it.provider == singleResult.provider) singleResult else it }
+          if (updatedList.any { it.provider == singleResult.provider }) updatedList else updatedList + singleResult
+        }
+        _aiProvidersTestState.value = res.copy(
+          results = mergedResults,
+          anyOk = mergedResults.any { it.ok },
+          passedCount = mergedResults.count { it.ok },
+          configuredCount = mergedResults.count { it.configured }
+        )
+        _actionBanner.value = if (singleResult.ok) {
+          "${singleResult.provider}: PASS (${singleResult.resolvedModel.ifBlank { singleResult.modelRequested }} • ${singleResult.latencyMs}ms)"
+        } else {
+          "${singleResult.provider} ${singleResult.status}: ${singleResult.error.ifBlank { singleResult.message }}"
+        }
+      }
+    } catch (e: Exception) {
+      _actionBanner.value = "Provider test failed ($provider): ${formatNetworkThrowable(e)}"
+    } finally {
+      _isBusy.value = false
+    }
+  }
+
+  fun refreshAiTelemetry() = viewModelScope.launch {
+    val api = NetworkFactory.createBackendApi(currentBackendUrl()) ?: return@launch
+    runCatching {
+      val (b, ac) = authTokens()
+      val t0 = System.currentTimeMillis()
+      val tel = api.getAiTelemetry(b, ac)
+      recordWorkerSync(t0)
+      _aiTelemetryState.value = tel
+    }.onFailure { e ->
+      _actionBanner.value = "AI telemetry refresh failed: ${formatNetworkThrowable(e)}"
+    }
   }
 
   fun clearAiChat() { _chatHistory.value = emptyList(); _aiStreamState.value = AiStreamState.Idle }
@@ -2179,18 +2386,10 @@ class TradingViewModel(
         val futMargin = realBinanceFreeUsdt.value
         val ctxLev = if (tradingCfg.noLeverageMode) "1x (No Leverage)" else "${tradingCfg.futuresLeverage}x"
         val ctx = "Mode=${tradingCfg.tradingMode}, Market=USD-M FUTURES ($ctxLev ${tradingCfg.futuresMarginType}), Engine=${engine.status}, Capital=${tradingCfg.allocatedCapitalUsdt}, UsedMargin=${engine.allocatedUsedUsdt}, RealFuturesMargin=$futMargin, Focus=${snap?.symbol ?: selectedSymbol.value}, Price=${snap?.lastPrice ?: 0.0}, RSI=${snap?.rsi14?.let { "%.1f".format(it) } ?: "--"}, ADX=${snap?.adx14?.let { "%.1f".format(it) } ?: "--"}, VWAP=${snap?.vwap?.let { formatCryptoPrice(it) } ?: "--"}, Funding=${funding?.let { "%.4f%%".format(it) } ?: "--"}, Bias=${snap?.trendBias ?: "--"}, Regime=${snap?.setupRegime ?: "--"}"
-        if (AutonomousAiAgent.isFirebaseAiAvailable()) {
-          var lastModel = AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId); var lastText = ""
-          aiAgent.streamAnalystQuery(cleanQ, ctx, prev, cfg.modelId).collect { (m, txt) ->
-            lastModel = m; lastText = txt; _aiStreamState.value = AiStreamState.Streaming(m, txt)
-          }
-          if (lastText.isNotBlank()) {
-            _chatHistory.value = _chatHistory.value + AgentChatMessage("a-${System.currentTimeMillis()}", false, lastText, lastModel)
-            _aiStreamState.value = AiStreamState.Success(lastModel, lastText)
-          } else _aiStreamState.value = AiStreamState.Error("Empty response.")
-        } else {
-          val api = NetworkFactory.createBackendApi(currentBackendUrl())
-            ?: throw IllegalStateException("AI Chat requires google-services.json OR Cloudflare Worker URL + Worker Access Token + GEMINI_API_KEY in Settings.")
+
+        val (prefProvider, effModel, allowFailover) = resolveWorkerAiGatewayPrefs(cfg.modelId)
+        val api = NetworkFactory.createBackendApi(currentBackendUrl())
+        if (api != null && (prefProvider != AiProviderCatalog.PROVIDER_GEMINI || !AutonomousAiAgent.isFirebaseAiAvailable())) {
           val (b, ac) = authTokens()
           val res = api.chatWithAi(
             b,
@@ -2199,16 +2398,36 @@ class TradingViewModel(
               question = cleanQ,
               contextSummary = ctx,
               history = prev.takeLast(8).map { AiChatHistoryItemDto(it.isUser, it.text) },
-              modelId = cfg.modelId
+              modelId = effModel,
+              preferredProvider = prefProvider,
+              allowProviderFailover = allowFailover
             )
           )
+          runCatching { _aiTelemetryState.value = api.getAiTelemetry(b, ac) }
           if (res.text.isNotBlank()) {
-            val model = res.modelUsed.ifBlank { AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId) }
-            _chatHistory.value = _chatHistory.value + AgentChatMessage("a-${System.currentTimeMillis()}", false, res.text, model)
-            _aiStreamState.value = AiStreamState.Success(model, res.text)
+            val provUsed = res.providerUsed.ifBlank { prefProvider }
+            val resolved = res.resolvedModel.ifBlank { res.modelUsed }.ifBlank { effModel }
+            val label = buildString {
+              append(provUsed)
+              if (resolved.isNotBlank()) append(":$resolved")
+              if (res.failoverOccurred) append(" [failover]")
+            }
+            _chatHistory.value = _chatHistory.value + AgentChatMessage("a-${System.currentTimeMillis()}", false, res.text, label)
+            _aiStreamState.value = AiStreamState.Success(label, res.text)
           } else {
-            _aiStreamState.value = AiStreamState.Error("Empty response from Worker AI.")
+            _aiStreamState.value = AiStreamState.Error("Empty response from Worker AI Gateway.")
           }
+        } else if (AutonomousAiAgent.isFirebaseAiAvailable()) {
+          var lastModel = AutonomousAiAgent.sanitizeSupportedModel(cfg.modelId); var lastText = ""
+          aiAgent.streamAnalystQuery(cleanQ, ctx, prev, cfg.modelId).collect { (m, txt) ->
+            lastModel = m; lastText = txt; _aiStreamState.value = AiStreamState.Streaming(m, txt)
+          }
+          if (lastText.isNotBlank()) {
+            _chatHistory.value = _chatHistory.value + AgentChatMessage("a-${System.currentTimeMillis()}", false, lastText, "GEMINI:$lastModel")
+            _aiStreamState.value = AiStreamState.Success("GEMINI:$lastModel", lastText)
+          } else _aiStreamState.value = AiStreamState.Error("Empty response.")
+        } else {
+          throw IllegalStateException("AI Chat requires Cloudflare Worker URL + Worker Access Token in Settings (with GROQ_API_KEY / OPENROUTER_API_KEY / SAMBANOVA_API_KEY / GEMINI_API_KEY) OR Firebase AI.")
         }
       } catch (e: CancellationException) { throw e } catch (e: Exception) { _aiStreamState.value = AiStreamState.Error(formatNetworkThrowable(e)) }
     }
@@ -2685,20 +2904,25 @@ class TradingViewModel(
       if (refreshRes.isFailure && tickersState.value.isEmpty()) {
         throw refreshRes.exceptionOrNull() ?: IllegalStateException("Unable to reach Binance market feed.")
       }
+      val (startPrefProvider, startEffModel, startFailover) = resolveWorkerAiGatewayPrefs(aiCfg.modelId)
       val aiModelLabel: String
-      if (hasFirebaseAi) {
+      if (hasWorkerPath && (!hasFirebaseAi || startPrefProvider != AiProviderCatalog.PROVIDER_GEMINI)) {
+        val (b, ac) = authTokens()
+        val wHealth = withTimeout(10_000L) {
+          api!!.testAiAgent(b, ac, AiTestRequest(startPrefProvider, startEffModel, startFailover))
+        }
+        if (!wHealth.ok) {
+          throw IllegalStateException(wHealth.message.ifBlank { "Cloudflare Worker AI Gateway check failed ($startPrefProvider). Verify provider API keys in Worker Secrets." })
+        }
+        val provUsed = wHealth.providerUsed.ifBlank { startPrefProvider }
+        val cleanModel = wHealth.resolvedModel.ifBlank { wHealth.modelUsed }.ifBlank { startEffModel.ifBlank { AiProviderCatalog.defaultModelFor(provUsed) } }
+        val hostLabel = if (provUsed == AiProviderCatalog.PROVIDER_GEMINI) "cloudflare-worker" else "worker:${provUsed.lowercase()}"
+        tradingRepo.updateAiConfig(currentUserId, aiCfg.copy(modelId = cleanModel, endpointHost = hostLabel, connectionStatus = "CONNECTED", lastLatencyMs = wHealth.latencyMs))
+        aiModelLabel = "$provUsed:$cleanModel"
+      } else {
         val aiHealth = withTimeout(10_000L) { aiAgent.verifyConnectivity(aiCfg.modelId) }
         tradingRepo.updateAiConfig(currentUserId, aiCfg.copy(modelId = AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId), connectionStatus = if (aiHealth.ok) "CONNECTED" else "ERROR", lastLatencyMs = aiHealth.latencyMs))
         aiModelLabel = aiHealth.modelUsed
-      } else {
-        val (b, ac) = authTokens()
-        val wHealth = withTimeout(10_000L) { api!!.testAiAgent(b, ac) }
-        if (!wHealth.ok) {
-          throw IllegalStateException(wHealth.message.ifBlank { "Cloudflare Worker Gemini AI check failed. Verify GEMINI_API_KEY in Worker Secrets." })
-        }
-        val cleanModel = wHealth.modelUsed.ifBlank { AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId) }
-        tradingRepo.updateAiConfig(currentUserId, aiCfg.copy(modelId = cleanModel, endpointHost = "cloudflare-worker", connectionStatus = "CONNECTED", lastLatencyMs = wHealth.latencyMs))
-        aiModelLabel = cleanModel
       }
       val activeMsg = "Direct Device + ${if (hasFirebaseAi) "Firebase" else "Worker"} AI Engine active in ${refreshedCfg.tradingMode} ($aiModelLabel)."
       tradingRepo.updateEngineState(currentUserId, "RUNNING", refreshedCfg.tradingMode, eng.allocatedUsedUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount, eng.cycleCount, activeMsg)
@@ -2889,6 +3113,7 @@ class TradingViewModel(
       val workerScanResult = if (api != null) {
         val (b, ac) = authTokens()
         val aiCfgReq = (aiConfigState.value as? UiState.Success)?.data ?: AiConfig(userId = currentUserId)
+        val (reqProvider, reqModel, reqFailover) = resolveWorkerAiGatewayPrefs(aiCfgReq.modelId)
         val liveOpenSyms = (openPos.map { it.symbol } + _futuresAccount.value?.positions?.filter { abs(it.positionAmt) > 0.0 }?.map { it.symbol }.orEmpty()).distinct()
         val baseReq = AnalyzeMarketsRequest(
           symbols = cleanWatchlist.take(15),
@@ -2923,7 +3148,9 @@ class TradingViewModel(
           noLeverageMode = cfg.noLeverageMode,
           availableUsdt = if (cfg.tradingMode != "PAPER") liveAvailBalance else cfg.allocatedCapitalUsdt,
           symbolFilters = deviceFilterDtos,
-          modelId = aiCfgReq.modelId
+          modelId = reqModel,
+          preferredProvider = reqProvider,
+          allowProviderFailover = reqFailover
         )
         runCatching {
           val t0 = System.currentTimeMillis()
@@ -3045,6 +3272,23 @@ class TradingViewModel(
   ) {
     val b = bearerToken
     val ac = appCheckToken
+        if (res.providerUsed.isNotBlank()) {
+          val usedLabel = buildString {
+            append(res.providerUsed)
+            val resolved = res.resolvedModel.ifBlank { res.modelUsed }
+            if (resolved.isNotBlank()) append(":$resolved")
+          }
+          val tokDetail = res.tokenUsage?.takeIf { it.totalTokens > 0 }?.let { " • ${it.totalTokens} tok" }.orEmpty()
+          val failoverDetail = if (res.failoverOccurred) " • Failover from ${res.requestedProvider}" else ""
+          emitLiveEvent(
+            "AI_GATEWAY",
+            "AI Gateway: $usedLabel",
+            "Requested=${res.requestedProvider}${if (res.requestedModel.isNotBlank()) " (${res.requestedModel})" else ""}$failoverDetail$tokDetail",
+            "",
+            true
+          )
+        }
+        runCatching { _aiTelemetryState.value = api.getAiTelemetry(b, ac) }
         res.stageLogs.forEach { st ->
           emitLiveEvent(
             "STAGE_${st.stage}",
@@ -4526,6 +4770,7 @@ class TradingViewModel(
           scaled.compress(Bitmap.CompressFormat.JPEG, 85, baos)
           Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
         }
+        val (visionProvider, _, visionFailover) = resolveWorkerAiGatewayPrefs(aiCfg.modelId)
         val wRes = api.analyzeChartVision(
           b,
           ac,
@@ -4536,7 +4781,9 @@ class TradingViewModel(
             liveTickerContext = ctx,
             minConfidence = aiCfg.minConfidence,
             minRiskRewardRatio = tCfg.minRiskRewardRatio,
-            modelId = aiCfg.modelId
+            modelId = if (visionProvider == AiProviderCatalog.PROVIDER_GEMINI) AutonomousAiAgent.sanitizeSupportedModel(aiCfg.modelId) else "",
+            preferredProvider = visionProvider,
+            allowProviderFailover = visionFailover
           )
         )
         val v = wRes.vision

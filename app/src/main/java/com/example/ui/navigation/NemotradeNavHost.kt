@@ -222,6 +222,11 @@ private fun AuthenticatedAppShell(
   val keepTrackingEnabled by vm.keepTrackingEnabledState.collectAsStateWithLifecycle()
   val scanAllMarkets by vm.scanAllMarketsState.collectAsStateWithLifecycle()
   val scannerCategory by vm.scannerCategoryState.collectAsStateWithLifecycle()
+  val preferredAiProvider by vm.preferredAiProviderState.collectAsStateWithLifecycle()
+  val preferredAiModel by vm.preferredAiModelState.collectAsStateWithLifecycle()
+  val allowAiFailover by vm.allowAiFailoverState.collectAsStateWithLifecycle()
+  val aiProvidersTest by vm.aiProvidersTestState.collectAsStateWithLifecycle()
+  val aiTelemetry by vm.aiTelemetryState.collectAsStateWithLifecycle()
   val selfDiagnosis by vm.selfDiagnosisState.collectAsStateWithLifecycle()
   val performanceSummary by vm.performanceSummaryState.collectAsStateWithLifecycle()
   val liveEnginePhase by vm.liveEnginePhase.collectAsStateWithLifecycle()
@@ -630,6 +635,10 @@ private fun AuthenticatedAppShell(
                         selfDiagnosis = selfDiagnosis,
                         eligibilityReport = eligibilityReport,
                         rankedSelection = rankedSelection,
+                        preferredProvider = preferredAiProvider,
+                        preferredModel = preferredAiModel,
+                        allowProviderFailover = allowAiFailover,
+                        aiTelemetry = aiTelemetry,
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
                         onCheckEligibility = { vm.checkOrderEligibilityNow() },
                         onFixDiagnosis = ::handleDiagnosisAction,
@@ -767,10 +776,21 @@ private fun AuthenticatedAppShell(
                     composable("ai_config") {
                       AiAgentConfigScreen(
                         aiConfig = aiConfig,
+                        preferredProvider = preferredAiProvider,
+                        preferredModel = preferredAiModel,
+                        allowProviderFailover = allowAiFailover,
+                        providersTestResult = aiProvidersTest,
+                        aiTelemetry = aiTelemetry,
                         isBusy = isBusy,
                         strings = strings,
                         onSaveAiConfig = { updated -> vm.updateAiConfig(updated) },
-                        onTestConnection = { vm.testAiAgentConnectivity() }
+                        onSaveAiGatewayConfig = { prov, mod, failover, updated ->
+                          vm.saveAiGatewayConfig(prov, mod, failover, updated)
+                        },
+                        onTestConnection = { vm.testAiAgentConnectivity() },
+                        onTestAllProviders = { vm.testAllAiProvidersIndependently() },
+                        onTestSingleProvider = { prov, mod -> vm.testSingleAiProvider(prov, mod) },
+                        onRefreshTelemetry = { vm.refreshAiTelemetry() }
                       )
                     }
                     composable("capital") {

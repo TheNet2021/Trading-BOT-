@@ -483,6 +483,52 @@ export class GeminiAgentClient {
     }
   }
 
+  async chatWithContextStrictOrFailover(
+    systemPrompt: string,
+    userPrompt: string,
+    temperature: number,
+    maxOutputTokens: number,
+    responseMimeType: string | undefined,
+    history: Array<{ isUser: boolean; text: string }> = [],
+    opts: { deadlineMs?: number; signal?: AbortSignal; allowModelFailover?: boolean } = {}
+  ): Promise<{ text: string; modelUsed: string; latencyMs: number }> {
+    if (!this.apiKey) {
+      throw new Error("Server GEMINI_API_KEY secret is not configured on Cloudflare Worker.");
+    }
+    const historyContents = history
+      .filter((h) => h.text && h.text.trim().length > 0)
+      .slice(-8)
+      .map((h) => ({
+        role: (h.isUser ? "user" : "model") as "user" | "model",
+        parts: [{ text: h.text.slice(0, 2000) }],
+      }));
+    if (opts.allowModelFailover === false) {
+      const start = Date.now();
+      const res = await this.callGenerateContent(
+        this.primaryModel,
+        systemPrompt,
+        [{ text: userPrompt }],
+        temperature,
+        maxOutputTokens,
+        opts.deadlineMs ?? 9_500,
+        responseMimeType,
+        historyContents,
+        opts.signal,
+        false
+      );
+      return { text: res.text, modelUsed: this.primaryModel, latencyMs: Date.now() - start };
+    }
+    return this.runWithFailover(
+      systemPrompt,
+      userPrompt,
+      temperature,
+      maxOutputTokens,
+      responseMimeType,
+      historyContents,
+      { deadlineMs: opts.deadlineMs, signal: opts.signal }
+    );
+  }
+
   async chatWithContext(
     question: string,
     contextSummary: string,

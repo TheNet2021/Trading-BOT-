@@ -53,12 +53,14 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AiConfig
 import com.example.data.model.AiDecisionLog
 import com.example.data.model.EngineState
+import com.example.data.remote.AiTelemetryResponse
 import com.example.data.remote.EligibilityReportDto
 import com.example.data.remote.RankedSelectionReportDto
 import com.example.data.repository.FundingRateItem
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import com.example.domain.AgentChatMessage
+import com.example.domain.AiProviderCatalog
 import com.example.domain.AppStrings
 import com.example.domain.IndicatorSnapshot
 import com.example.domain.LiveEngineEvent
@@ -112,6 +114,10 @@ fun AiCenterScreen(
   selfDiagnosis: SelfDiagnosisUiModel? = null,
   eligibilityReport: EligibilityReportDto? = null,
   rankedSelection: RankedSelectionReportDto? = null,
+  preferredProvider: String = AiProviderCatalog.MODE_AUTO,
+  preferredModel: String = "",
+  allowProviderFailover: Boolean = true,
+  aiTelemetry: AiTelemetryResponse? = null,
   onAnalyzeNow: () -> Unit,
   onCheckEligibility: () -> Unit = {},
   onFixDiagnosis: ((SelfDiagnosisUiModel) -> Unit)? = null,
@@ -145,12 +151,24 @@ fun AiCenterScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
+            val activeOpt = AiProviderCatalog.findOption(preferredProvider)
+            val modelLabel = preferredModel.ifBlank { aiConfig.modelId }.ifBlank { activeOpt.defaultModel.ifBlank { "Priority Chain" } }
+            val failoverText = if (allowProviderFailover) "Failover ON" else "Pinned"
             Text(strings.screenAiAgent, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
             Text(
-              "Gemini Quant Engine (${aiConfig.modelId}) • ${aiConfig.connectionStatus}",
+              "AI Gateway: ${activeOpt.shortLabel} ($modelLabel) • $failoverText • ${aiConfig.connectionStatus}",
               style = MaterialTheme.typography.labelSmall,
               color = ElectricBlue
             )
+            if (aiTelemetry != null) {
+              val configuredSecrets = aiTelemetry.providers.values.count { it.configured }
+              val totalTok = aiTelemetry.providers.values.sumOf { it.totalTokens }
+              Text(
+                "Providers Ready: $configuredSecrets/4 • Gateway Usage: $totalTok tok",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted
+              )
+            }
           }
           Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(
@@ -159,7 +177,10 @@ fun AiCenterScreen(
             ) {
               Icon(Icons.Default.Analytics, contentDescription = strings.screenAiPerformance, tint = ProfitEmerald)
             }
-            IconButton(onClick = onOpenConfig) {
+            IconButton(
+              onClick = onOpenConfig,
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("ai_open_config_button")
+            ) {
               Icon(Icons.Default.Settings, contentDescription = "AI Config", tint = ElectricBlue)
             }
           }

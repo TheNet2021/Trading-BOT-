@@ -145,6 +145,9 @@ class AppPreferencesStore(context: Context) {
   private val keyKeepTrackingEnabled = booleanPreferencesKey("keep_tracking_enabled")
   private val keyScanAllMarkets = booleanPreferencesKey("scan_all_markets")
   private val keyScannerCategory = stringPreferencesKey("scanner_category")
+  private val keyPreferredAiProvider = stringPreferencesKey("preferred_ai_provider")
+  private val keyPreferredAiModel = stringPreferencesKey("preferred_ai_model")
+  private val keyAllowAiFailover = booleanPreferencesKey("allow_ai_failover")
   private val keyWidgetOrder = stringPreferencesKey("dashboard_widget_order")
   private val keyHiddenWidgets = stringPreferencesKey("dashboard_hidden_widgets")
 
@@ -161,6 +164,15 @@ class AppPreferencesStore(context: Context) {
     val explicit = prefs[keyScannerCategory]
     if (!explicit.isNullOrBlank()) explicit
     else if (prefs[keyScanAllMarkets] == true) "ALL" else "FAV"
+  }
+  val preferredAiProviderFlow: Flow<String> = appContext.dataStore.data.map {
+    it[keyPreferredAiProvider]?.ifBlank { "AUTO" } ?: "AUTO"
+  }
+  val preferredAiModelFlow: Flow<String> = appContext.dataStore.data.map {
+    it[keyPreferredAiModel] ?: ""
+  }
+  val allowAiFailoverFlow: Flow<Boolean> = appContext.dataStore.data.map {
+    it[keyAllowAiFailover] ?: true
   }
 
   val widgetOrderFlow: Flow<List<String>> = appContext.dataStore.data.map { prefs ->
@@ -232,5 +244,17 @@ class AppPreferencesStore(context: Context) {
 
   suspend fun setHiddenWidgets(hidden: Set<String>) {
     appContext.dataStore.edit { it[keyHiddenWidgets] = hidden.joinToString(",") }
+  }
+
+  suspend fun setPreferredAiGateway(provider: String, model: String, allowFailover: Boolean) {
+    val norm = when (provider.trim().uppercase()) {
+      "GROQ", "OPENROUTER", "SAMBANOVA", "GEMINI" -> provider.trim().uppercase()
+      else -> "AUTO"
+    }
+    appContext.dataStore.edit {
+      it[keyPreferredAiProvider] = norm
+      it[keyPreferredAiModel] = model.trim().take(120)
+      it[keyAllowAiFailover] = allowFailover
+    }
   }
 }

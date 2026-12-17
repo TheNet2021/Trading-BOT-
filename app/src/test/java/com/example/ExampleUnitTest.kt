@@ -9,6 +9,10 @@ import com.example.data.model.SpotPosition
 import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.model.TradingStrategy
+import com.example.data.remote.AiChatResponse
+import com.example.data.remote.AiProvidersTestResponse
+import com.example.data.remote.AiTelemetryResponse
+import com.example.data.remote.AnalyzeMarketsResponse
 import com.example.data.remote.DirectBinanceFuturesClient
 import com.example.data.remote.EligibilityReportDto
 import com.example.data.remote.NetworkFactory
@@ -16,9 +20,12 @@ import com.example.data.remote.RankedCandidateDto
 import com.example.data.remote.RankedSelectionReportDto
 import com.example.data.remote.WorkerPerformanceTradeDto
 import com.example.data.repository.BinanceStreamParser
+import com.example.domain.AiProviderCatalog
 import com.example.domain.AutonomousAiAgent
 import com.example.domain.CandleBar
 import com.example.domain.DeterministicRiskValidator
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import com.example.domain.IndicatorSnapshot
 import com.example.domain.KeepTrackingAction
 import com.example.domain.PerformanceAnalyticsCalculator
@@ -1752,6 +1759,179 @@ class ExampleUnitTest {
     )
     assertEquals("WATCHLIST_EMPTY", wlDiag.errorCode)
     assertEquals("SCANNER", wlDiag.source)
+  }
+
+  @Test
+  fun `ai provider catalog normalizes providers, defaults, vision capabilities, and exposes no secrets`() {
+    assertEquals(AiProviderCatalog.MODE_AUTO, AiProviderCatalog.normalizeMode(null))
+    assertEquals(AiProviderCatalog.MODE_AUTO, AiProviderCatalog.normalizeMode("auto"))
+    assertEquals(AiProviderCatalog.PROVIDER_GROQ, AiProviderCatalog.normalizeMode("groq"))
+    assertEquals(AiProviderCatalog.PROVIDER_OPENROUTER, AiProviderCatalog.normalizeMode("openrouter"))
+    assertEquals(AiProviderCatalog.PROVIDER_SAMBANOVA, AiProviderCatalog.normalizeMode("samba-nova"))
+    assertEquals(AiProviderCatalog.PROVIDER_GEMINI, AiProviderCatalog.normalizeMode("google"))
+
+    assertEquals("openai/gpt-oss-120b", AiProviderCatalog.defaultModelFor("GROQ"))
+    assertEquals("openrouter/free", AiProviderCatalog.defaultModelFor("OPENROUTER"))
+    assertEquals("gpt-oss-120b", AiProviderCatalog.defaultModelFor("SAMBANOVA"))
+    assertEquals("gemini-4-hydrogen", AiProviderCatalog.defaultModelFor("GEMINI"))
+
+    assertFalse(AiProviderCatalog.findOption("GROQ").supportsVision)
+    assertFalse(AiProviderCatalog.findOption("OPENROUTER").supportsVision)
+    assertFalse(AiProviderCatalog.findOption("SAMBANOVA").supportsVision)
+    assertTrue(AiProviderCatalog.findOption("GEMINI").supportsVision)
+
+    // Ensure no API keys are embedded anywhere in provider catalog metadata
+    AiProviderCatalog.OPTIONS.forEach { opt ->
+      assertFalse(opt.subtitle.contains("gsk_"))
+      assertFalse(opt.subtitle.contains("sk-or-"))
+      assertFalse(opt.subtitle.contains("AIza"))
+    }
+  }
+
+  @Test
+  fun `moshi deserializes multi-provider test matrix, telemetry, chat, and analyze-now gateway metadata`() {
+    val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+
+    val testMatrixJson = """
+      {
+        "results": [
+          {
+            "provider": "GROQ",
+            "displayName": "Groq — GPT-OSS-120B",
+            "configured": true,
+            "ok": true,
+            "status": "PASS",
+            "modelRequested": "openai/gpt-oss-120b",
+            "resolvedModel": "openai/gpt-oss-120b",
+            "httpStatus": 200,
+            "latencyMs": 312,
+            "tokenUsage": { "promptTokens": 24, "completionTokens": 12, "totalTokens": 36 },
+            "remainingRequests": 28,
+            "remainingTokens": 5900,
+            "cooldownUntilMs": 0,
+            "message": "PASS (READY)",
+            "error": ""
+          },
+          {
+            "provider": "OPENROUTER",
+            "displayName": "OpenRouter — Free Models Router",
+            "configured": false,
+            "ok": false,
+            "status": "UNCONFIGURED",
+            "modelRequested": "openrouter/free",
+            "resolvedModel": "openrouter/free",
+            "httpStatus": 0,
+            "latencyMs": 0,
+            "tokenUsage": { "promptTokens": 0, "completionTokens": 0, "totalTokens": 0 },
+            "message": "Configure OPENROUTER_API_KEY",
+            "error": "Missing secret"
+          }
+        ],
+        "anyOk": true,
+        "passedCount": 1,
+        "configuredCount": 1,
+        "testedAtMs": 1700000005000
+      }
+    """.trimIndent()
+
+    val matrix = moshi.adapter(AiProvidersTestResponse::class.java).fromJson(testMatrixJson)
+    assertNotNull(matrix)
+    assertEquals(1, matrix!!.passedCount)
+    assertEquals(2, matrix.results.size)
+    assertEquals("GROQ", matrix.results[0].provider)
+    assertEquals(36, matrix.results[0].tokenUsage.totalTokens)
+    assertEquals(28, matrix.results[0].remainingRequests)
+    assertEquals("UNCONFIGURED", matrix.results[1].status)
+
+    val telemetryJson = """
+      {
+        "userId": "worker_owner",
+        "providers": {
+          "SAMBANOVA": {
+            "provider": "SAMBANOVA",
+            "displayName": "SambaNova — GPT-OSS-120B",
+            "defaultModel": "gpt-oss-120b",
+            "configured": true,
+            "requestsTotal": 4,
+            "successTotal": 4,
+            "failureTotal": 0,
+            "promptTokens": 200,
+            "completionTokens": 80,
+            "totalTokens": 280,
+            "lastLatencyMs": 420,
+            "lastHttpStatus": 200,
+            "lastResolvedModel": "gpt-oss-120b",
+            "cooldownUntilMs": 0,
+            "remainingRequests": 50,
+            "remainingTokens": 9000,
+            "lastError": ""
+          }
+        },
+        "recentAttempts": [
+          {
+            "provider": "SAMBANOVA",
+            "model": "gpt-oss-120b",
+            "resolvedModel": "gpt-oss-120b",
+            "ok": true,
+            "httpStatus": 200,
+            "latencyMs": 420,
+            "promptTokens": 50,
+            "completionTokens": 20,
+            "totalTokens": 70,
+            "rateLimited": false,
+            "cooldownAppliedMs": 0,
+            "error": "",
+            "timestampMs": 1700000006000
+          }
+        ],
+        "updatedAtMs": 1700000006000
+      }
+    """.trimIndent()
+    val telemetry = moshi.adapter(AiTelemetryResponse::class.java).fromJson(telemetryJson)
+    assertNotNull(telemetry)
+    assertEquals(280, telemetry!!.providers["SAMBANOVA"]!!.totalTokens)
+    assertEquals(1, telemetry.recentAttempts.size)
+
+    val chatJson = """
+      {
+        "text": "TRXUSDT 1x LONG above VWAP",
+        "modelUsed": "openrouter/free",
+        "resolvedModel": "qwen/qwen3-coder:free",
+        "providerUsed": "OPENROUTER",
+        "requestedProvider": "AUTO",
+        "failoverOccurred": true,
+        "latencyMs": 610,
+        "tokenUsage": { "promptTokens": 80, "completionTokens": 40, "totalTokens": 120 },
+        "attempts": []
+      }
+    """.trimIndent()
+    val chat = moshi.adapter(AiChatResponse::class.java).fromJson(chatJson)
+    assertNotNull(chat)
+    assertEquals("OPENROUTER", chat!!.providerUsed)
+    assertEquals("qwen/qwen3-coder:free", chat.resolvedModel)
+    assertTrue(chat.failoverOccurred)
+    assertEquals(120, chat.tokenUsage?.totalTokens)
+
+    val analyzeJson = """
+      {
+        "approved": false,
+        "reason": "Balance below minimum",
+        "modelUsed": "GROQ:openai/gpt-oss-120b",
+        "providerUsed": "GROQ",
+        "requestedProvider": "GROQ",
+        "requestedModel": "openai/gpt-oss-120b",
+        "resolvedModel": "openai/gpt-oss-120b",
+        "failoverOccurred": false,
+        "tokenUsage": { "promptTokens": 300, "completionTokens": 90, "totalTokens": 390 },
+        "aiAttempts": []
+      }
+    """.trimIndent()
+    val analyze = moshi.adapter(AnalyzeMarketsResponse::class.java).fromJson(analyzeJson)
+    assertNotNull(analyze)
+    assertEquals("GROQ", analyze!!.providerUsed)
+    assertEquals("openai/gpt-oss-120b", analyze.resolvedModel)
+    assertFalse(analyze.failoverOccurred)
+    assertEquals(390, analyze.tokenUsage?.totalTokens)
   }
 }
 

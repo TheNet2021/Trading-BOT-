@@ -94,6 +94,100 @@ data class AgentChatMessage(
   val timestampMs: Long = System.currentTimeMillis()
 )
 
+data class AiProviderOption(
+  val id: String,
+  val shortLabel: String,
+  val displayName: String,
+  val subtitle: String,
+  val defaultModel: String,
+  val availableModels: List<String>,
+  val supportsVision: Boolean
+)
+
+object AiProviderCatalog {
+  const val MODE_AUTO = "AUTO"
+  const val PROVIDER_GROQ = "GROQ"
+  const val PROVIDER_OPENROUTER = "OPENROUTER"
+  const val PROVIDER_SAMBANOVA = "SAMBANOVA"
+  const val PROVIDER_GEMINI = "GEMINI"
+
+  val OPTIONS: List<AiProviderOption> = listOf(
+    AiProviderOption(
+      id = MODE_AUTO,
+      shortLabel = "Auto",
+      displayName = "Auto Gateway",
+      subtitle = "Groq -> OpenRouter -> SambaNova -> Gemini",
+      defaultModel = "",
+      availableModels = emptyList(),
+      supportsVision = true
+    ),
+    AiProviderOption(
+      id = PROVIDER_GROQ,
+      shortLabel = "Groq",
+      displayName = "Groq — GPT-OSS-120B",
+      subtitle = "Primary • Worker secret GROQ_API_KEY",
+      defaultModel = "openai/gpt-oss-120b",
+      availableModels = listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b"),
+      supportsVision = false
+    ),
+    AiProviderOption(
+      id = PROVIDER_OPENROUTER,
+      shortLabel = "OpenRouter",
+      displayName = "OpenRouter — Free Router",
+      subtitle = "Secondary • Worker secret OPENROUTER_API_KEY",
+      defaultModel = "openrouter/free",
+      availableModels = listOf("openrouter/free", "openai/gpt-oss-120b:free"),
+      supportsVision = false
+    ),
+    AiProviderOption(
+      id = PROVIDER_SAMBANOVA,
+      shortLabel = "SambaNova",
+      displayName = "SambaNova — GPT-OSS-120B",
+      subtitle = "Fallback • Worker secret SAMBANOVA_API_KEY",
+      defaultModel = "gpt-oss-120b",
+      availableModels = listOf("gpt-oss-120b"),
+      supportsVision = false
+    ),
+    AiProviderOption(
+      id = PROVIDER_GEMINI,
+      shortLabel = "Gemini",
+      displayName = "Google Gemini AI",
+      subtitle = "Preserved + Vision • Worker secret GEMINI_API_KEY",
+      defaultModel = "gemini-4-hydrogen",
+      availableModels = listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon"),
+      supportsVision = true
+    )
+  )
+
+  fun normalizeMode(raw: String?): String {
+    return when (raw?.trim()?.uppercase()) {
+      PROVIDER_GROQ -> PROVIDER_GROQ
+      PROVIDER_OPENROUTER -> PROVIDER_OPENROUTER
+      PROVIDER_SAMBANOVA, "SAMBA_NOVA", "SAMBA-NOVA" -> PROVIDER_SAMBANOVA
+      PROVIDER_GEMINI, "GOOGLE" -> PROVIDER_GEMINI
+      else -> MODE_AUTO
+    }
+  }
+
+  fun findOption(providerId: String?): AiProviderOption {
+    val norm = normalizeMode(providerId)
+    return OPTIONS.firstOrNull { it.id == norm } ?: OPTIONS.first()
+  }
+
+  fun defaultModelFor(providerId: String?): String {
+    val norm = normalizeMode(providerId)
+    return when (norm) {
+      PROVIDER_GROQ -> "openai/gpt-oss-120b"
+      PROVIDER_OPENROUTER -> "openrouter/free"
+      PROVIDER_SAMBANOVA -> "gpt-oss-120b"
+      PROVIDER_GEMINI -> "gemini-4-hydrogen"
+      else -> "openai/gpt-oss-120b"
+    }
+  }
+
+  fun modelsFor(providerId: String?): List<String> = findOption(providerId).availableModels
+}
+
 class AutonomousAiAgent {
   companion object {
     private const val TAG = "AutonomousAiAgent"

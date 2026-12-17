@@ -61,10 +61,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.example.data.model.AiConfig
 import com.example.data.model.BinanceStatus
+import com.example.data.remote.AiProviderTestResultDto
+import com.example.data.remote.AiProvidersTestResponse
+import com.example.data.remote.AiTelemetryResponse
 import com.example.data.remote.BinanceBalanceDto
 import com.example.data.remote.BinanceDiagnosticsResponse
+import com.example.domain.AiProviderCatalog
 import com.example.domain.AppStrings
 import com.example.domain.AutonomousAiAgent
 import com.example.ui.components.MetricKeyValueRow
@@ -478,21 +487,66 @@ fun BinanceConnectionScreen(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AiAgentConfigScreen(
   aiConfig: AiConfig,
+  preferredProvider: String = AiProviderCatalog.MODE_AUTO,
+  preferredModel: String = "",
+  allowProviderFailover: Boolean = true,
+  providersTestResult: AiProvidersTestResponse? = null,
+  aiTelemetry: AiTelemetryResponse? = null,
   isBusy: Boolean,
   strings: AppStrings,
   onSaveAiConfig: (AiConfig) -> Unit,
-  onTestConnection: () -> Unit
+  onSaveAiGatewayConfig: (provider: String, model: String, allowFailover: Boolean, updated: AiConfig) -> Unit = { _, _, _, cfg -> onSaveAiConfig(cfg) },
+  onTestConnection: () -> Unit,
+  onTestAllProviders: () -> Unit = {},
+  onTestSingleProvider: (provider: String, modelOverride: String?) -> Unit = { _, _ -> },
+  onRefreshTelemetry: () -> Unit = {}
 ) {
-  var modelId by remember(aiConfig.modelId) {
-    mutableStateOf(AutonomousAiAgent.sanitizeSupportedModel(aiConfig.modelId))
+  var selectedProvider by remember(preferredProvider) {
+    mutableStateOf(AiProviderCatalog.normalizeMode(preferredProvider))
   }
+  var modelId by remember(preferredProvider, preferredModel, aiConfig.modelId) {
+    mutableStateOf(
+      when {
+        preferredModel.isNotBlank() -> preferredModel
+        selectedProvider == AiProviderCatalog.MODE_AUTO -> ""
+        selectedProvider == AiProviderCatalog.PROVIDER_GEMINI -> AutonomousAiAgent.sanitizeSupportedModel(aiConfig.modelId)
+        else -> AiProviderCatalog.defaultModelFor(selectedProvider)
+      }
+    )
+  }
+  var allowFailover by remember(allowProviderFailover) { mutableStateOf(allowProviderFailover) }
   var temperature by remember(aiConfig.temperature) { mutableFloatStateOf(aiConfig.temperature.toFloat()) }
   var minConfidence by remember(aiConfig.minConfidence) { mutableFloatStateOf(aiConfig.minConfidence.toFloat()) }
   var intervalSec by remember(aiConfig.analysisIntervalSec) { mutableFloatStateOf(aiConfig.analysisIntervalSec.toFloat()) }
   var allowNoTrade by remember(aiConfig.allowNoTrade) { mutableStateOf(aiConfig.allowNoTrade) }
+
+  LaunchedEffect(Unit) {
+    onRefreshTelemetry()
+  }
+
+  val activeOption = AiProviderCatalog.findOption(selectedProvider)
+  val providerModels = AiProviderCatalog.modelsFor(selectedProvider)
+
+  fun buildUpdatedAiConfig(): AiConfig {
+    val cleanModel = modelId.trim().ifBlank { AiProviderCatalog.defaultModelFor(selectedProvider) }
+    val hostLabel = if (selectedProvider == AiProviderCatalog.PROVIDER_GEMINI && AutonomousAiAgent.isFirebaseAiAvailable()) {
+      "firebase-ai-logic"
+    } else {
+      "worker:${selectedProvider.lowercase()}"
+    }
+    return aiConfig.copy(
+      modelId = cleanModel,
+      endpointHost = hostLabel,
+      temperature = temperature.toDouble(),
+      minConfidence = minConfidence.toDouble(),
+      analysisIntervalSec = intervalSec.toLong(),
+      allowNoTrade = allowNoTrade
+    )
+  }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -505,17 +559,274 @@ fun AiAgentConfigScreen(
 
     item {
       TerminalCard(borderColor = ElectricPurple.copy(alpha = 0.5f)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-          StatusPill("${aiConfig.connectionStatus} (${aiConfig.lastLatencyMs} ms)", if (aiConfig.connectionStatus == "CONNECTED") ProfitEmerald else ElectricBlue)
-          StatusPill("Auto-Failover", ElectricBlue)
-        }
-        Text(strings.aiAgentSecurityNote, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-        OutlinedButton(
-          onClick = onTestConnection,
-          enabled = !isBusy,
-          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("test_ai_agent_button")
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
         ) {
-          Text(strings.testConnection)
+          StatusPill(
+            "${aiConfig.connectionStatus} (${aiConfig.lastLatencyMs} ms)",
+            if (aiConfig.connectionStatus == "CONNECTED") ProfitEmerald else ElectricBlue
+          )
+          StatusPill(
+            if (allowFailover) "Failover ON" else "Pinned Strict",
+            if (allowFailover) ElectricBlue else WarningAmber
+          )
+        }
+        Text(
+          "Zero Key Exposure: Groq, OpenRouter, SambaNova, and Gemini API keys remain isolated in Cloudflare Worker Secrets.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = TextSecondary
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedButton(
+            onClick = onTestConnection,
+            enabled = !isBusy,
+            modifier = Modifier.weight(1f).height(48.dp).testTag("test_ai_agent_button")
+          ) {
+            Text("Test Active")
+          }
+          Button(
+            onClick = { onTestAllProviders() },
+            enabled = !isBusy,
+            modifier = Modifier.weight(1.3f).height(48.dp).testTag("test_all_ai_providers_button"),
+            colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue)
+          ) {
+            if (isBusy) {
+              CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = DeepBlack)
+              Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text("Test All 4 Providers", fontWeight = FontWeight.Bold, color = DeepBlack)
+          }
+        }
+      }
+    }
+
+    item {
+      TerminalCard(borderColor = ElectricBlue.copy(alpha = 0.45f)) {
+        Text("Multi-Provider AI Gateway Routing", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Text(
+          "Priority chain: 1) Groq (GPT-OSS-120B) -> 2) OpenRouter (Free Router) -> 3) SambaNova (GPT-OSS-120B) -> 4) Gemini (Preserved + Vision).",
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary
+        )
+
+        FlowRow(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          AiProviderCatalog.OPTIONS.forEach { opt ->
+            FilterChip(
+              selected = selectedProvider == opt.id,
+              onClick = {
+                selectedProvider = opt.id
+                modelId = opt.defaultModel
+              },
+              label = { Text(opt.shortLabel) },
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("ai_provider_chip_${opt.id.lowercase()}")
+            )
+          }
+        }
+
+        Text(
+          "${activeOption.displayName} • ${activeOption.subtitle}",
+          style = MaterialTheme.typography.labelMedium,
+          color = ElectricBlue
+        )
+
+        if (providerModels.isNotEmpty()) {
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            providerModels.forEach { candidateModel ->
+              FilterChip(
+                selected = modelId == candidateModel,
+                onClick = { modelId = candidateModel },
+                label = { Text(candidateModel) },
+                modifier = Modifier.minimumInteractiveComponentSize()
+              )
+            }
+          }
+        }
+
+        OutlinedTextField(
+          value = modelId,
+          onValueChange = { modelId = it },
+          label = {
+            Text(
+              if (selectedProvider == AiProviderCatalog.MODE_AUTO) {
+                "Optional Model Override (blank = Worker priority defaults)"
+              } else {
+                "Pinned Model ID for ${activeOption.shortLabel}"
+              }
+            )
+          },
+          placeholder = {
+            Text(activeOption.defaultModel.ifBlank { "openai/gpt-oss-120b (auto priority)" })
+          },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("ai_model_input")
+        )
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text("Auto Failover on Errors & Rate Limits", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+            Text(
+              if (allowFailover) {
+                "Fails over automatically on 429 rate limits, timeouts, or 5xx errors while respecting quota cooldowns."
+              } else {
+                "Strict pin mode: never silently switches providers or models on failure."
+              },
+              style = MaterialTheme.typography.labelSmall,
+              color = if (allowFailover) TextSecondary else WarningAmber
+            )
+          }
+          Switch(
+            checked = allowFailover,
+            onCheckedChange = { allowFailover = it },
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("ai_failover_switch")
+          )
+        }
+
+        Button(
+          onClick = {
+            onSaveAiGatewayConfig(selectedProvider, modelId.trim(), allowFailover, buildUpdatedAiConfig())
+          },
+          enabled = !isBusy,
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_ai_gateway_button"),
+          colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
+          shape = RoundedCornerShape(14.dp)
+        ) {
+          Text("Save Gateway & Model", fontWeight = FontWeight.Bold)
+        }
+      }
+    }
+
+    item {
+      TerminalCard {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text("Provider Health & Quota Matrix", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          val passedCount = providersTestResult?.passedCount
+          val totalCount = providersTestResult?.results?.size
+          if (passedCount != null && totalCount != null && totalCount > 0) {
+            StatusPill(
+              "$passedCount/$totalCount PASS",
+              if (passedCount > 0) ProfitEmerald else LossCrimson
+            )
+          } else {
+            StatusPill("Tap Test All", ElectricBlue)
+          }
+        }
+        Text(
+          "Each provider is verified independently with failover disabled (allowFailover = false) so failures or missing secrets are never masked.",
+          style = MaterialTheme.typography.labelSmall,
+          color = TextSecondary
+        )
+      }
+    }
+
+    val concreteProviders = AiProviderCatalog.OPTIONS.filter { it.id != AiProviderCatalog.MODE_AUTO }
+    items(concreteProviders, key = { it.id }) { opt ->
+      val testRes: AiProviderTestResultDto? = providersTestResult?.results?.firstOrNull { it.provider == opt.id }
+      val stats = aiTelemetry?.providers?.get(opt.id)
+      val configured = testRes?.configured ?: stats?.configured ?: false
+      val statusText = when {
+        testRes != null -> testRes.status
+        !configured -> "UNCONFIGURED"
+        stats != null && stats.cooldownUntilMs > System.currentTimeMillis() -> "COOLDOWN"
+        stats != null && stats.successTotal > 0 -> "READY"
+        else -> "CONFIGURED"
+      }
+      val statusColor = when (statusText) {
+        "PASS", "READY" -> ProfitEmerald
+        "FAIL" -> LossCrimson
+        "COOLDOWN", "CONFIGURED" -> WarningAmber
+        else -> TextMuted
+      }
+      val resolvedModelText = testRes?.resolvedModel?.takeIf { it.isNotBlank() }
+        ?: stats?.lastResolvedModel?.takeIf { it.isNotBlank() }
+        ?: stats?.defaultModel?.takeIf { it.isNotBlank() }
+        ?: opt.defaultModel
+      val latencyText = (testRes?.latencyMs ?: stats?.lastLatencyMs ?: 0L).let { if (it > 0) "${it}ms" else "--" }
+      val reqTokens = testRes?.tokenUsage?.totalTokens?.takeIf { it > 0 }
+        ?: stats?.totalTokens?.takeIf { it > 0 }
+        ?: 0
+      val remReqs = testRes?.remainingRequests ?: stats?.remainingRequests
+      val remToks = testRes?.remainingTokens ?: stats?.remainingTokens
+      val errorMsg = testRes?.error?.takeIf { it.isNotBlank() }
+        ?: stats?.lastError?.takeIf { it.isNotBlank() }
+        ?: ""
+      val cooldownSec = ((testRes?.cooldownUntilMs ?: stats?.cooldownUntilMs ?: 0L) - System.currentTimeMillis())
+        .coerceAtLeast(0L) / 1000L
+
+      TerminalCard(borderColor = statusColor.copy(alpha = 0.45f)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(opt.displayName, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+            Text(
+              if (opt.supportsVision) "Multimodal + Quant JSON" else "Text / Quant JSON",
+              style = MaterialTheme.typography.labelSmall,
+              color = TextMuted
+            )
+          }
+          StatusPill(statusText, statusColor)
+        }
+        MetricKeyValueRow(
+          "Worker Secret",
+          if (configured) "Configured" else "Missing (${opt.id}_API_KEY)",
+          if (configured) ProfitEmerald else WarningAmber
+        )
+        MetricKeyValueRow("Active / Resolved Model", resolvedModelText, ElectricBlue)
+        MetricKeyValueRow("Latency / Tokens", "$latencyText • $reqTokens tok")
+        if (stats != null) {
+          MetricKeyValueRow(
+            "Calls (OK / Fail)",
+            "${stats.successTotal}/${stats.requestsTotal} ok (${stats.failureTotal} fail)",
+            if (stats.failureTotal > 0 && stats.successTotal == 0) LossCrimson else TextPrimary
+          )
+        }
+        if (remReqs != null || remToks != null || cooldownSec > 0L) {
+          MetricKeyValueRow(
+            "Quota / Cooldown",
+            buildString {
+              if (remReqs != null) append("Req=$remReqs ")
+              if (remToks != null) append("Tok=$remToks ")
+              if (cooldownSec > 0L) append("Cooldown=${cooldownSec}s")
+            }.trim(),
+            if (cooldownSec > 0L) WarningAmber else ElectricBlue
+          )
+        }
+        if (errorMsg.isNotBlank()) {
+          Text(errorMsg, style = MaterialTheme.typography.labelSmall, color = LossCrimson)
+        }
+        OutlinedButton(
+          onClick = {
+            val overrideModel = if (selectedProvider == opt.id && modelId.isNotBlank()) modelId.trim() else null
+            onTestSingleProvider(opt.id, overrideModel)
+          },
+          enabled = !isBusy,
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("test_provider_${opt.id.lowercase()}")
+        ) {
+          Text("Test ${opt.shortLabel} Independently")
         }
       }
     }
@@ -523,12 +834,6 @@ fun AiAgentConfigScreen(
     item {
       TerminalCard {
         Text("AI Reasoning Model & Sensitivity", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          FilterChip(selected = modelId == "gemini-4-hydrogen", onClick = { modelId = "gemini-4-hydrogen" }, label = { Text("Gemini 4 Hydrogen") })
-          FilterChip(selected = modelId == "gemini-3.8-flash", onClick = { modelId = "gemini-3.8-flash" }, label = { Text("3.8 Flash") })
-          FilterChip(selected = modelId == "gemini-3.5-flash-lite", onClick = { modelId = "gemini-3.5-flash-lite" }, label = { Text("3.5 Flash-Lite") })
-        }
-        OutlinedTextField(value = modelId, onValueChange = { modelId = it }, label = { Text("Active Model ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Text("Temperature: ${"%.2f".format(temperature)}", style = MaterialTheme.typography.labelMedium)
         Slider(value = temperature, onValueChange = { temperature = it }, valueRange = 0f..0.8f)
         Text("Min Entry Confidence: ${(minConfidence * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
@@ -536,29 +841,71 @@ fun AiAgentConfigScreen(
         Text("Autonomous Scan Interval: ${intervalSec.toInt()}s", style = MaterialTheme.typography.labelMedium)
         Slider(value = intervalSec, onValueChange = { intervalSec = it }, valueRange = 20f..600f)
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
           Text("Allow NO_TRADE Preservation", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-          Switch(checked = allowNoTrade, onCheckedChange = { allowNoTrade = it })
+          Switch(
+            checked = allowNoTrade,
+            onCheckedChange = { allowNoTrade = it },
+            modifier = Modifier.minimumInteractiveComponentSize()
+          )
         }
 
         Button(
           onClick = {
-            onSaveAiConfig(
-              aiConfig.copy(
-                modelId = modelId.trim(),
-                endpointHost = "firebase-ai-logic",
-                temperature = temperature.toDouble(),
-                minConfidence = minConfidence.toDouble(),
-                analysisIntervalSec = intervalSec.toLong(),
-                allowNoTrade = allowNoTrade
-              )
-            )
+            onSaveAiGatewayConfig(selectedProvider, modelId.trim(), allowFailover, buildUpdatedAiConfig())
           },
+          enabled = !isBusy,
           modifier = Modifier.fillMaxWidth().height(50.dp).testTag("save_ai_config_button"),
           colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
           shape = RoundedCornerShape(14.dp)
         ) {
           Text(strings.saveSettings, fontWeight = FontWeight.Bold)
+        }
+      }
+    }
+
+    item {
+      val attempts = aiTelemetry?.recentAttempts.orEmpty()
+      val totalGatewayTokens = aiTelemetry?.providers?.values?.sumOf { it.totalTokens } ?: 0
+      val totalGatewayRequests = aiTelemetry?.providers?.values?.sumOf { it.requestsTotal } ?: 0
+      TerminalCard {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text("Gateway Telemetry & Audit", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          TextButton(
+            onClick = onRefreshTelemetry,
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("refresh_ai_telemetry_button")
+          ) {
+            Text("Refresh")
+          }
+        }
+        MetricKeyValueRow("Total Calls / Tokens", "$totalGatewayRequests calls • $totalGatewayTokens tok", ElectricBlue)
+        if (attempts.isEmpty()) {
+          Text(
+            "No AI gateway attempts logged yet. Run a provider test or market scan to record latency, tokens, and errors.",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextMuted
+          )
+        } else {
+          attempts.take(8).forEach { log ->
+            val okColor = if (log.ok) ProfitEmerald else LossCrimson
+            val usedModel = log.resolvedModel.ifBlank { log.model }
+            Text(
+              "[${if (log.ok) "PASS" else "FAIL"}] ${log.provider} • $usedModel • HTTP ${log.httpStatus} • ${log.latencyMs}ms • ${log.totalTokens} tok",
+              style = MaterialTheme.typography.labelSmall,
+              color = okColor
+            )
+            if (log.error.isNotBlank()) {
+              Text(log.error, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            }
+          }
         }
       }
     }

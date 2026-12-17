@@ -22,6 +22,18 @@ export interface WorkerEnv {
   GEMINI_API_KEY?: string;
   GEMINI_BASE_URL?: string;
   GEMINI_MODEL?: string;
+  GROQ_API_KEY?: string;
+  GROQ_BASE_URL?: string;
+  GROQ_MODEL?: string;
+  OPENROUTER_API_KEY?: string;
+  OPENROUTER_BASE_URL?: string;
+  OPENROUTER_MODEL?: string;
+  OPENROUTER_SITE_URL?: string;
+  OPENROUTER_APP_NAME?: string;
+  SAMBANOVA_API_KEY?: string;
+  SAMBANOVA_BASE_URL?: string;
+  SAMBANOVA_MODEL?: string;
+  AI_DEFAULT_PROVIDER?: string;
   ENFORCE_APP_CHECK?: string;
   ALLOWED_ORIGINS?: string;
   CREDENTIAL_ENCRYPTION_KEY?: string;
@@ -30,6 +42,80 @@ export interface WorkerEnv {
   BINANCE_API_SECRET?: string;
   BINANCE_ENV?: string;
   NEMOTRADE_KV?: KVNamespaceLike;
+}
+
+export type AiProviderId = "GROQ" | "OPENROUTER" | "SAMBANOVA" | "GEMINI";
+export type AiGatewayMode = "AUTO" | AiProviderId;
+
+export interface AiTokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface AiGatewayAttemptLog {
+  provider: AiProviderId;
+  model: string;
+  resolvedModel: string;
+  ok: boolean;
+  httpStatus: number;
+  latencyMs: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  rateLimited: boolean;
+  cooldownAppliedMs: number;
+  remainingRequests?: number | null;
+  remainingTokens?: number | null;
+  error: string;
+  timestampMs: number;
+}
+
+export interface AiProviderStatsRecord {
+  provider: AiProviderId;
+  displayName: string;
+  defaultModel: string;
+  configured: boolean;
+  requestsTotal: number;
+  successTotal: number;
+  failureTotal: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  lastLatencyMs: number;
+  lastHttpStatus: number;
+  lastResolvedModel: string;
+  cooldownUntilMs: number;
+  remainingRequests: number | null;
+  remainingTokens: number | null;
+  lastError: string;
+  lastSuccessAtMs: number;
+  lastAttemptAtMs: number;
+}
+
+export interface StoredAiGatewayTelemetry {
+  userId: string;
+  providers: Record<AiProviderId, AiProviderStatsRecord>;
+  recentAttempts: AiGatewayAttemptLog[];
+  updatedAtMs: number;
+}
+
+export interface AiProviderTestResult {
+  provider: AiProviderId;
+  displayName: string;
+  configured: boolean;
+  ok: boolean;
+  status: "PASS" | "FAIL" | "UNCONFIGURED" | "COOLDOWN";
+  modelRequested: string;
+  resolvedModel: string;
+  httpStatus: number;
+  latencyMs: number;
+  tokenUsage: AiTokenUsage;
+  remainingRequests: number | null;
+  remainingTokens: number | null;
+  cooldownUntilMs: number;
+  message: string;
+  error: string;
 }
 
 export interface EncryptedBlob {
@@ -142,6 +228,9 @@ export interface StoredEngineConfig {
   scannerCategory?: ScannerCategory;
   watchlistPairs: string[];
   strategyRules: StoredStrategyRule[];
+  preferredProvider?: AiGatewayMode;
+  preferredModel?: string;
+  allowProviderFailover?: boolean;
   updatedAtIso: string;
 }
 

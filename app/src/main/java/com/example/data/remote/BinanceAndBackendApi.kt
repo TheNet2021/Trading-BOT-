@@ -131,6 +131,107 @@ interface PublicBinanceFuturesApi {
 }
 
 @JsonClass(generateAdapter = true)
+data class AiProvidersConfiguredDto(
+  val groq: Boolean = false,
+  val openrouter: Boolean = false,
+  val sambaNova: Boolean = false,
+  val gemini: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class AiTokenUsageDto(
+  val promptTokens: Int = 0,
+  val completionTokens: Int = 0,
+  val totalTokens: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
+data class AiAttemptLogDto(
+  val provider: String = "",
+  val model: String = "",
+  val resolvedModel: String = "",
+  val ok: Boolean = false,
+  val httpStatus: Int = 0,
+  val latencyMs: Long = 0L,
+  val promptTokens: Int = 0,
+  val completionTokens: Int = 0,
+  val totalTokens: Int = 0,
+  val rateLimited: Boolean = false,
+  val cooldownAppliedMs: Long = 0L,
+  val remainingRequests: Int? = null,
+  val remainingTokens: Int? = null,
+  val error: String = "",
+  val timestampMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class AiProviderStatsDto(
+  val provider: String = "",
+  val displayName: String = "",
+  val defaultModel: String = "",
+  val configured: Boolean = false,
+  val requestsTotal: Int = 0,
+  val successTotal: Int = 0,
+  val failureTotal: Int = 0,
+  val promptTokens: Int = 0,
+  val completionTokens: Int = 0,
+  val totalTokens: Int = 0,
+  val lastLatencyMs: Long = 0L,
+  val lastHttpStatus: Int = 0,
+  val lastResolvedModel: String = "",
+  val cooldownUntilMs: Long = 0L,
+  val remainingRequests: Int? = null,
+  val remainingTokens: Int? = null,
+  val lastError: String = "",
+  val lastSuccessAtMs: Long = 0L,
+  val lastAttemptAtMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class AiTelemetryResponse(
+  val userId: String = "",
+  val providers: Map<String, AiProviderStatsDto> = emptyMap(),
+  val recentAttempts: List<AiAttemptLogDto> = emptyList(),
+  val updatedAtMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class AiProviderTestResultDto(
+  val provider: String = "",
+  val displayName: String = "",
+  val configured: Boolean = false,
+  val ok: Boolean = false,
+  val status: String = "UNCONFIGURED",
+  val modelRequested: String = "",
+  val resolvedModel: String = "",
+  val httpStatus: Int = 0,
+  val latencyMs: Long = 0L,
+  val tokenUsage: AiTokenUsageDto = AiTokenUsageDto(),
+  val remainingRequests: Int? = null,
+  val remainingTokens: Int? = null,
+  val cooldownUntilMs: Long = 0L,
+  val message: String = "",
+  val error: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class TestAiProvidersRequest(
+  val provider: String? = null,
+  val modelId: String? = null,
+  val models: Map<String, String>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class AiProvidersTestResponse(
+  val results: List<AiProviderTestResultDto> = emptyList(),
+  val anyOk: Boolean = false,
+  val passedCount: Int = 0,
+  val configuredCount: Int = 0,
+  val telemetry: AiTelemetryResponse? = null,
+  val testedAtMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
 data class BackendHealthDto(
   val status: String = "",
   val service: String = "",
@@ -138,6 +239,8 @@ data class BackendHealthDto(
   val runtime: String = "",
   val colo: String = "",
   val model: String = "",
+  val defaultAiProvider: String = "AUTO",
+  val aiProvidersConfigured: AiProvidersConfiguredDto? = null,
   val kvBound: Boolean = false,
   val binanceSecretsConfigured: Boolean = false,
   val geminiConfigured: Boolean = false,
@@ -179,6 +282,10 @@ data class BinanceDiagnosticsResponse(
   val geoRestrictedDetected: Boolean = false,
   val geminiLatencyMs: Long? = null,
   val geminiModel: String? = null,
+  val aiProvidersConfigured: AiProvidersConfiguredDto? = null,
+  val aiGatewayMode: String = "AUTO",
+  val aiGatewayFailoverEnabled: Boolean = true,
+  val aiTelemetry: AiTelemetryResponse? = null,
   val lastCycleSummary: String? = null,
   val overallReady: Boolean = false,
   val summary: String = "",
@@ -370,7 +477,10 @@ data class EngineConfigSyncDto(
   val scanAllMarkets: Boolean = false,
   val scannerCategory: String = "FAV",
   val watchlistPairs: List<String> = emptyList(),
-  val strategyRules: List<StrategyRulePromptDto> = emptyList()
+  val strategyRules: List<StrategyRulePromptDto> = emptyList(),
+  val preferredProvider: String = "AUTO",
+  val preferredModel: String = "",
+  val allowProviderFailover: Boolean = true
 )
 
 @JsonClass(generateAdapter = true)
@@ -546,7 +656,9 @@ data class AnalyzeMarketsRequest(
   val scannedMarketsCount: Int? = null,
   val availableUsdt: Double? = null,
   val symbolFilters: List<SymbolFilterSyncDto>? = null,
-  val modelId: String = "gemini-4-hydrogen"
+  val modelId: String = "",
+  val preferredProvider: String = "AUTO",
+  val allowProviderFailover: Boolean = true
 )
 
 @JsonClass(generateAdapter = true)
@@ -815,13 +927,27 @@ data class AckNotificationsResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class AiTestRequest(
+  val preferredProvider: String = "AUTO",
+  val modelId: String = "",
+  val allowProviderFailover: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
 data class AiTestResponse(
   val ok: Boolean = false,
+  val requestedProvider: String = "AUTO",
+  val requestedModel: String = "",
+  val providerUsed: String = "",
+  val resolvedModel: String = "",
+  val failoverOccurred: Boolean = false,
   val latencyMs: Long = 0L,
   val modelUsed: String = "",
   val message: String = "",
   val httpStatus: Int? = null,
-  val component: String? = null
+  val component: String? = null,
+  val tokenUsage: AiTokenUsageDto? = null,
+  val attempts: List<AiAttemptLogDto> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -854,6 +980,13 @@ data class AnalyzeMarketsResponse(
   val approved: Boolean = false,
   val reason: String = "",
   val modelUsed: String = "",
+  val providerUsed: String = "",
+  val requestedProvider: String = "AUTO",
+  val requestedModel: String = "",
+  val resolvedModel: String = "",
+  val failoverOccurred: Boolean = false,
+  val tokenUsage: AiTokenUsageDto? = null,
+  val aiAttempts: List<AiAttemptLogDto> = emptyList(),
   val computedNotionalUsdt: Double = 0.0,
   val effectiveLeverage: Int = 5,
   val noLeverageMode: Boolean = false,
@@ -879,14 +1012,22 @@ data class AiChatRequest(
   val question: String,
   val contextSummary: String = "",
   val history: List<AiChatHistoryItemDto> = emptyList(),
-  val modelId: String = "gemini-4-hydrogen"
+  val modelId: String = "",
+  val preferredProvider: String = "AUTO",
+  val allowProviderFailover: Boolean = true
 )
 
 @JsonClass(generateAdapter = true)
 data class AiChatResponse(
   val text: String = "",
   val modelUsed: String = "",
-  val latencyMs: Long = 0L
+  val resolvedModel: String = "",
+  val providerUsed: String = "",
+  val requestedProvider: String = "AUTO",
+  val failoverOccurred: Boolean = false,
+  val latencyMs: Long = 0L,
+  val tokenUsage: AiTokenUsageDto? = null,
+  val attempts: List<AiAttemptLogDto> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -897,7 +1038,9 @@ data class AiVisionRequest(
   val liveTickerContext: String = "",
   val minConfidence: Double = 0.7,
   val minRiskRewardRatio: Double = 1.6,
-  val modelId: String = "gemini-4-hydrogen"
+  val modelId: String = "gemini-4-hydrogen",
+  val preferredProvider: String = "GEMINI",
+  val allowProviderFailover: Boolean = true
 )
 
 @JsonClass(generateAdapter = true)
@@ -923,7 +1066,12 @@ data class AiVisionPayloadDto(
 data class AiVisionResponse(
   val vision: AiVisionPayloadDto = AiVisionPayloadDto(),
   val modelUsed: String = "",
-  val latencyMs: Long = 0L
+  val resolvedModel: String = "",
+  val providerUsed: String = "GEMINI",
+  val requestedProvider: String = "GEMINI",
+  val failoverOccurred: Boolean = false,
+  val latencyMs: Long = 0L,
+  val tokenUsage: AiTokenUsageDto? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1129,8 +1277,22 @@ interface NemotradeBackendApi {
   @POST("api/v1/ai/test-connection")
   suspend fun testAiAgent(
     @Header("Authorization") bearer: String,
-    @Header("X-Firebase-AppCheck") appCheck: String?
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: AiTestRequest = AiTestRequest()
   ): AiTestResponse
+
+  @POST("api/v1/ai/providers/test")
+  suspend fun testAiProviders(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: TestAiProvidersRequest = TestAiProvidersRequest()
+  ): AiProvidersTestResponse
+
+  @GET("api/v1/ai/telemetry")
+  suspend fun getAiTelemetry(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?
+  ): AiTelemetryResponse
 
   @POST("api/v1/ai/chat")
   suspend fun chatWithAi(
@@ -1323,6 +1485,7 @@ object NetworkFactory {
         path.endsWith("/api/v1/diagnostics") ||
         path.endsWith("/api/v1/ai/test-connection") ||
         path.endsWith("/api/v1/ai/test") ||
+        path.endsWith("/api/v1/ai/providers/test") ||
         path.endsWith("/api/v1/binance/connect") ||
         path.endsWith("/api/v1/binance/balances") ||
         path.endsWith("/api/binance/balances") ||

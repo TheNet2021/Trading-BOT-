@@ -7,7 +7,6 @@ import {
 import { AiDecision, AiSetupType, StrategyRulePromptDto } from "./geminiAgent";
 import { DeterministicRiskEngine, EngineRuntimeSnapshot, RiskConfig, RiskValidationResult } from "./riskEngine";
 import { computeEmaSeries, OHLCVCandle, TechnicalSnapshot } from "./technicalAnalysis";
-import { ScannerCategory, SelfDiagnosisReport } from "./types";
 
 export type CandidateStatus =
   | "SELECTED"
@@ -24,15 +23,6 @@ export interface RankedCandidateEvaluation {
   direction: "LONG" | "SHORT" | "NO_TRADE";
   confidence: number;
   signalScore: number;
-  qualityScore: number;
-  trendScore: number;
-  technicalScore: number;
-  breakoutSrScore: number;
-  riskScore: number;
-  breakoutSignal?: "BULL_BREAKOUT" | "BEAR_BREAKOUT" | "NONE";
-  breakoutStrength?: number;
-  priorSupport?: number;
-  priorResistance?: number;
   entryPrice: number;
   stopLoss: number;
   takeProfit: number;
@@ -78,8 +68,6 @@ export interface RankedSelectionReport {
   selectedSymbol: string | null;
   selectedDirection: string | null;
   selectedReason: string;
-  scannerCategory?: ScannerCategory;
-  diagnosis?: SelfDiagnosisReport;
   candidates: RankedCandidateEvaluation[];
 }
 
@@ -90,78 +78,12 @@ export interface RankedPipelineResult {
   selectedCandidate: RankedCandidateEvaluation | null;
 }
 
-export function finiteNumber(val: unknown, fallback = 0): number {
-  if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
-  if (typeof val === "string") {
-    const parsed = Number(val.trim());
-    return Number.isFinite(parsed) ? parsed : fallback;
-  }
-  return fallback;
-}
-
-export function clampScore(val: unknown, min = 0, max = 100, decimals = 2, fallback = 0): number {
-  const num = finiteNumber(val, fallback);
-  const clamped = Math.max(min, Math.min(max, num));
-  return Number(clamped.toFixed(decimals));
-}
-
-export function formatScore(val: unknown, fallback = 0): string {
-  const num = finiteNumber(val, fallback);
-  return Number.isInteger(num) ? `${num}` : `${Number(num.toFixed(2))}`;
-}
-
-export function normalizeScannerCategory(raw: unknown, scanAllFallback?: boolean): ScannerCategory {
-  const s = String(raw || "").trim().toUpperCase();
-  if (s === "ALL" || s === "FAV" || s === "GAINERS" || s === "LOSERS" || s === "HOT") {
-    return s;
-  }
-  if (s === "TRENDING") return "HOT";
-  if (s === "FAVORITES" || s === "WATCHLIST") return "FAV";
-  if (scanAllFallback === true) return "ALL";
-  if (scanAllFallback === false) return "FAV";
-  return "FAV";
-}
-
-export function filterTickersByScannerCategory<
-  T extends { symbol: string; lastPrice: number; priceChangePercent: number; quoteVolume: number }
->(
-  tickers: T[],
-  scannerCategory: ScannerCategory,
-  watchlistPairs: string[],
-  minLiquidityUsdt = 10_000_000,
-  isTestnet = false
-): T[] {
-  const watchSet = new Set(watchlistPairs.map((s) => s.trim().toUpperCase()).filter(Boolean));
-  const positivePrice = tickers.filter((t) => t.lastPrice > 0);
-  if (scannerCategory === "FAV") {
-    return positivePrice.filter((t) => watchSet.has(t.symbol.toUpperCase()));
-  }
-  const liquidOrPinned = positivePrice.filter(
-    (t) => isTestnet || t.quoteVolume >= minLiquidityUsdt || watchSet.has(t.symbol.toUpperCase())
-  );
-  const basePool = liquidOrPinned.length > 0 ? liquidOrPinned : positivePrice;
-
-  if (scannerCategory === "GAINERS") {
-    return basePool
-      .filter((t) => t.priceChangePercent > 0)
-      .sort((a, b) => b.priceChangePercent - a.priceChangePercent);
-  }
-  if (scannerCategory === "LOSERS") {
-    return basePool
-      .filter((t) => t.priceChangePercent < 0)
-      .sort((a, b) => a.priceChangePercent - b.priceChangePercent);
-  }
-  // HOT & ALL rank by momentum x log liquidity so most active pairs lead
-  return [...basePool].sort(
-    (a, b) =>
-      Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10) -
-      Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10)
-  );
-}
-
 /**
- * Selects a balanced deep-scan pool from the active scanner category WITHOUT filtering out
- * strong technical setups based on wallet balance.
+ * Selects a balanced deep-scan pool from all scanned markets WITHOUT filtering out
+ * strong technical setups based on wallet balance:
+ * - Watchlist / pinned pairs
+ * - Top liquid momentum movers across the 60 screened USD-M Futures markets
+ * - Lowest-capital-requirement contracts so affordable pairs are also covered
  */
 export function selectBroadScanPool<
   T extends { symbol: string; lastPrice: number; priceChangePercent: number; quoteVolume: number }
@@ -169,8 +91,7 @@ export function selectBroadScanPool<
   rankedTickers: T[],
   filtersMap: Map<string, { minNotional: number; minQty: number; stepSize: number }>,
   eligibilityCfg: EligibilityAccountConfig,
-  maxCandidates = 24,
-  scannerCategory: ScannerCategory = "ALL"
+  maxCandidates = 24
 ): T[] {
   // Screen ALL loaded valid TRADING perpetual markets dynamically without a hardcoded 60-market cap.
   const screened = rankedTickers;
@@ -187,36 +108,21 @@ export function selectBroadScanPool<
     picked.push(t);
   };
 
-  if (scannerCategory === "GAINERS") {
-    const sorted = [...screened].sort((a, b) => b.priceChangePercent - a.priceChangePercent);
-    sorted.slice(0, Math.ceil(maxCandidates * 0.7)).forEach((t) => addTicker(t));
-  } else if (scannerCategory === "LOSERS") {
-    const sorted = [...screened].sort((a, b) => a.priceChangePercent - b.priceChangePercent);
-    sorted.slice(0, Math.ceil(maxCandidates * 0.7)).forEach((t) => addTicker(t));
-  } else if (scannerCategory === "HOT") {
-    const sorted = [...screened].sort(
-      (a, b) =>
-        Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10) -
-        Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10)
-    );
-    sorted.slice(0, Math.ceil(maxCandidates * 0.7)).forEach((t) => addTicker(t));
-  } else {
-    // Balanced directional momentum movers (top gainers + top losers) so LONG & SHORT opportunities compete fairly
-    const gainers = [...screened]
-      .filter((t) => t.priceChangePercent > 0)
-      .sort((a, b) => b.priceChangePercent * Math.log10(b.quoteVolume + 10) - a.priceChangePercent * Math.log10(a.quoteVolume + 10));
-    const losers = [...screened]
-      .filter((t) => t.priceChangePercent < 0)
-      .sort((a, b) => Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10) - Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10));
+  // 1. Balanced directional momentum movers (top gainers + top losers) so LONG & SHORT opportunities compete fairly
+  const gainers = [...screened]
+    .filter((t) => t.priceChangePercent > 0)
+    .sort((a, b) => b.priceChangePercent * Math.log10(b.quoteVolume + 10) - a.priceChangePercent * Math.log10(a.quoteVolume + 10));
+  const losers = [...screened]
+    .filter((t) => t.priceChangePercent < 0)
+    .sort((a, b) => Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10) - Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10));
 
-    const momentumQuota = Math.min(maxCandidates, Math.max(8, Math.ceil(maxCandidates * 0.4)));
-    let gi = 0;
-    let li = 0;
-    while (picked.length < momentumQuota && (gi < gainers.length || li < losers.length)) {
-      if (gi < gainers.length) addTicker(gainers[gi++]);
-      if (picked.length >= momentumQuota) break;
-      if (li < losers.length) addTicker(losers[li++]);
-    }
+  const momentumQuota = Math.min(maxCandidates, Math.max(8, Math.ceil(maxCandidates * 0.4)));
+  let gi = 0;
+  let li = 0;
+  while (picked.length < momentumQuota && (gi < gainers.length || li < losers.length)) {
+    if (gi < gainers.length) addTicker(gainers[gi++]);
+    if (picked.length >= momentumQuota) break;
+    if (li < losers.length) addTicker(losers[li++]);
   }
 
   // 2. Top 24h volume liquidity leaders across the market
@@ -324,10 +230,10 @@ export function buildQuantCandidateFromSnapshot(
   const targetDist = stopDist * targetRr;
 
   const bullSignal =
-    (snap.quantScore >= 24 || snap.breakoutSignal === "BULL_BREAKOUT") &&
+    snap.quantScore >= 24 &&
     (snap.emaAlignment === "BULL_STACK" || (snap.lastPrice > snap.ema21 && snap.macdLine >= snap.macdSignal));
   const bearSignal =
-    (snap.quantScore <= -24 || snap.breakoutSignal === "BEAR_BREAKOUT") &&
+    snap.quantScore <= -24 &&
     (snap.emaAlignment === "BEAR_STACK" || (snap.lastPrice < snap.ema21 && snap.macdLine <= snap.macdSignal));
 
   let action: "LONG" | "SHORT" | "NO_TRADE" = "NO_TRADE";
@@ -342,59 +248,31 @@ export function buildQuantCandidateFromSnapshot(
     const extremeReversalLong = snap.bbPercentB <= 0.25 && snap.macdLine >= snap.macdSignal;
     if (snap.htfTrendBias === "BEARISH" && !extremeReversalLong && snap.adx14 >= 22) {
       reason = `1h bullish bias conflicts with 4h BEARISH HTF (ADX ${snap.adx14.toFixed(1)}, BB %B ${snap.bbPercentB.toFixed(2)}).`;
-    } else if (
-      snap.adx14 < 15 ||
-      (snap.adx14 < 18 &&
-        Math.abs(snap.quantScore) < 28 &&
-        snap.volumeSurgeRatio < 1.25 &&
-        snap.bbPercentB > 0.15 &&
-        snap.breakoutSignal !== "BULL_BREAKOUT")
-    ) {
+    } else if (snap.adx14 < 15 || (snap.adx14 < 18 && Math.abs(snap.quantScore) < 28 && snap.volumeSurgeRatio < 1.25 && snap.bbPercentB > 0.15)) {
       reason = `Choppy regime (ADX ${snap.adx14.toFixed(1)} < 18, score ${snap.quantScore}, vol ${snap.volumeSurgeRatio.toFixed(2)}x).`;
     } else if (snap.fundingRatePct > 0.08) {
       reason = `Crowded long funding (${snap.fundingRatePct.toFixed(4)}% > +0.08%).`;
     } else {
       action = "LONG";
-      setupType =
-        snap.breakoutSignal === "BULL_BREAKOUT"
-          ? "BREAKOUT"
-          : snap.adx14 >= 22
-          ? "TREND_CONTINUATION"
-          : snap.bbPercentB <= 0.25
-          ? "MEAN_REVERSION"
-          : "PULLBACK_RECLAIM";
+      setupType = snap.adx14 >= 22 ? "TREND_CONTINUATION" : snap.bbPercentB <= 0.25 ? "MEAN_REVERSION" : "PULLBACK_RECLAIM";
       sl = Number((entry - stopDist).toFixed(6));
       tp = Number((entry + targetDist).toFixed(6));
-      reason = `Bullish alignment (${setupType}, EMA=${snap.emaAlignment}, ADX=${snap.adx14.toFixed(1)}, 4h=${snap.htfTrendBias}, Score=${snap.quantScore}).`;
+      reason = `Bullish alignment (EMA=${snap.emaAlignment}, ADX=${snap.adx14.toFixed(1)}, 4h=${snap.htfTrendBias}, Score=${snap.quantScore}).`;
     }
   } else if (bearSignal && !bullSignal) {
     const extremeReversalShort = snap.bbPercentB >= 0.75 && snap.macdLine <= snap.macdSignal;
     if (snap.htfTrendBias === "BULLISH" && !extremeReversalShort && snap.adx14 >= 22) {
       reason = `1h bearish bias conflicts with 4h BULLISH HTF (ADX ${snap.adx14.toFixed(1)}, BB %B ${snap.bbPercentB.toFixed(2)}).`;
-    } else if (
-      snap.adx14 < 15 ||
-      (snap.adx14 < 18 &&
-        Math.abs(snap.quantScore) < 28 &&
-        snap.volumeSurgeRatio < 1.25 &&
-        snap.bbPercentB < 0.85 &&
-        snap.breakoutSignal !== "BEAR_BREAKOUT")
-    ) {
+    } else if (snap.adx14 < 15 || (snap.adx14 < 18 && Math.abs(snap.quantScore) < 28 && snap.volumeSurgeRatio < 1.25 && snap.bbPercentB < 0.85)) {
       reason = `Choppy regime (ADX ${snap.adx14.toFixed(1)} < 18, score ${snap.quantScore}, vol ${snap.volumeSurgeRatio.toFixed(2)}x).`;
     } else if (snap.fundingRatePct < -0.08) {
       reason = `Crowded short funding (${snap.fundingRatePct.toFixed(4)}% < -0.08%).`;
     } else {
       action = "SHORT";
-      setupType =
-        snap.breakoutSignal === "BEAR_BREAKOUT"
-          ? "BREAKOUT"
-          : snap.adx14 >= 22
-          ? "TREND_CONTINUATION"
-          : snap.bbPercentB >= 0.75
-          ? "MEAN_REVERSION"
-          : "PULLBACK_RECLAIM";
+      setupType = snap.adx14 >= 22 ? "TREND_CONTINUATION" : snap.bbPercentB >= 0.75 ? "MEAN_REVERSION" : "PULLBACK_RECLAIM";
       sl = Number((entry + stopDist).toFixed(6));
       tp = Number((entry - targetDist).toFixed(6));
-      reason = `Bearish alignment (${setupType}, EMA=${snap.emaAlignment}, ADX=${snap.adx14.toFixed(1)}, 4h=${snap.htfTrendBias}, Score=${snap.quantScore}).`;
+      reason = `Bearish alignment (EMA=${snap.emaAlignment}, ADX=${snap.adx14.toFixed(1)}, 4h=${snap.htfTrendBias}, Score=${snap.quantScore}).`;
     }
   } else {
     reason = `Mixed / weak signal (Score=${snap.quantScore}, EMA=${snap.emaAlignment}, ADX=${snap.adx14.toFixed(1)}, RSI=${snap.rsi14.toFixed(1)}).`;
@@ -435,226 +313,32 @@ export function buildQuantCandidateFromSnapshot(
   };
 }
 
-interface MultiLayerQualityBreakdown {
-  qualityScore: number;
-  trendScore: number;
-  technicalScore: number;
-  breakoutSrScore: number;
-  riskScore: number;
-}
-
-export function computeMultiLayerQualityBreakdown(
+function computeCandidateSignalScore(
   decision: AiDecision,
   snap: TechnicalSnapshot | undefined,
-  rr: number,
-  eligible: boolean
-): MultiLayerQualityBreakdown {
-  const isLong = decision.action === "LONG" || decision.action === "BUY";
-  const isShort = decision.action === "SHORT" || decision.action === "SELL";
-  const isDir = isLong || isShort;
-  const safeConf = clampScore(decision.confidence, 0, 1, 4, 0);
-  const safeRr = Math.max(0, finiteNumber(rr, 0));
-
-  if (!snap) {
-    const confPart = safeConf * 20;
-    const rrPart = isDir ? Math.min(20, safeRr * 8) : 0;
-    const total = clampScore((isDir ? 35 : 5) + confPart + rrPart, 0, 100, 2);
-    return {
-      qualityScore: total,
-      trendScore: isDir ? 12 : 4,
-      technicalScore: isDir ? 12 : 4,
-      breakoutSrScore: isDir ? 8 : 2,
-      riskScore: eligible ? clampScore(rrPart + 5, 0, 25, 2) : 4,
-    };
-  }
-
-  const adx14 = Math.max(0, finiteNumber(snap.adx14, 20));
-  const rsi14 = clampScore(snap.rsi14, 0, 100, 2, 50);
-  const volRatio = Math.max(0, finiteNumber(snap.volumeSurgeRatio, 1));
-  const atrPct = Math.max(0, finiteNumber(snap.atrPct, 1));
-  const fundingRatePct = finiteNumber(snap.fundingRatePct, 0);
-  const quoteVol = Math.max(0, finiteNumber(snap.quoteVolume24h, 0));
-  const macdLine = finiteNumber(snap.macdLine, 0);
-  const macdSignal = finiteNumber(snap.macdSignal, 0);
-  const lastPrice = Math.max(0, finiteNumber(snap.lastPrice, 0));
-  const vwap = Math.max(0, finiteNumber(snap.vwap, lastPrice));
-  const recentSupport = Math.max(0, finiteNumber(snap.recentSupport, lastPrice));
-  const recentResistance = Math.max(recentSupport, finiteNumber(snap.recentResistance, lastPrice));
-
-  // Layer 1: Trend Analysis (0..25) — EMA stack + 4h HTF + ADX
-  let trendScore = 0;
-  if ((isLong && snap.emaAlignment === "BULL_STACK") || (isShort && snap.emaAlignment === "BEAR_STACK")) {
-    trendScore += 10;
-  } else if (snap.emaAlignment !== "MIXED" && isDir) {
-    trendScore += 2;
-  } else {
-    trendScore += 5;
-  }
-  if ((isLong && snap.htfTrendBias === "BULLISH") || (isShort && snap.htfTrendBias === "BEARISH")) {
-    trendScore += 8;
-  } else if (snap.htfTrendBias === "NEUTRAL") {
-    trendScore += 4;
-  }
-  trendScore += Math.min(7, Math.max(0, (adx14 - 12) * 0.35));
-  trendScore = clampScore(trendScore, 0, 25, 2);
-
-  // Layer 2: Technical Indicators (0..25) — RSI + MACD + VWAP + Volume
-  let technicalScore = 0;
-  if ((isLong && macdLine > macdSignal) || (isShort && macdLine < macdSignal)) {
-    technicalScore += 8;
-  }
-  if ((isLong && rsi14 >= 50 && rsi14 <= 72) || (isShort && rsi14 <= 50 && rsi14 >= 28)) {
-    technicalScore += 7;
-  } else if ((isLong && rsi14 < 30) || (isShort && rsi14 > 70)) {
-    technicalScore += 4; // Reversal zone
-  }
-  if ((isLong && lastPrice >= vwap) || (isShort && lastPrice <= vwap)) {
-    technicalScore += 5;
-  }
-  technicalScore += Math.min(5, Math.max(0, (volRatio - 0.6) * 4));
-  technicalScore = clampScore(technicalScore, 0, 25, 2);
-
-  // Layer 3: S/R & Breakout Analysis (0..25)
-  let breakoutSrScore = 6;
-  if (
-    (isLong && snap.breakoutSignal === "BULL_BREAKOUT") ||
-    (isShort && snap.breakoutSignal === "BEAR_BREAKOUT")
-  ) {
-    breakoutSrScore += 12;
-  } else {
-    const range = Math.max(1e-9, recentResistance - recentSupport);
-    const posInRange = (lastPrice - recentSupport) / range;
-    if ((isLong && posInRange <= 0.45) || (isShort && posInRange >= 0.55)) {
-      breakoutSrScore += 7; // favorable S/R entry zone
-    } else {
-      breakoutSrScore += 3;
-    }
-  }
-  const liqScore = quoteVol > 0 ? Math.min(7, Math.max(0, Math.log10(quoteVol) - 5.5)) : 2;
-  breakoutSrScore = clampScore(breakoutSrScore + liqScore, 0, 25, 2);
-
-  // Layer 4: Risk Analysis (0..25) — R:R + safe volatility + funding + confidence + capital eligibility
-  let riskScore = 0;
-  riskScore += isDir ? Math.min(9, safeRr * 3.5) : 0;
-  riskScore += atrPct >= 0.2 && atrPct <= 5.5 ? 5 : atrPct <= 9.0 ? 2 : 0;
-  const fundingOk = isLong ? fundingRatePct <= 0.05 : isShort ? fundingRatePct >= -0.05 : true;
-  if (fundingOk) riskScore += 4;
-  riskScore += Math.min(4, safeConf * 4.5);
-  if (eligible) riskScore += 3;
-  riskScore = clampScore(riskScore, 0, 25, 2);
-
-  const rawTotal = trendScore + technicalScore + breakoutSrScore + riskScore;
-  const qualityScore = clampScore(isDir ? rawTotal : Math.min(44, rawTotal * 0.6), 0, 100, 1);
-  return {
-    qualityScore,
-    trendScore,
-    technicalScore,
-    breakoutSrScore,
-    riskScore,
-  };
-}
-
-export function buildSelfDiagnosisReport(params: {
-  evaluated: RankedCandidateEvaluation[];
-  eligibilityReport: EligibilityReport;
-  scannerCategory: ScannerCategory;
-  watchlistPairs: string[];
-  selectedCandidate: RankedCandidateEvaluation | null;
-  engineStatus: "STOPPED" | "RUNNING" | "EMERGENCY_HALT";
-  nowMs?: number;
-}): SelfDiagnosisReport {
-  const { evaluated, eligibilityReport, scannerCategory, watchlistPairs, selectedCandidate, engineStatus, nowMs = Date.now() } = params;
-
-  if (scannerCategory === "FAV" && watchlistPairs.length === 0) {
-    return {
-      source: "MARKET_DATA",
-      code: "WATCHLIST_EMPTY",
-      title: "Watchlist Favorites Empty",
-      explanation: "Favorites mode (FAV) is selected, but no trading pairs are currently starred in your Watchlist.",
-      remediation: "Open Markets and star at least one USD-M Futures symbol, or switch the scanner filter to ALL / HOT.",
-      timestampMs: nowMs,
-    };
-  }
-
-  if (selectedCandidate) {
-    if (engineStatus !== "RUNNING") {
-      return {
-        source: "AI_ENGINE",
-        code: "READY_AWAITING_START",
-        title: `Valid Setup Ready (${selectedCandidate.symbol} ${selectedCandidate.direction})`,
-        explanation: `${selectedCandidate.symbol} passed all 4 AI layers (Quality ${formatScore(selectedCandidate.qualityScore)}/100) and risk checks, but Autonomous AI is currently STOPPED.`,
-        remediation: "Press START AI on Home or AI Center to enable autonomous order placement.",
-        timestampMs: nowMs,
-      };
-    }
-    return {
-      source: "AI_ENGINE",
-      code: "OPPORTUNITY_VALID",
-      title: `Top Candidate Qualified (${selectedCandidate.symbol} ${selectedCandidate.direction})`,
-      explanation: `Ranked #${selectedCandidate.rank} with Quality ${formatScore(selectedCandidate.qualityScore)}/100 (Trend ${formatScore(selectedCandidate.trendScore)}/25, Tech ${formatScore(selectedCandidate.technicalScore)}/25, S/R ${formatScore(selectedCandidate.breakoutSrScore)}/25, Risk ${formatScore(selectedCandidate.riskScore)}/25).`,
-      remediation: "Execution & Keep Tracking protection active.",
-      timestampMs: nowMs,
-    };
-  }
-
-  if (evaluated.length === 0 || eligibilityReport.totalChecked === 0) {
-    return {
-      source: "MARKET_DATA",
-      code: "NO_MARKET_DATA",
-      title: "No Market Telemetry Available",
-      explanation: `No liquid USD-M Futures candles matched scanner mode ${scannerCategory}.`,
-      remediation: "Refresh Markets or check network & Binance market data connectivity.",
-      timestampMs: nowMs,
-    };
-  }
-
-  const techValidCandidates = evaluated.filter((c) => c.technicalValid && c.strategyPassed);
-  if (techValidCandidates.length > 0 && eligibilityReport.eligibleCount === 0) {
-    const cheapest = eligibilityReport.cheapestOverallSymbol;
-    const minReq = eligibilityReport.lowestMinRequiredCapitalUsdt;
-    return {
-      source: "CAPITAL",
-      code: "MIN_NOTIONAL_AND_BALANCE",
-      title: "Valid Signals Blocked by Minimum Order Capital",
-      explanation: `${techValidCandidates.length} valid setup(s) found (${techValidCandidates.slice(0, 2).map((c) => c.symbol).join(", ")}), but $${eligibilityReport.availableUsdt.toFixed(2)} USDT available cannot cover Binance MIN_NOTIONAL + fee/SL buffer (lowest ${cheapest || "market"} requires ~$${minReq.toFixed(2)}).`,
-      remediation: "Deposit USDT, switch to ALL/HOT scanner to find lower min-notional pairs, or adjust risk/leverage within safe limits.",
-      timestampMs: nowMs,
-    };
-  }
-
-  if (eligibilityReport.eligibleCount === 0) {
-    return {
-      source: "CAPITAL",
-      code: "INSUFFICIENT_BALANCE",
-      title: "Zero Markets Eligible for Current Balance",
-      explanation: eligibilityReport.summaryReason,
-      remediation: "Add Futures USDT margin or scan ALL markets for lower MIN_NOTIONAL contracts.",
-      timestampMs: nowMs,
-    };
-  }
-
-  const riskRejected = evaluated.filter((c) => c.status === "REJECTED_RISK");
-  if (riskRejected.length > 0) {
-    const top = riskRejected[0];
-    return {
-      source: "STRATEGY",
-      code: "RISK_LIMIT",
-      title: `Risk Engine Blocked #1 ${top.symbol}`,
-      explanation: top.rejectionReason,
-      remediation: "Review exposure, max open positions, daily loss limit, or margin requirement in Risk Management.",
-      timestampMs: nowMs,
-    };
-  }
-
-  const topEval = evaluated[0];
-  return {
-    source: "STRATEGY",
-    code: "STRATEGY_GATE",
-    title: "All Candidates Below Strategy / Confidence Threshold",
-    explanation: `Evaluated ${evaluated.length} markets (${scannerCategory}); #1 ${topEval.symbol} (${formatScore(topEval.qualityScore)}/100) rejected: ${topEval.rejectionReason}`,
-    remediation: "Wait for cleaner multi-timeframe momentum/breakout alignment or inspect individual candidate rejections below.",
-    timestampMs: nowMs,
-  };
+  rr: number
+): number {
+  const isDir = decision.action === "LONG" || decision.action === "SHORT";
+  const baseConf = decision.confidence * 45;
+  const quantBonus = snap ? Math.min(25, Math.abs(snap.quantScore) * 0.25) : 10;
+  const alignBonus =
+    snap &&
+    ((decision.action === "LONG" && snap.emaAlignment === "BULL_STACK") ||
+      (decision.action === "SHORT" && snap.emaAlignment === "BEAR_STACK"))
+      ? 10
+      : 2;
+  const htfBonus =
+    snap &&
+    ((decision.action === "LONG" && snap.htfTrendBias === "BULLISH") ||
+      (decision.action === "SHORT" && snap.htfTrendBias === "BEARISH"))
+      ? 6
+      : 0;
+  const adxBonus = snap ? Math.min(8, snap.adx14 * 0.2) : 3;
+  const volBonus = snap ? Math.min(4, snap.volumeSurgeRatio * 1.5) : 1;
+  const liqBonus = snap && snap.quoteVolume24h > 0 ? Math.min(4, Math.max(0, Math.log10(snap.quoteVolume24h) - 6)) : 1;
+  const rrBonus = isDir ? Math.min(6, rr * 2) : 0;
+  const raw = (isDir ? 0 : -40) + baseConf + quantBonus + alignBonus + htfBonus + adxBonus + volBonus + liqBonus + rrBonus;
+  return Number(Math.max(0, Math.min(100, raw)).toFixed(1));
 }
 
 function validateTechnicalAndStrategy(
@@ -846,8 +530,6 @@ export function evaluateRankedCandidatesPipeline(params: {
   minRiskRewardRatio: number;
   futuresLeverage: number;
   noLeverageMode?: boolean;
-  scannerCategory?: ScannerCategory;
-  watchlistPairs?: string[];
   nowMs?: number;
 }): RankedPipelineResult {
   const {
@@ -866,240 +548,100 @@ export function evaluateRankedCandidatesPipeline(params: {
     minRiskRewardRatio,
     futuresLeverage,
     noLeverageMode = false,
-    scannerCategory = "ALL",
-    watchlistPairs = [],
     nowMs = Date.now(),
   } = params;
 
   const effectiveCeilingLev = noLeverageMode ? 1 : Math.min(20, Math.max(1, Math.round(futuresLeverage || 5)));
-  const snapBySym = new Map(
-    allSnapshots
-      .filter((s) => s && typeof s.symbol === "string" && s.symbol.trim().length > 0)
-      .map((s) => [s.symbol.trim().toUpperCase(), s])
-  );
-  const eligBySym = new Map(
-    eligibilityReport.results
-      .filter((r) => r && typeof r.symbol === "string" && r.symbol.trim().length > 0)
-      .map((r) => [r.symbol.trim().toUpperCase(), r])
-  );
-  const merged = new Map<string, { decision: AiDecision; source: "AI" | "QUANT"; isolatedError?: string }>();
+  const snapBySym = new Map(allSnapshots.map((s) => [s.symbol.toUpperCase(), s]));
+  const eligBySym = new Map(eligibilityReport.results.map((r) => [r.symbol.toUpperCase(), r]));
+  const merged = new Map<string, { decision: AiDecision; source: "AI" | "QUANT" }>();
 
   for (const d of aiDecisions) {
-    const sym = String(d?.symbol || "").trim().toUpperCase();
-    if (!sym || merged.has(sym)) continue;
-    const clampedLev = noLeverageMode ? 1 : Math.min(effectiveCeilingLev, Math.max(1, Math.round(finiteNumber(d.recommendedLeverage, effectiveCeilingLev))));
-    merged.set(sym, {
-      decision: {
-        ...d,
-        symbol: sym,
-        confidence: clampScore(d.confidence, 0, 1, 4, 0),
-        entryPrice: Math.max(0, finiteNumber(d.entryPrice, 0)),
-        stopLoss: Math.max(0, finiteNumber(d.stopLoss, 0)),
-        takeProfit: Math.max(0, finiteNumber(d.takeProfit, 0)),
-        positionFraction: clampScore(d.positionFraction, 0, 1, 4, 0),
-        recommendedLeverage: clampedLev,
-      },
-      source: "AI",
-    });
+    const sym = d.symbol.toUpperCase();
+    if (!merged.has(sym)) {
+      const clampedLev = noLeverageMode ? 1 : Math.min(effectiveCeilingLev, Math.max(1, d.recommendedLeverage || effectiveCeilingLev));
+      merged.set(sym, { decision: { ...d, symbol: sym, recommendedLeverage: clampedLev }, source: "AI" });
+    }
   }
   for (const s of allSnapshots) {
-    const sym = String(s?.symbol || "").trim().toUpperCase();
-    if (!sym || merged.has(sym)) continue;
-    try {
+    const sym = s.symbol.toUpperCase();
+    if (!merged.has(sym)) {
       merged.set(sym, {
         decision: buildQuantCandidateFromSnapshot(s, effectiveCeilingLev, minConfidence, minRiskRewardRatio),
         source: "QUANT",
       });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Invalid candidate snapshot";
-      merged.set(sym, {
-        decision: {
-          action: "NO_TRADE",
-          symbol: sym,
-          confidence: 0,
-          entryPrice: 0,
-          stopLoss: 0,
-          takeProfit: 0,
-          positionFraction: 0,
-          setupType: "NONE",
-          recommendedLeverage: effectiveCeilingLev,
-          technicalSummary: "Isolated candidate evaluation failure",
-          reasoning: msg,
-          rejectedPairs: [],
-        },
-        source: "QUANT",
-        isolatedError: `Candidate snapshot isolated: ${msg}`,
-      });
     }
   }
 
-  // Build sortable candidate entries with INDEPENDENT Technical vs Eligibility evaluations,
-  // isolating any malformed candidate so one invalid candidate never crashes the ranking pipeline.
-  const preliminary = Array.from(merged.values()).map(({ decision, source, isolatedError }) => {
+  // Build sortable candidate entries with INDEPENDENT Technical vs Eligibility evaluations
+  const preliminary = Array.from(merged.values()).map(({ decision, source }) => {
     const sym = decision.symbol.toUpperCase();
     const snap = snapBySym.get(sym);
     const candles = klines1hMap.get(sym) || [];
+    const tech = validateTechnicalAndStrategy(
+      decision,
+      source,
+      snap,
+      candles,
+      strategyRules,
+      minConfidence,
+      minRiskRewardRatio
+    );
+
     const f = filtersMap.get(sym);
+    const stopDistPct =
+      tech.direction !== "NO_TRADE" && decision.entryPrice > 0 && decision.stopLoss > 0
+        ? Math.abs(decision.entryPrice - decision.stopLoss) / decision.entryPrice
+        : undefined;
+    const exactElig =
+      stopDistPct !== undefined && snap
+        ? evaluateSymbolEligibility(
+            {
+              symbol: sym,
+              lastPrice: decision.entryPrice > 0 ? decision.entryPrice : snap.lastPrice,
+              minNotional: f?.minNotional ?? 5.0,
+              minQty: f?.minQty ?? 0,
+              stepSize: f?.stepSize ?? 0.001,
+              atrPct: snap.atrPct,
+              explicitStopDistancePct: stopDistPct,
+              quantScore: snap.quantScore,
+            },
+            eligibilityCfg
+          )
+        : eligBySym.get(sym) ??
+          evaluateSymbolEligibility(
+            {
+              symbol: sym,
+              lastPrice: decision.entryPrice > 0 ? decision.entryPrice : snap?.lastPrice ?? 0,
+              minNotional: f?.minNotional ?? 5.0,
+              minQty: f?.minQty ?? 0,
+              stepSize: f?.stepSize ?? 0.001,
+              atrPct: snap?.atrPct ?? 1.2,
+              quantScore: snap?.quantScore ?? 0,
+            },
+            eligibilityCfg
+          );
 
-    if (isolatedError) {
-      const fallbackElig = eligBySym.get(sym) ?? {
-        symbol: sym,
-        eligible: false,
-        lastPrice: 0,
-        quantScore: 0,
-        exchangeMinNotionalUsdt: f?.minNotional ?? 5,
-        effectiveMinNotionalUsdt: f?.minNotional ?? 5,
-        minQty: f?.minQty ?? 0,
-        effectiveLeverage: effectiveCeilingLev,
-        estimatedStopPct: 0.015,
-        maxSafeStopPct: 0.15,
-        liquidationSafe: true,
-        minMarginUsdt: 0,
-        estimatedFeesUsdt: 0,
-        minMarginPlusFeesUsdt: 0,
-        minCapitalForRiskUsdt: 0,
-        minCapitalForExposureUsdt: 0,
-        minRequiredCapitalUsdt: 0,
-        maxAffordableNotionalUsdt: 0,
-        capitalShortfallUsdt: 0,
-        rejectionCode: "INVALID_CANDIDATE",
-        rejectionReason: isolatedError,
-      };
-      return {
-        decision,
-        source,
-        snap,
-        tech: {
-          direction: "NO_TRADE" as const,
-          rr: 0,
-          technicalValid: false,
-          technicalReason: isolatedError,
-          strategyPassed: false,
-          strategyReason: isolatedError,
-        },
-        exactElig: fallbackElig,
-        filterMinNotional: f?.minNotional ?? 5.0,
-        filterMinQty: f?.minQty ?? 0,
-        filterStepSize: f?.stepSize ?? 0.001,
-        signalScore: 0,
-        layers: { qualityScore: 0, trendScore: 0, technicalScore: 0, breakoutSrScore: 0, riskScore: 0 },
-        isolatedError,
-      };
-    }
-
-    try {
-      const tech = validateTechnicalAndStrategy(
-        decision,
-        source,
-        snap,
-        candles,
-        strategyRules,
-        minConfidence,
-        minRiskRewardRatio
-      );
-
-      const stopDistPct =
-        tech.direction !== "NO_TRADE" && decision.entryPrice > 0 && decision.stopLoss > 0
-          ? Math.abs(decision.entryPrice - decision.stopLoss) / decision.entryPrice
-          : undefined;
-      const safeLastPrice = Math.max(0, finiteNumber(decision.entryPrice > 0 ? decision.entryPrice : snap?.lastPrice, 0));
-      const exactElig =
-        stopDistPct !== undefined && Number.isFinite(stopDistPct) && snap && safeLastPrice > 0
-          ? evaluateSymbolEligibility(
-              {
-                symbol: sym,
-                lastPrice: safeLastPrice,
-                minNotional: f?.minNotional ?? 5.0,
-                minQty: f?.minQty ?? 0,
-                stepSize: f?.stepSize ?? 0.001,
-                atrPct: Math.max(0.1, finiteNumber(snap.atrPct, 1.2)),
-                explicitStopDistancePct: stopDistPct,
-                quantScore: finiteNumber(snap.quantScore, 0),
-              },
-              eligibilityCfg
-            )
-          : eligBySym.get(sym) ??
-            evaluateSymbolEligibility(
-              {
-                symbol: sym,
-                lastPrice: safeLastPrice,
-                minNotional: f?.minNotional ?? 5.0,
-                minQty: f?.minQty ?? 0,
-                stepSize: f?.stepSize ?? 0.001,
-                atrPct: Math.max(0.1, finiteNumber(snap?.atrPct, 1.2)),
-                quantScore: finiteNumber(snap?.quantScore, 0),
-              },
-              eligibilityCfg
-            );
-
-      const layers = computeMultiLayerQualityBreakdown(decision, snap, tech.rr, exactElig.eligible);
-      return {
-        decision,
-        source,
-        snap,
-        tech,
-        exactElig,
-        filterMinNotional: finiteNumber(f?.minNotional, exactElig.exchangeMinNotionalUsdt),
-        filterMinQty: finiteNumber(f?.minQty, exactElig.minQty),
-        filterStepSize: finiteNumber(f?.stepSize, 0.001),
-        signalScore: layers.qualityScore,
-        layers,
-        isolatedError: undefined,
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Candidate evaluation failed";
-      const safeElig = eligBySym.get(sym) ?? {
-        symbol: sym,
-        eligible: false,
-        lastPrice: 0,
-        quantScore: 0,
-        exchangeMinNotionalUsdt: f?.minNotional ?? 5,
-        effectiveMinNotionalUsdt: f?.minNotional ?? 5,
-        minQty: f?.minQty ?? 0,
-        effectiveLeverage: effectiveCeilingLev,
-        estimatedStopPct: 0.015,
-        maxSafeStopPct: 0.15,
-        liquidationSafe: true,
-        minMarginUsdt: 0,
-        estimatedFeesUsdt: 0,
-        minMarginPlusFeesUsdt: 0,
-        minCapitalForRiskUsdt: 0,
-        minCapitalForExposureUsdt: 0,
-        minRequiredCapitalUsdt: 0,
-        maxAffordableNotionalUsdt: 0,
-        capitalShortfallUsdt: 0,
-        rejectionCode: "INVALID_CANDIDATE",
-        rejectionReason: msg,
-      };
-      return {
-        decision: { ...decision, action: "NO_TRADE" as const },
-        source,
-        snap,
-        tech: {
-          direction: "NO_TRADE" as const,
-          rr: 0,
-          technicalValid: false,
-          technicalReason: `Isolated candidate error: ${msg}`,
-          strategyPassed: false,
-          strategyReason: `Isolated candidate error: ${msg}`,
-        },
-        exactElig: safeElig,
-        filterMinNotional: finiteNumber(f?.minNotional, 5.0),
-        filterMinQty: finiteNumber(f?.minQty, 0),
-        filterStepSize: finiteNumber(f?.stepSize, 0.001),
-        signalScore: 0,
-        layers: { qualityScore: 0, trendScore: 0, technicalScore: 0, breakoutSrScore: 0, riskScore: 0 },
-        isolatedError: `Isolated candidate error: ${msg}`,
-      };
-    }
+    const signalScore = computeCandidateSignalScore(decision, snap, tech.rr);
+    return {
+      decision,
+      source,
+      snap,
+      tech,
+      exactElig,
+      filterMinNotional: f?.minNotional ?? exactElig.exchangeMinNotionalUsdt,
+      filterMinQty: f?.minQty ?? exactElig.minQty,
+      filterStepSize: f?.stepSize ?? 0.001,
+      signalScore,
+    };
   });
 
-  // Sort strictly by descending signal quality across all 4 AI layers
+  // Sort strictly by descending signal quality:
+  // 1) Valid technical + strategy signals first
+  // 2) Within valid signals, AI-vetted opportunities rank ahead of unvetted secondary QUANT fallbacks
+  // 3) Directional signals over NO_TRADE
+  // 4) Highest signalScore & confidence
   preliminary.sort((a, b) => {
-    const aIsolated = a.isolatedError ? 1 : 0;
-    const bIsolated = b.isolatedError ? 1 : 0;
-    if (aIsolated !== bIsolated) return aIsolated - bIsolated;
-
     const aValidTech = a.tech.technicalValid && a.tech.strategyPassed ? 1 : 0;
     const bValidTech = b.tech.technicalValid && b.tech.strategyPassed ? 1 : 0;
     if (aValidTech !== bValidTech) return bValidTech - aValidTech;
@@ -1112,16 +654,11 @@ export function evaluateRankedCandidatesPipeline(params: {
     const bDir = b.tech.direction !== "NO_TRADE" ? 1 : 0;
     if (aDir !== bDir) return bDir - aDir;
 
-    const bSig = finiteNumber(b.signalScore, 0);
-    const aSig = finiteNumber(a.signalScore, 0);
-    if (Math.abs(bSig - aSig) > 0.01) return bSig - aSig;
-
-    const bConf = finiteNumber(b.decision.confidence, 0);
-    const aConf = finiteNumber(a.decision.confidence, 0);
-    if (Math.abs(bConf - aConf) > 0.001) {
-      return bConf - aConf;
+    if (Math.abs(b.signalScore - a.signalScore) > 0.05) return b.signalScore - a.signalScore;
+    if (Math.abs(b.decision.confidence - a.decision.confidence) > 0.001) {
+      return b.decision.confidence - a.decision.confidence;
     }
-    return finiteNumber(b.snap?.quoteVolume24h, 0) - finiteNumber(a.snap?.quoteVolume24h, 0);
+    return (b.snap?.quoteVolume24h ?? 0) - (a.snap?.quoteVolume24h ?? 0);
   });
 
   let selectedCandidate: RankedCandidateEvaluation | null = null;
@@ -1130,7 +667,7 @@ export function evaluateRankedCandidatesPipeline(params: {
 
   const evaluated: RankedCandidateEvaluation[] = preliminary.map((item, idx) => {
     const rank = idx + 1;
-    const { decision, source, snap, tech, exactElig, filterMinNotional, filterMinQty, filterStepSize, signalScore, layers, isolatedError } = item;
+    const { decision, source, snap, tech, exactElig, filterMinNotional, filterMinQty, filterStepSize, signalScore } = item;
 
     let riskRes: RiskValidationResult = {
       approved: false,
@@ -1144,10 +681,7 @@ export function evaluateRankedCandidatesPipeline(params: {
     let status: CandidateStatus;
     let rejectionReason = "";
 
-    if (isolatedError) {
-      status = "REJECTED_TECHNICAL";
-      rejectionReason = isolatedError;
-    } else if (!tech.technicalValid) {
+    if (!tech.technicalValid) {
       status = "REJECTED_TECHNICAL";
       rejectionReason = tech.technicalReason;
     } else if (!tech.strategyPassed) {
@@ -1157,33 +691,22 @@ export function evaluateRankedCandidatesPipeline(params: {
       status = "REJECTED_ELIGIBILITY";
       rejectionReason = exactElig.rejectionReason;
     } else {
-      try {
-        riskRes = riskEngine.validateProposal(
-          {
-            ...decision,
-            action: tech.direction,
-          },
-          {
-            ...riskConfigBase,
-            futuresLeverage: effectiveCeilingLev,
-            noLeverageMode,
-            minNotionalUsdt: filterMinNotional,
-            minQty: filterMinQty,
-            stepSize: filterStepSize,
-          },
-          runtimeSnapshot,
-          nowMs
-        );
-      } catch (riskErr) {
-        riskRes = {
-          approved: false,
-          reason: riskErr instanceof Error ? `Risk validation error: ${riskErr.message}` : "Risk validation error",
-          computedOrderNotionalUsdt: 0,
-          computedQuantity: 0,
-          riskRewardRatio: tech.rr,
-          effectiveLeverage: effectiveCeilingLev,
-        };
-      }
+      riskRes = riskEngine.validateProposal(
+        {
+          ...decision,
+          action: tech.direction,
+        },
+        {
+          ...riskConfigBase,
+          futuresLeverage: effectiveCeilingLev,
+          noLeverageMode,
+          minNotionalUsdt: filterMinNotional,
+          minQty: filterMinQty,
+          stepSize: filterStepSize,
+        },
+        runtimeSnapshot,
+        nowMs
+      );
       if (!riskRes.approved) {
         status = "REJECTED_RISK";
         rejectionReason = riskRes.reason;
@@ -1201,22 +724,13 @@ export function evaluateRankedCandidatesPipeline(params: {
       rank,
       symbol: decision.symbol,
       direction: tech.direction,
-      confidence: clampScore(decision.confidence, 0, 1, 4, 0),
-      signalScore: clampScore(signalScore, 0, 100, 2, 0),
-      qualityScore: clampScore(layers.qualityScore, 0, 100, 2, 0),
-      trendScore: clampScore(layers.trendScore, 0, 25, 2, 0),
-      technicalScore: clampScore(layers.technicalScore, 0, 25, 2, 0),
-      breakoutSrScore: clampScore(layers.breakoutSrScore, 0, 25, 2, 0),
-      riskScore: clampScore(layers.riskScore, 0, 25, 2, 0),
-      breakoutSignal: snap?.breakoutSignal,
-      breakoutStrength: clampScore(snap?.breakoutStrength, 0, 100, 2, 0),
-      priorSupport: finiteNumber(snap?.priorSupport, 0),
-      priorResistance: finiteNumber(snap?.priorResistance, 0),
-      entryPrice: finiteNumber(decision.entryPrice, 0),
-      stopLoss: finiteNumber(decision.stopLoss, 0),
-      takeProfit: finiteNumber(decision.takeProfit, 0),
-      riskRewardRatio: clampScore(tech.rr, 0, 100, 2, 0),
-      positionFraction: clampScore(decision.positionFraction, 0, 1, 4, 0),
+      confidence: decision.confidence,
+      signalScore,
+      entryPrice: decision.entryPrice,
+      stopLoss: decision.stopLoss,
+      takeProfit: decision.takeProfit,
+      riskRewardRatio: tech.rr,
+      positionFraction: decision.positionFraction,
       recommendedLeverage: noLeverageMode ? 1 : decision.recommendedLeverage || effectiveCeilingLev,
       setupType: decision.setupType || "NONE",
       source,
@@ -1226,24 +740,22 @@ export function evaluateRankedCandidatesPipeline(params: {
       strategyReason: tech.strategyReason,
       executionEligible: exactElig.eligible,
       eligibilityReason: exactElig.rejectionReason,
-      minRequiredCapitalUsdt: finiteNumber(exactElig.minRequiredCapitalUsdt, 0),
-      estimatedNotionalUsdt: finiteNumber(
+      minRequiredCapitalUsdt: exactElig.minRequiredCapitalUsdt,
+      estimatedNotionalUsdt:
         riskRes.computedOrderNotionalUsdt > 0
           ? riskRes.computedOrderNotionalUsdt
           : exactElig.maxAffordableNotionalUsdt,
-        0
-      ),
-      computedOrderNotionalUsdt: finiteNumber(riskRes.computedOrderNotionalUsdt, 0),
-      computedQuantity: finiteNumber(riskRes.computedQuantity, 0),
+      computedOrderNotionalUsdt: riskRes.computedOrderNotionalUsdt,
+      computedQuantity: riskRes.computedQuantity,
       minNotional: filterMinNotional,
       minQty: filterMinQty,
       stepSize: filterStepSize,
-      atrPct: finiteNumber(snap?.atrPct, 1),
-      adx14: finiteNumber(snap?.adx14, 20),
-      rsi14: finiteNumber(snap?.rsi14, 50),
+      atrPct: snap?.atrPct,
+      adx14: snap?.adx14,
+      rsi14: snap?.rsi14,
       trendBias: snap?.trendBias,
       htfTrendBias: snap?.htfTrendBias,
-      fundingRatePct: finiteNumber(snap?.fundingRatePct, 0),
+      fundingRatePct: snap?.fundingRatePct,
       riskApproved: riskRes.approved,
       riskReason: riskRes.reason,
       status,
@@ -1286,7 +798,7 @@ export function evaluateRankedCandidatesPipeline(params: {
         }
       : {
           action: "NO_TRADE",
-          symbol: allSnapshots[0]?.symbol || "NONE",
+          symbol: "BTCUSDT",
           confidence: 0,
           entryPrice: 0,
           stopLoss: 0,
@@ -1322,18 +834,8 @@ export function evaluateRankedCandidatesPipeline(params: {
     : "NO_VALID_CANDIDATE";
 
   const selectedReason = pickedCandidate
-    ? `Selected #${pickedCandidate.rank} ${pickedCandidate.symbol} ${pickedCandidate.direction} (Quality ${formatScore(pickedCandidate.qualityScore)}/100, ${(pickedCandidate.confidence * 100).toFixed(0)}%, R:R 1:${pickedCandidate.riskRewardRatio.toFixed(2)})`
+    ? `Selected #${pickedCandidate.rank} ${pickedCandidate.symbol} ${pickedCandidate.direction} (${(pickedCandidate.confidence * 100).toFixed(0)}%, R:R 1:${pickedCandidate.riskRewardRatio.toFixed(2)})`
     : finalValidation.reason;
-
-  const diagnosis = buildSelfDiagnosisReport({
-    evaluated,
-    eligibilityReport,
-    scannerCategory,
-    watchlistPairs,
-    selectedCandidate: pickedCandidate,
-    engineStatus: runtimeSnapshot.status,
-    nowMs,
-  });
 
   return {
     report: {
@@ -1346,8 +848,6 @@ export function evaluateRankedCandidatesPipeline(params: {
       selectedSymbol: pickedCandidate ? pickedCandidate.symbol : null,
       selectedDirection: pickedCandidate ? pickedCandidate.direction : null,
       selectedReason,
-      scannerCategory,
-      diagnosis,
       candidates: evaluated,
     },
     selectedDecision: finalDecision,

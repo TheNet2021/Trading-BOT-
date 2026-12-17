@@ -12,8 +12,6 @@ export interface BinanceBalance {
   unrealizedProfit?: number;
 }
 
-import { ProtectionStatus } from "./types";
-
 export interface BinanceOrderResult {
   symbol: string;
   orderId: string;
@@ -31,12 +29,6 @@ export interface BinanceOrderResult {
   takeProfitOrderId?: string;
   stopLossVerified?: boolean;
   takeProfitVerified?: boolean;
-  stopLossStatus?: ProtectionStatus;
-  takeProfitStatus?: ProtectionStatus;
-  emergencyClosed?: boolean;
-  emergencyCloseOrderId?: string;
-  emergencyClosePrice?: number;
-  emergencyReason?: string;
   positionConfirmed?: boolean;
   confirmedPositionAmt?: number;
   dualSidePosition?: boolean;
@@ -70,15 +62,6 @@ export interface BinanceAccountTradeDto {
   realizedPnl?: number;
   isBuyer: boolean;
   time: number;
-}
-
-export interface BinanceIncomeRecordDto {
-  symbol: string;
-  incomeType: string;
-  income: number;
-  asset: string;
-  time: number;
-  tranId: string;
 }
 
 export interface SymbolFilters {
@@ -124,7 +107,6 @@ export interface BinanceFuturesPositionDto {
   leverage: number;
   marginType: string;
   isolatedMargin: number;
-  maintMargin?: number;
   notional: number;
 }
 
@@ -1263,7 +1245,6 @@ export class BinanceFuturesClient {
             : notional / lev;
         const roePct = usedMargin > 0 ? Number(((upnl / usedMargin) * 100).toFixed(2)) : 0;
         const liq = Number(p.liquidationPrice || 0);
-        const maintMargin = Number((p as { maintMargin?: string }).maintMargin || 0);
         return {
           symbol: p.symbol,
           positionSide:
@@ -1281,7 +1262,6 @@ export class BinanceFuturesClient {
           leverage: lev,
           marginType: p.isolated ? "ISOLATED" : "CROSSED",
           isolatedMargin: usedMargin,
-          maintMargin: maintMargin > 0 ? maintMargin : Number((notional * 0.005).toFixed(4)),
           notional,
         };
       });
@@ -1547,7 +1527,6 @@ export class BinanceFuturesClient {
         const margin =
           Number(p.isolatedMargin || 0) > 0 ? Number(p.isolatedMargin || 0) : notional / lev;
         const roePct = margin > 0 ? Number(((upnl / margin) * 100).toFixed(2)) : 0;
-      const maintMargin = Number((p as { maintMargin?: string }).maintMargin || 0);
         return {
           symbol: p.symbol,
           positionSide:
@@ -1565,7 +1544,6 @@ export class BinanceFuturesClient {
           leverage: lev,
           marginType: String(p.marginType || "isolated").toUpperCase() === "CROSS" ? "CROSSED" : "ISOLATED",
           isolatedMargin: margin,
-          maintMargin: maintMargin > 0 ? maintMargin : Number((notional * 0.005).toFixed(4)),
           notional,
         };
       });
@@ -1601,130 +1579,6 @@ export class BinanceFuturesClient {
       executedQty: Number(o.executedQty || 0),
       time: Number(o.time || 0),
     }));
-  }
-
-  async getFuturesAllOrders(
-    apiKey: string,
-    apiSecret: string,
-    env: BinanceEnvironment,
-    symbol: string,
-    limit = 40
-  ): Promise<BinanceOpenOrderDto[]> {
-    const hosts = this.getFuturesHosts(env);
-    const raw = (await this.signedRequestAcrossHosts(
-      hosts,
-      "/fapi/v1/allOrders",
-      "GET",
-      apiKey,
-      apiSecret,
-      env,
-      { symbol: symbol.toUpperCase(), limit }
-    )) as Array<Record<string, string | number>>;
-    return raw.map((o) => ({
-      symbol: String(o.symbol),
-      orderId: String(o.orderId),
-      side: String(o.side),
-      positionSide: o.positionSide ? String(o.positionSide) : undefined,
-      type: String(o.type),
-      status: String(o.status),
-      price: Number(o.price || 0),
-      stopPrice: Number(o.stopPrice || 0),
-      origQty: Number(o.origQty || 0),
-      executedQty: Number(o.executedQty || 0),
-      time: Number(o.updateTime || o.time || 0),
-    }));
-  }
-
-  async getFuturesIncome(
-    apiKey: string,
-    apiSecret: string,
-    env: BinanceEnvironment,
-    opts: { symbol?: string; incomeType?: string; startTime?: number; limit?: number } = {}
-  ): Promise<BinanceIncomeRecordDto[]> {
-    const hosts = this.getFuturesHosts(env);
-    const params: Record<string, string | number> = {
-      limit: opts.limit ?? 50,
-    };
-    if (opts.symbol) params.symbol = opts.symbol.toUpperCase();
-    if (opts.incomeType) params.incomeType = opts.incomeType;
-    if (opts.startTime && opts.startTime > 0) params.startTime = Math.floor(opts.startTime);
-    const raw = (await this.signedRequestAcrossHosts(
-      hosts,
-      "/fapi/v1/income",
-      "GET",
-      apiKey,
-      apiSecret,
-      env,
-      params
-    )) as Array<Record<string, string | number>>;
-    return raw.map((item) => ({
-      symbol: String(item.symbol || ""),
-      incomeType: String(item.incomeType || ""),
-      income: Number(item.income || 0),
-      asset: String(item.asset || "USDT"),
-      time: Number(item.time || 0),
-      tranId: String(item.tranId || `${item.symbol}_${item.time}`),
-    }));
-  }
-
-  async createFuturesListenKey(apiKey: string, env: BinanceEnvironment): Promise<string> {
-    const res = (await this.requestAcrossHosts(
-      this.getFuturesHosts(env),
-      "/fapi/v1/listenKey",
-      {
-        method: "POST",
-        headers: { "X-MBX-APIKEY": apiKey },
-      },
-      { maxRetries: 1, maxHosts: 2 },
-      env
-    )) as { listenKey?: string };
-    const key = String(res?.listenKey || "").trim();
-    if (!key) {
-      throw new BinanceApiError({
-        message: "Binance listenKey creation returned empty key.",
-        component: "BINANCE_USER_STREAM",
-        httpStatus: 502,
-      });
-    }
-    return key;
-  }
-
-  async keepAliveFuturesListenKey(
-    apiKey: string,
-    env: BinanceEnvironment,
-    listenKey?: string
-  ): Promise<boolean> {
-    const query = listenKey ? `?listenKey=${encodeURIComponent(listenKey)}` : "";
-    await this.requestAcrossHosts(
-      this.getFuturesHosts(env),
-      `/fapi/v1/listenKey${query}`,
-      {
-        method: "PUT",
-        headers: { "X-MBX-APIKEY": apiKey },
-      },
-      { maxRetries: 1, maxHosts: 2 },
-      env
-    );
-    return true;
-  }
-
-  async closeFuturesListenKey(
-    apiKey: string,
-    env: BinanceEnvironment,
-    listenKey?: string
-  ): Promise<boolean> {
-    const query = listenKey ? `?listenKey=${encodeURIComponent(listenKey)}` : "";
-    await this.requestAcrossHosts(
-      this.getFuturesHosts(env),
-      `/fapi/v1/listenKey${query}`,
-      {
-        method: "DELETE",
-        headers: { "X-MBX-APIKEY": apiKey },
-      },
-      { maxRetries: 0, maxHosts: 1 },
-      env
-    );
-    return true;
   }
 
   async getFuturesTrades(
@@ -1861,8 +1715,6 @@ export class BinanceFuturesClient {
       reduceOnly?: boolean;
       positionSide?: "LONG" | "SHORT";
       skipBalanceCheck?: boolean;
-      emergencyCloseOnSlFailure?: boolean;
-      origin?: "AI" | "MANUAL";
     }
   ): Promise<BinanceOrderResult> {
     const cleanSym = opts.symbol.toUpperCase();
@@ -2122,134 +1974,78 @@ export class BinanceFuturesClient {
     let takeProfitOrderId: string | undefined;
     let stopLossVerified = false;
     let takeProfitVerified = false;
-    let stopLossStatus: ProtectionStatus = opts.stopLoss && opts.stopLoss > 0 ? "PENDING" : "NONE";
-    let takeProfitStatus: ProtectionStatus = opts.takeProfit && opts.takeProfit > 0 ? "PENDING" : "NONE";
-    let emergencyClosed = false;
-    let emergencyCloseOrderId: string | undefined;
-    let emergencyClosePrice: number | undefined;
-    let emergencyReason: string | undefined;
     const warnings: string[] = [];
 
     if (!opts.reduceOnly && executedQty > 0) {
       const closeSide: "BUY" | "SELL" = opts.side === "BUY" ? "SELL" : "BUY";
       const liveMarkPostFill = await this.getFuturesMarkPrice(cleanSym, env).catch(() => avgFillPrice || refPrice);
       const anchorMark = liveMarkPostFill > 0 ? liveMarkPostFill : avgFillPrice || refPrice;
-      const matchesSide = (o: BinanceOpenOrderDto) =>
-        !dualSidePosition ||
-        !o.positionSide ||
-        o.positionSide === "BOTH" ||
-        o.positionSide.toUpperCase() === resolvedPositionSide;
-
-      // Duplicate bracket guard: only reuse an already-live order if its stopPrice matches our target
-      let preOpenOrders: BinanceOpenOrderDto[] = [];
-      try {
-        preOpenOrders = await this.getFuturesOpenOrders(apiKey, apiSecret, env, cleanSym);
-      } catch {
-        preOpenOrders = [];
-      }
-      const existingSl = preOpenOrders.find(
-        (o) =>
-          matchesSide(o) &&
-          o.type.toUpperCase().includes("STOP") &&
-          !o.type.toUpperCase().includes("TAKE_PROFIT") &&
-          o.stopPrice > 0 &&
-          opts.stopLoss &&
-          Math.abs(o.stopPrice - opts.stopLoss) / opts.stopLoss < 0.0015
-      );
-      const existingTp = preOpenOrders.find(
-        (o) =>
-          matchesSide(o) &&
-          o.type.toUpperCase().includes("TAKE_PROFIT") &&
-          o.stopPrice > 0 &&
-          opts.takeProfit &&
-          Math.abs(o.stopPrice - opts.takeProfit) / opts.takeProfit < 0.0015
-      );
-
-      let slFailureReason = "";
       if (opts.stopLoss && opts.stopLoss > 0) {
-        if (existingSl) {
-          stopLossOrderId = existingSl.orderId;
-          stopLossVerified = true;
-          stopLossStatus = "VERIFIED";
-        } else {
-          try {
-            const safeSl = this.sanitizeBracketStopPrice(
-              opts.stopLoss,
-              anchorMark,
-              filters.tickSize,
-              "STOP_MARKET",
-              resolvedPositionSide
-            );
-            stopLossOrderId = await this.placeBracketCloseOrder(
-              apiKey,
-              apiSecret,
-              env,
-              cleanSym,
-              closeSide,
-              "STOP_MARKET",
-              safeSl,
-              filters.tickSize,
-              dualSidePosition,
-              resolvedPositionSide
-            );
-          } catch (err) {
-            slFailureReason = err instanceof Error ? err.message : "rejected";
-            stopLossStatus = "REJECTED";
-            warnings.push(`SL bracket: ${slFailureReason}`);
-          }
+        try {
+          const safeSl = this.sanitizeBracketStopPrice(
+            opts.stopLoss,
+            anchorMark,
+            filters.tickSize,
+            "STOP_MARKET",
+            resolvedPositionSide
+          );
+          stopLossOrderId = await this.placeBracketCloseOrder(
+            apiKey,
+            apiSecret,
+            env,
+            cleanSym,
+            closeSide,
+            "STOP_MARKET",
+            safeSl,
+            filters.tickSize,
+            dualSidePosition,
+            resolvedPositionSide
+          );
+        } catch (err) {
+          warnings.push(`SL bracket: ${err instanceof Error ? err.message : "rejected"}`);
         }
       }
-
       if (opts.takeProfit && opts.takeProfit > 0) {
-        if (existingTp) {
-          takeProfitOrderId = existingTp.orderId;
-          takeProfitVerified = true;
-          takeProfitStatus = "VERIFIED";
-        } else {
-          try {
-            const safeTp = this.sanitizeBracketStopPrice(
-              opts.takeProfit,
-              anchorMark,
-              filters.tickSize,
-              "TAKE_PROFIT_MARKET",
-              resolvedPositionSide
-            );
-            takeProfitOrderId = await this.placeBracketCloseOrder(
-              apiKey,
-              apiSecret,
-              env,
-              cleanSym,
-              closeSide,
-              "TAKE_PROFIT_MARKET",
-              safeTp,
-              filters.tickSize,
-              dualSidePosition,
-              resolvedPositionSide
-            );
-          } catch (err) {
-            takeProfitStatus = "REJECTED";
-            warnings.push(`TP bracket: ${err instanceof Error ? err.message : "rejected"}`);
-          }
+        try {
+          const safeTp = this.sanitizeBracketStopPrice(
+            opts.takeProfit,
+            anchorMark,
+            filters.tickSize,
+            "TAKE_PROFIT_MARKET",
+            resolvedPositionSide
+          );
+          takeProfitOrderId = await this.placeBracketCloseOrder(
+            apiKey,
+            apiSecret,
+            env,
+            cleanSym,
+            closeSide,
+            "TAKE_PROFIT_MARKET",
+            safeTp,
+            filters.tickSize,
+            dualSidePosition,
+            resolvedPositionSide
+          );
+        } catch (err) {
+          warnings.push(`TP bracket: ${err instanceof Error ? err.message : "rejected"}`);
         }
       }
 
-      let openOrdersCheckOk = false;
-      if ((stopLossOrderId && !stopLossVerified) || (takeProfitOrderId && !takeProfitVerified)) {
+      if (stopLossOrderId || takeProfitOrderId) {
         for (let pollIdx = 0; pollIdx < 2; pollIdx++) {
           try {
             const openOrders = await this.getFuturesOpenOrders(apiKey, apiSecret, env, cleanSym);
-            openOrdersCheckOk = true;
+            const matchesSide = (o: BinanceOpenOrderDto) =>
+              !dualSidePosition || !o.positionSide || o.positionSide === "BOTH" || o.positionSide.toUpperCase() === resolvedPositionSide;
             if (stopLossOrderId) {
               stopLossVerified =
                 openOrders.some((o) => o.orderId === stopLossOrderId) ||
                 openOrders.some((o) => matchesSide(o) && o.type.includes("STOP") && !o.type.includes("TAKE_PROFIT"));
-              if (stopLossVerified) stopLossStatus = "VERIFIED";
             }
             if (takeProfitOrderId) {
               takeProfitVerified =
                 openOrders.some((o) => o.orderId === takeProfitOrderId) ||
                 openOrders.some((o) => matchesSide(o) && o.type.includes("TAKE_PROFIT"));
-              if (takeProfitVerified) takeProfitStatus = "VERIFIED";
             }
             const needSl = Boolean(stopLossOrderId) && !stopLossVerified;
             const needTp = Boolean(takeProfitOrderId) && !takeProfitVerified;
@@ -2260,60 +2056,9 @@ export class BinanceFuturesClient {
               warnings.push(`SL order ${stopLossOrderId} not yet visible in openOrders.`);
             }
           } catch {
-            // Non-fatal read check
+            // Non-fatal; stopLossVerified / takeProfitVerified remain false if openOrders could not verify
             break;
           }
-        }
-      }
-
-      // Critical Safety Rule: Never leave an AI/protected Futures position exposed without verified Stop Loss
-      const slRequiredAndMissing =
-        Boolean(opts.stopLoss && opts.stopLoss > 0) &&
-        !stopLossVerified &&
-        (!stopLossOrderId || openOrdersCheckOk);
-      const shouldEmergencyClose =
-        slRequiredAndMissing &&
-        opts.emergencyCloseOnSlFailure !== false &&
-        (opts.origin === "AI" || opts.emergencyCloseOnSlFailure === true || !stopLossOrderId);
-
-      if (shouldEmergencyClose) {
-        emergencyReason =
-          slFailureReason ||
-          "Stop-Loss order could not be placed or verified in Binance openOrders; emergency closing exposed position.";
-        try {
-          if (takeProfitOrderId) {
-            await this.cancelFuturesOrder(apiKey, apiSecret, env, cleanSym, takeProfitOrderId).catch(() => {});
-          }
-          const emergencyParams: Record<string, string | number> = {
-            symbol: cleanSym,
-            side: closeSide,
-            type: "MARKET",
-            quantity: this.formatStep(executedQty, filters.stepSize),
-            newOrderRespType: "RESULT",
-          };
-          if (dualSidePosition) {
-            emergencyParams.positionSide = resolvedPositionSide;
-          } else {
-            emergencyParams.reduceOnly = "true";
-          }
-          const closeRes = (await this.signedRequestAcrossHosts(
-            hosts,
-            "/fapi/v1/order",
-            "POST",
-            apiKey,
-            apiSecret,
-            env,
-            emergencyParams
-          )) as { orderId?: number | string; avgPrice?: string; price?: string };
-          emergencyCloseOrderId = String(closeRes.orderId || "");
-          emergencyClosePrice = Number(closeRes.avgPrice || closeRes.price || anchorMark || avgFillPrice);
-          emergencyClosed = Boolean(emergencyCloseOrderId);
-          stopLossStatus = "EMERGENCY_CLOSED";
-          warnings.push(`EMERGENCY CLOSE EXECUTED (${emergencyCloseOrderId}): ${emergencyReason}`);
-        } catch (closeErr) {
-          warnings.push(
-            `CRITICAL: SL failed AND emergency close failed: ${closeErr instanceof Error ? closeErr.message : "unknown"}`
-          );
         }
       }
     }
@@ -2335,12 +2080,6 @@ export class BinanceFuturesClient {
       takeProfitOrderId,
       stopLossVerified,
       takeProfitVerified,
-      stopLossStatus,
-      takeProfitStatus,
-      emergencyClosed,
-      emergencyCloseOrderId,
-      emergencyClosePrice,
-      emergencyReason,
       positionConfirmed,
       confirmedPositionAmt,
       dualSidePosition,

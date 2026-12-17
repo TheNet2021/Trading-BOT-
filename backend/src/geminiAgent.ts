@@ -483,52 +483,6 @@ export class GeminiAgentClient {
     }
   }
 
-  async chatWithContextStrictOrFailover(
-    systemPrompt: string,
-    userPrompt: string,
-    temperature: number,
-    maxOutputTokens: number,
-    responseMimeType: string | undefined,
-    history: Array<{ isUser: boolean; text: string }> = [],
-    opts: { deadlineMs?: number; signal?: AbortSignal; allowModelFailover?: boolean } = {}
-  ): Promise<{ text: string; modelUsed: string; latencyMs: number }> {
-    if (!this.apiKey) {
-      throw new Error("Server GEMINI_API_KEY secret is not configured on Cloudflare Worker.");
-    }
-    const historyContents = history
-      .filter((h) => h.text && h.text.trim().length > 0)
-      .slice(-8)
-      .map((h) => ({
-        role: (h.isUser ? "user" : "model") as "user" | "model",
-        parts: [{ text: h.text.slice(0, 2000) }],
-      }));
-    if (opts.allowModelFailover === false) {
-      const start = Date.now();
-      const res = await this.callGenerateContent(
-        this.primaryModel,
-        systemPrompt,
-        [{ text: userPrompt }],
-        temperature,
-        maxOutputTokens,
-        opts.deadlineMs ?? 9_500,
-        responseMimeType,
-        historyContents,
-        opts.signal,
-        false
-      );
-      return { text: res.text, modelUsed: this.primaryModel, latencyMs: Date.now() - start };
-    }
-    return this.runWithFailover(
-      systemPrompt,
-      userPrompt,
-      temperature,
-      maxOutputTokens,
-      responseMimeType,
-      historyContents,
-      { deadlineMs: opts.deadlineMs, signal: opts.signal }
-    );
-  }
-
   async chatWithContext(
     question: string,
     contextSummary: string,
@@ -572,7 +526,7 @@ export class GeminiAgentClient {
     const systemPrompt = [
       "You are the NEMOTRADE AI Vision Quant Engine — an institutional USD-M Perpetual Futures chart-reading specialist.",
       "Return strictly valid JSON with keys:",
-      '{"symbol":"<DETECTED_SYMBOL>","marketType":"PERP","detectedPrice":0,"detectedMa60":0,"action":"LONG|SHORT|NO_TRADE","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"supportLevel":0,"resistanceLevel":0,"patternDetected":"...","volumeAnalysis":"...","invalidationCondition":"...","reasoning":"..."}',
+      '{"symbol":"BTCUSDT","marketType":"PERP","detectedPrice":0,"detectedMa60":0,"action":"LONG|SHORT|NO_TRADE","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"supportLevel":0,"resistanceLevel":0,"patternDetected":"...","volumeAnalysis":"...","invalidationCondition":"...","reasoning":"..."}',
       "Geometry MUST obey: LONG => StopLoss < EntryPrice < TakeProfit; SHORT => TakeProfit < EntryPrice < StopLoss.",
     ].join("\n");
 
@@ -625,7 +579,6 @@ export class GeminiAgentClient {
       "- USD-M Perpetual Futures ONLY: output LONG (bullish: StopLoss < Entry < TakeProfit), SHORT (bearish: TakeProfit < Entry < StopLoss), HOLD, or NO_TRADE.",
       "- Multi-Market Selectivity: from all scanned markets, select ONLY the single highest-probability opportunity where 1h EMA 9/21/50 stack, 4h Higher-Timeframe trendBias (htfTrendBias), MACD momentum, VWAP side (vwapDistancePct), and quantScore align cleanly.",
       "- Regime Awareness (ADX14): ADX14 >= 22 favors TREND_CONTINUATION / BREAKOUT; ADX14 < 18 is choppy range — choose NO_TRADE unless Bollinger %B extreme (<0.12 or >0.88) offers clean MEAN_REVERSION.",
-      "- Multi-Layer Confluence (Trend + Technical + S/R Breakout + Risk): weigh priorSupport/priorResistance, breakoutSignal & breakoutStrength with volume surge alongside 1h/4h bias.",
       "- Funding Rate Squeeze Intelligence: avoid chasing crowded longs when fundingRatePct > +0.05%; avoid chasing crowded shorts when fundingRatePct < -0.05%.",
       `- Structural ATR Risk Geometry: anchor SL at 1.4x–2.2x ATR14 (or beyond recentSupport / recentResistance) and TP so Risk/Reward >= ${minRr.toFixed(2)}. Keep SL well inside liquidation distance.`,
       hasCustomStrategies
@@ -634,7 +587,7 @@ export class GeminiAgentClient {
       "- Never trade blindly: select NO_TRADE whenever setup quality, liquidity, strategy confluence, or R:R is suboptimal.",
       `- Minimum confidence required for entry: ${ctx.minConfidence}. Never invent prices; use exact lastPrice and support/resistance from telemetry.`,
       "You MUST return strictly valid JSON matching:",
-      `{"action":"LONG|SHORT|HOLD|NO_TRADE","symbol":"<SYMBOL_FROM_TELEMETRY>","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"setupType":"TREND_CONTINUATION|BREAKOUT|PULLBACK_RECLAIM|MEAN_REVERSION|NONE","recommendedLeverage":${maxLev},"technicalSummary":"...","reasoning":"...","rejectedPairs":["..."]}`,
+      `{"action":"LONG|SHORT|HOLD|NO_TRADE","symbol":"BTCUSDT","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"setupType":"TREND_CONTINUATION|BREAKOUT|PULLBACK_RECLAIM|MEAN_REVERSION|NONE","recommendedLeverage":${maxLev},"technicalSummary":"...","reasoning":"...","rejectedPairs":["..."]}`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -657,10 +610,6 @@ export class GeminiAgentClient {
       emaAlign: s.emaAlignment,
       support: s.recentSupport,
       resistance: s.recentResistance,
-      priorSupport: s.priorSupport,
-      priorResistance: s.priorResistance,
-      breakout: s.breakoutSignal,
-      breakoutStr: s.breakoutStrength,
       volSurge: Number(s.volumeSurgeRatio.toFixed(2)),
       bias1h: s.trendBias,
       bias4h: s.htfTrendBias,
@@ -721,14 +670,14 @@ export class GeminiAgentClient {
       "- Evaluate EVERY market in marketTelemetry independently — DO NOT stop after evaluating only one symbol.",
       "- Output a ranked `candidates` array (up to 12 entries) sorted in DESCENDING signal quality order (#1 best setup first), evaluating BOTH bullish LONG and bearish SHORT setups fairly.",
       "- Each candidate must specify `action`: LONG (StopLoss < Entry < TakeProfit), SHORT (TakeProfit < Entry < StopLoss), or NO_TRADE.",
-      "- Multi-Market Selectivity: score 4 layers: Trend (1h EMA 9/21/50 + 4h htfTrendBias + ADX14), Technical (RSI/MACD/VWAP/volSurge), S/R & Breakout (priorSupport/priorResistance, breakoutSignal/breakoutStrength), and Risk (liquidity + Funding Rate crowding).",
+      "- Multi-Market Selectivity: score trend alignment (1h EMA 9/21/50 + 4h htfTrendBias), MACD momentum, ADX14 >= 22 (or BB %B extreme <0.25 or >0.75 for MEAN_REVERSION), VWAP side, volume surge, liquidity, and Funding Rate crowding (avoid longs if fundingPct > +0.05%, shorts if < -0.05%).",
       `- Structural ATR Risk Geometry: anchor SL at 1.4x–2.2x ATR14 (inside liquidation distance) and TP so Risk/Reward >= ${minRr.toFixed(2)}.`,
       hasCustomStrategies
         ? "- Active Strategy Gate: check all enabled user Strategy Rules per symbol; mark NO_TRADE if rules are not satisfied."
         : "",
       `- Minimum confidence required for entry: ${ctx.minConfidence}. Never fabricate prices or force weak chop into LONG/SHORT.`,
       "Return strictly valid JSON matching:",
-      `{"candidates":[{"action":"LONG|SHORT|NO_TRADE","symbol":"<SYMBOL_FROM_TELEMETRY>","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"setupType":"TREND_CONTINUATION|BREAKOUT|PULLBACK_RECLAIM|MEAN_REVERSION|NONE","recommendedLeverage":${maxLev},"technicalSummary":"...","reasoning":"...","rejectedPairs":[]}],"rejectedPairs":["..."]}`,
+      `{"candidates":[{"action":"LONG|SHORT|NO_TRADE","symbol":"BTCUSDT","confidence":0.0,"entryPrice":0,"stopLoss":0,"takeProfit":0,"positionFraction":0.0,"setupType":"TREND_CONTINUATION|BREAKOUT|PULLBACK_RECLAIM|MEAN_REVERSION|NONE","recommendedLeverage":${maxLev},"technicalSummary":"...","reasoning":"...","rejectedPairs":[]}],"rejectedPairs":["..."]}`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -751,10 +700,6 @@ export class GeminiAgentClient {
       emaAlign: s.emaAlignment,
       support: s.recentSupport,
       resistance: s.recentResistance,
-      priorSupport: s.priorSupport,
-      priorResistance: s.priorResistance,
-      breakout: s.breakoutSignal,
-      breakoutStr: s.breakoutStrength,
       volSurge: Number(s.volumeSurgeRatio.toFixed(2)),
       bias1h: s.trendBias,
       bias4h: s.htfTrendBias,

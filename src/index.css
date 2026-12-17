@@ -1,0 +1,116 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/plus_jakarta_sans.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("/fonts/space_grotesk.ttf") format("truetype");
+  font-weight: 300 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrains_mono.ttf") format("truetype");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Cairo";
+  src: url("/fonts/cairo.ttf") format("truetype");
+  font-weight: 200 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg-deep: #05070E;
+  --bg-obsidian: #0A0E19;
+  --bg-navy: #101626;
+  --bg-elevated: #172035;
+  --border-navy: #232F4B;
+  --border-glow: #3B4E78;
+
+  --text-primary: #F8FAFC;
+  --text-secondary: #94A3B8;
+  --text-muted: #64748B;
+
+  --profit: #00D084;
+  --profit-muted: rgba(0, 208, 132, 0.14);
+  --loss: #FF4D67;
+  --loss-muted: rgba(255, 77, 103, 0.14);
+  --warning: #F59E0B;
+  --warning-muted: rgba(245, 158, 11, 0.14);
+
+  /* Default CYBER_VIOLET preset */
+  --accent: #8B5CF6;
+  --accent-light: #A78BFA;
+  --accent-deep: #6D28D9;
+  --accent-muted: rgba(139, 92, 246, 0.16);
+}
+
+[data-theme="ELECTRIC_BLUE"] {
+  --accent: #38BDF8;
+  --accent-light: #7DD3FC;
+  --accent-deep: #0284C7;
+  --accent-muted: rgba(56, 189, 248, 0.16);
+}
+
+[data-theme="INSTITUTIONAL"] {
+  --accent: #6366F1;
+  --accent-light: #818CF8;
+  --accent-deep: #4338CA;
+  --accent-muted: rgba(99, 102, 241, 0.16);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-deep);
+    color: var(--text-primary);
+    font-family: "Plus Jakarta Sans", "Cairo", system-ui, -apple-system, sans-serif;
+    overflow-x: hidden;
+  }
+
+  [dir="rtl"] body {
+    font-family: "Cairo", "Plus Jakarta Sans", system-ui, sans-serif;
+  }
+
+  .font-display {
+    font-family: "Space Grotesk", "Plus Jakarta Sans", "Cairo", sans-serif;
+  }
+
+  .font-mono-num {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #05070E;
+}
+::-webkit-scrollbar-thumb {
+  background: #232F4B;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3B4E78;
+}

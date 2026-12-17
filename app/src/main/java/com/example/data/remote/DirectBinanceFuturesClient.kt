@@ -1264,7 +1264,7 @@ class DirectBinanceFuturesClient {
 
     val mappedType = orderType.uppercase()
     if (mappedType == "LIMIT" || mappedType == "STOP_LOSS_LIMIT" || mappedType == "TAKE_PROFIT_LIMIT") {
-      params["timeInForce"] = timeInForce.takeIf { it.isNotBlank() } ?: "GTC"
+      params["timeInForce"] = timeInForce?.takeIf { it.isNotBlank() } ?: "GTC"
       price?.takeIf { it > 0.0 }?.let { params["price"] = formatStep(it, 0.01) }
       stopPrice?.takeIf { it > 0.0 }?.let { params["stopPrice"] = formatStep(it, 0.01) }
     }

@@ -9,9 +9,12 @@
     "build": "vite build",
     "start": "NODE_ENV=production tsx server.ts",
     "lint": "tsc --noEmit",
-    "test:worker": "tsc -p backend/tsconfig.json && node --test backend/dist/tests/*.test.js"
+    "test:worker": "tsc -p backend/tsconfig.json && node --test backend/dist/tests/*.test.js",
+    "android:sync": "npm run build && npx cap sync android",
+    "android:build": "npm run android:sync && cd android && ./gradlew assembleDebug"
   },
   "dependencies": {
+    "@capacitor/core": "^9.2.0",
     "@google/genai": "^1.0.0",
     "@tailwindcss/vite": "^4.1.0",
     "@vitejs/plugin-react": "^4.4.0",
@@ -24,6 +27,8 @@
     "vite": "^6.3.5"
   },
   "devDependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/cli": "^9.2.0",
     "@cloudflare/workers-types": "^4.20250422.0",
     "@types/express": "^5.0.1",
     "@types/node": "^22.15.0",

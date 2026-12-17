@@ -10,6 +10,9 @@ import { linkAbortSignals } from "./rateLimit";
 import {
   AiGatewayAttemptLog,
   AiGatewayMode,
+  AiGatewayProviderReadinessItem,
+  AiGatewayReadinessStatus,
+  AiGatewayReadinessSummary,
   AiProviderId,
   AiProviderTestResult,
   AiTokenUsage,
@@ -622,7 +625,7 @@ export class MultiProviderAiGateway {
           model: modelForProvider,
           resolvedModel: modelForProvider,
           ok: false,
-          httpStatus: 500,
+          httpStatus: 0,
           latencyMs: 0,
           promptTokens: 0,
           completionTokens: 0,
@@ -1349,4 +1352,211 @@ function selectBalancedSnapshots<T extends { symbol: string; quantScore: number 
     }
   }
   return ordered.slice(0, limit);
+}
+
+export function summarizeGatewayReadiness(
+  gateway: MultiProviderAiGateway,
+  telemetry: StoredAiGatewayTelemetry | null | undefined,
+  preferredProvider?: string | null,
+  preferredModel?: string | null,
+  allowFailover = true,
+  latestMeta?: Pick<
+    AiGatewayMeta,
+    "requestedProvider" | "requestedModel" | "providerUsed" | "modelUsed" | "resolvedModel" | "failoverOccurred" | "attempts"
+  > | null,
+  nowMs = Date.now()
+): AiGatewayReadinessSummary {
+  const requestedMode = normalizeAiGatewayMode(
+    latestMeta?.requestedProvider || preferredProvider || gateway.defaultProviderMode()
+  );
+  const reqModel = (latestMeta?.requestedModel || preferredModel || "").trim();
+  const latestAttemptByProvider = new Map<AiProviderId, AiGatewayAttemptLog>();
+  for (const att of latestMeta?.attempts || []) {
+    latestAttemptByProvider.set(att.provider, att);
+  }
+
+  const rawItems = {} as Record<AiProviderId, AiGatewayProviderReadinessItem>;
+  for (const pid of AI_PROVIDER_PRIORITY) {
+    const desc = AI_PROVIDER_CATALOG[pid];
+    const configured = gateway.isProviderConfigured(pid);
+    const stat = telemetry?.providers?.[pid];
+    const latestAtt = latestAttemptByProvider.get(pid);
+
+    const lastAttemptAtMs = Math.max(stat?.lastAttemptAtMs || 0, latestAtt?.timestampMs || 0);
+    const lastSuccessAtMs = latestAtt
+      ? latestAtt.ok
+        ? latestAtt.timestampMs
+        : stat?.lastSuccessAtMs || 0
+      : stat?.lastSuccessAtMs || 0;
+    const httpStatus = latestAtt ? latestAtt.httpStatus : stat?.lastHttpStatus || 0;
+    const lastError = latestAtt ? latestAtt.error : stat?.lastError || "";
+    const cooldownUntilMs = latestAtt
+      ? latestAtt.cooldownAppliedMs > 0
+        ? Math.max(stat?.cooldownUntilMs || 0, latestAtt.timestampMs + latestAtt.cooldownAppliedMs)
+        : latestAtt.ok
+        ? 0
+        : stat?.cooldownUntilMs || 0
+      : stat?.cooldownUntilMs || 0;
+    const cooldownRemainingSec =
+      cooldownUntilMs > nowMs ? Math.max(1, Math.ceil((cooldownUntilMs - nowMs) / 1000)) : 0;
+    const resolvedModel =
+      (latestAtt?.resolvedModel || stat?.lastResolvedModel || "").trim() ||
+      gateway.resolveDefaultModel(pid, requestedMode === pid || requestedMode === "AUTO" ? reqModel : undefined);
+    const latencyMs = latestAtt ? latestAtt.latencyMs : stat?.lastLatencyMs || 0;
+
+    const attemptedUpstream = configured && lastAttemptAtMs > 0 && httpStatus > 0 && !lastError.includes("not configured");
+    const errLower = lastError.toLowerCase();
+    const reachable =
+      attemptedUpstream &&
+      httpStatus !== 504 &&
+      httpStatus !== 502 &&
+      !errLower.includes("timed out") &&
+      !errLower.includes("network error");
+
+    const latestSucceeded =
+      latestAtt != null
+        ? latestAtt.ok
+        : lastAttemptAtMs > 0 && lastSuccessAtMs > 0 && lastSuccessAtMs >= lastAttemptAtMs && lastError === "";
+    const healthy =
+      configured &&
+      latestSucceeded &&
+      httpStatus >= 200 &&
+      httpStatus < 300 &&
+      cooldownRemainingSec === 0;
+
+    const status: AiGatewayProviderReadinessItem["status"] = !configured
+      ? "UNCONFIGURED"
+      : cooldownRemainingSec > 0 && !healthy
+      ? "COOLDOWN"
+      : healthy
+      ? "PASS"
+      : lastAttemptAtMs > 0
+      ? "FAIL"
+      : "UNVERIFIED";
+
+    rawItems[pid] = {
+      provider: pid,
+      displayName: desc.displayName,
+      configured,
+      reachable,
+      healthy,
+      selected: false,
+      status,
+      httpStatus,
+      resolvedModel,
+      latencyMs,
+      cooldownRemainingSec,
+      error: configured ? lastError : `Missing secret ${desc.secretName}`,
+    };
+  }
+
+  let activeProvider: AiProviderId;
+  let activeModel: string;
+  let failoverActive = false;
+
+  if (latestMeta && rawItems[latestMeta.providerUsed]?.healthy) {
+    activeProvider = latestMeta.providerUsed;
+    activeModel = (latestMeta.resolvedModel || latestMeta.modelUsed || rawItems[activeProvider].resolvedModel).trim();
+    failoverActive =
+      Boolean(latestMeta.failoverOccurred) ||
+      (requestedMode !== "AUTO" && requestedMode !== activeProvider);
+  } else if (requestedMode !== "AUTO" && !allowFailover) {
+    activeProvider = requestedMode;
+    activeModel = reqModel || rawItems[activeProvider].resolvedModel;
+  } else if (requestedMode !== "AUTO" && allowFailover) {
+    if (rawItems[requestedMode].healthy) {
+      activeProvider = requestedMode;
+      activeModel = reqModel || rawItems[activeProvider].resolvedModel;
+    } else if (rawItems[requestedMode].status === "UNVERIFIED" && !AI_PROVIDER_PRIORITY.some((p) => rawItems[p].healthy)) {
+      activeProvider = requestedMode;
+      activeModel = reqModel || rawItems[activeProvider].resolvedModel;
+    } else {
+      const firstHealthy = AI_PROVIDER_PRIORITY.find((p) => rawItems[p].healthy);
+      if (firstHealthy) {
+        activeProvider = firstHealthy;
+        activeModel = rawItems[firstHealthy].resolvedModel;
+        failoverActive = firstHealthy !== requestedMode;
+      } else {
+        activeProvider = requestedMode;
+        activeModel = reqModel || rawItems[activeProvider].resolvedModel;
+      }
+    }
+  } else {
+    const firstHealthy = AI_PROVIDER_PRIORITY.find((p) => rawItems[p].healthy);
+    const firstConfigured = AI_PROVIDER_PRIORITY.find((p) => rawItems[p].configured);
+    activeProvider = firstHealthy || firstConfigured || "GROQ";
+    activeModel =
+      reqModel && activeProvider === AI_PROVIDER_PRIORITY[0]
+        ? reqModel
+        : rawItems[activeProvider].resolvedModel;
+  }
+
+  const providers = {} as Record<AiProviderId, AiGatewayProviderReadinessItem>;
+  for (const pid of AI_PROVIDER_PRIORITY) {
+    providers[pid] = {
+      ...rawItems[pid],
+      selected: pid === activeProvider,
+    };
+  }
+
+  const configuredCount = AI_PROVIDER_PRIORITY.filter((p) => providers[p].configured).length;
+  const reachableCount = AI_PROVIDER_PRIORITY.filter((p) => providers[p].reachable).length;
+  const healthyCount = AI_PROVIDER_PRIORITY.filter((p) => providers[p].healthy).length;
+  const activeItem = providers[activeProvider];
+  const anyAttempted = AI_PROVIDER_PRIORITY.some((p) => providers[p].status === "FAIL" || providers[p].status === "PASS" || providers[p].status === "COOLDOWN");
+
+  const gatewayOk =
+    configuredCount > 0 &&
+    (requestedMode !== "AUTO" && !allowFailover ? activeItem.healthy : activeItem.healthy);
+
+  let gatewayStatus: AiGatewayReadinessStatus;
+  if (configuredCount === 0) {
+    gatewayStatus = "UNCONFIGURED";
+  } else if (gatewayOk && failoverActive) {
+    gatewayStatus = "FAILOVER_ACTIVE";
+  } else if (gatewayOk) {
+    gatewayStatus = "HEALTHY";
+  } else if (anyAttempted) {
+    gatewayStatus = "ERROR";
+  } else {
+    gatewayStatus = "UNVERIFIED";
+  }
+
+  const failedNotes = AI_PROVIDER_PRIORITY
+    .filter((p) => p !== activeProvider && providers[p].configured && (providers[p].status === "FAIL" || providers[p].status === "COOLDOWN"))
+    .map((p) => {
+      const it = providers[p];
+      const code = it.httpStatus > 0 ? `HTTP ${it.httpStatus}` : it.status;
+      return `${p} (${code})`;
+    });
+
+  let switchReason = "";
+  if (gatewayOk && (failoverActive || failedNotes.length > 0)) {
+    switchReason =
+      failedNotes.length > 0
+        ? `Selected ${activeProvider} (${activeModel}) — bypassed failing ${failedNotes.join(", ")}`
+        : `Selected ${activeProvider} (${activeModel}) via Auto Gateway`;
+  } else if (!gatewayOk && activeItem.status === "FAIL") {
+    switchReason = `${activeProvider} failed (${activeItem.httpStatus > 0 ? `HTTP ${activeItem.httpStatus}` : activeItem.status}): ${activeItem.error || "Check provider secret or quota"}`;
+  } else if (!gatewayOk && configuredCount === 0) {
+    switchReason = "No AI provider secrets configured in Cloudflare Worker Secrets.";
+  } else if (gatewayOk) {
+    switchReason = `${activeProvider} (${activeModel}) verified healthy (HTTP ${activeItem.httpStatus || 200}).`;
+  } else {
+    switchReason = `Pending live verification for ${activeProvider} (${activeModel}).`;
+  }
+
+  return {
+    gatewayOk,
+    gatewayStatus,
+    requestedMode,
+    allowFailover,
+    activeProvider,
+    activeModel,
+    switchReason,
+    configuredCount,
+    reachableCount,
+    healthyCount,
+    providers,
+  };
 }

@@ -118,6 +118,42 @@ export interface AiProviderTestResult {
   error: string;
 }
 
+export type AiGatewayReadinessStatus =
+  | "HEALTHY"
+  | "FAILOVER_ACTIVE"
+  | "ERROR"
+  | "UNVERIFIED"
+  | "UNCONFIGURED";
+
+export interface AiGatewayProviderReadinessItem {
+  provider: AiProviderId;
+  displayName: string;
+  configured: boolean;
+  reachable: boolean;
+  healthy: boolean;
+  selected: boolean;
+  status: "PASS" | "FAIL" | "COOLDOWN" | "UNVERIFIED" | "UNCONFIGURED";
+  httpStatus: number;
+  resolvedModel: string;
+  latencyMs: number;
+  cooldownRemainingSec: number;
+  error: string;
+}
+
+export interface AiGatewayReadinessSummary {
+  gatewayOk: boolean;
+  gatewayStatus: AiGatewayReadinessStatus;
+  requestedMode: AiGatewayMode;
+  allowFailover: boolean;
+  activeProvider: AiProviderId;
+  activeModel: string;
+  switchReason: string;
+  configuredCount: number;
+  reachableCount: number;
+  healthyCount: number;
+  providers: Record<AiProviderId, AiGatewayProviderReadinessItem>;
+}
+
 export interface EncryptedBlob {
   iv: string;
   ciphertext: string;

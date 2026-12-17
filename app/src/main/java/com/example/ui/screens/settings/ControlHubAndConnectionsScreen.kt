@@ -73,6 +73,7 @@ import com.example.data.remote.AiProvidersTestResponse
 import com.example.data.remote.AiTelemetryResponse
 import com.example.data.remote.BinanceBalanceDto
 import com.example.data.remote.BinanceDiagnosticsResponse
+import com.example.domain.AiGatewayRuntimeUiState
 import com.example.domain.AiProviderCatalog
 import com.example.domain.AppStrings
 import com.example.domain.AutonomousAiAgent
@@ -496,6 +497,7 @@ fun AiAgentConfigScreen(
   allowProviderFailover: Boolean = true,
   providersTestResult: AiProvidersTestResponse? = null,
   aiTelemetry: AiTelemetryResponse? = null,
+  gatewayRuntime: AiGatewayRuntimeUiState = AiGatewayRuntimeUiState(),
   isBusy: Boolean,
   strings: AppStrings,
   onSaveAiConfig: (AiConfig) -> Unit,
@@ -558,19 +560,42 @@ fun AiAgentConfigScreen(
     }
 
     item {
-      TerminalCard(borderColor = ElectricPurple.copy(alpha = 0.5f)) {
+      val headerColor = when (gatewayRuntime.gatewayStatus) {
+        "HEALTHY" -> ProfitEmerald
+        "FAILOVER_ACTIVE" -> ElectricBlue
+        "ERROR", "UNCONFIGURED" -> LossCrimson
+        else -> WarningAmber
+      }
+      TerminalCard(borderColor = headerColor.copy(alpha = 0.55f)) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
           StatusPill(
-            "${aiConfig.connectionStatus} (${aiConfig.lastLatencyMs} ms)",
-            if (aiConfig.connectionStatus == "CONNECTED") ProfitEmerald else ElectricBlue
+            "${gatewayRuntime.gatewayStatusLabel} (${gatewayRuntime.lastLatencyMs} ms)",
+            headerColor
           )
           StatusPill(
             if (allowFailover) "Failover ON" else "Pinned Strict",
             if (allowFailover) ElectricBlue else WarningAmber
+          )
+        }
+        MetricKeyValueRow(
+          "Active Provider & Model",
+          "${gatewayRuntime.activeProvider} (${gatewayRuntime.activeModel})",
+          ElectricBlue
+        )
+        MetricKeyValueRow(
+          "Readiness Breakdown",
+          "Healthy ${gatewayRuntime.healthyCount}/4 • Reachable ${gatewayRuntime.reachableCount}/4 • Configured ${gatewayRuntime.configuredCount}/4",
+          headerColor
+        )
+        if (gatewayRuntime.switchReason.isNotBlank()) {
+          Text(
+            gatewayRuntime.switchReason,
+            style = MaterialTheme.typography.labelSmall,
+            color = headerColor
           )
         }
         Text(
@@ -718,19 +743,13 @@ fun AiAgentConfigScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Text("Provider Health & Quota Matrix", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-          val passedCount = providersTestResult?.passedCount
-          val totalCount = providersTestResult?.results?.size
-          if (passedCount != null && totalCount != null && totalCount > 0) {
-            StatusPill(
-              "$passedCount/$totalCount PASS",
-              if (passedCount > 0) ProfitEmerald else LossCrimson
-            )
-          } else {
-            StatusPill("Tap Test All", ElectricBlue)
-          }
+          StatusPill(
+            "${gatewayRuntime.healthyCount}/4 HEALTHY",
+            if (gatewayRuntime.healthyCount > 0) ProfitEmerald else LossCrimson
+          )
         }
         Text(
-          "Each provider is verified independently with failover disabled (allowFailover = false) so failures or missing secrets are never masked.",
+          "Configured: ${gatewayRuntime.configuredCount}/4 • Reachable: ${gatewayRuntime.reachableCount}/4 • Healthy: ${gatewayRuntime.healthyCount}/4. Each provider is probed independently (allowFailover = false) so 502/504/429 errors are never masked.",
           style = MaterialTheme.typography.labelSmall,
           color = TextSecondary
         )
@@ -739,39 +758,29 @@ fun AiAgentConfigScreen(
 
     val concreteProviders = AiProviderCatalog.OPTIONS.filter { it.id != AiProviderCatalog.MODE_AUTO }
     items(concreteProviders, key = { it.id }) { opt ->
-      val testRes: AiProviderTestResultDto? = providersTestResult?.results?.firstOrNull { it.provider == opt.id }
-      val stats = aiTelemetry?.providers?.get(opt.id)
-      val configured = testRes?.configured ?: stats?.configured ?: false
-      val statusText = when {
-        testRes != null -> testRes.status
-        !configured -> "UNCONFIGURED"
-        stats != null && stats.cooldownUntilMs > System.currentTimeMillis() -> "COOLDOWN"
-        stats != null && stats.successTotal > 0 -> "READY"
-        else -> "CONFIGURED"
-      }
+      val pSnap = gatewayRuntime.providers.firstOrNull { it.provider == opt.id }
+      val configured = pSnap?.configured ?: false
+      val reachable = pSnap?.reachable ?: false
+      val healthy = pSnap?.healthy ?: false
+      val isSelected = pSnap?.selected ?: false
+      val statusText = pSnap?.status ?: "UNVERIFIED"
       val statusColor = when (statusText) {
-        "PASS", "READY" -> ProfitEmerald
+        "PASS" -> ProfitEmerald
         "FAIL" -> LossCrimson
-        "COOLDOWN", "CONFIGURED" -> WarningAmber
+        "COOLDOWN" -> WarningAmber
+        "UNVERIFIED" -> ElectricBlue
         else -> TextMuted
       }
-      val resolvedModelText = testRes?.resolvedModel?.takeIf { it.isNotBlank() }
-        ?: stats?.lastResolvedModel?.takeIf { it.isNotBlank() }
-        ?: stats?.defaultModel?.takeIf { it.isNotBlank() }
-        ?: opt.defaultModel
-      val latencyText = (testRes?.latencyMs ?: stats?.lastLatencyMs ?: 0L).let { if (it > 0) "${it}ms" else "--" }
-      val reqTokens = testRes?.tokenUsage?.totalTokens?.takeIf { it > 0 }
-        ?: stats?.totalTokens?.takeIf { it > 0 }
-        ?: 0
-      val remReqs = testRes?.remainingRequests ?: stats?.remainingRequests
-      val remToks = testRes?.remainingTokens ?: stats?.remainingTokens
-      val errorMsg = testRes?.error?.takeIf { it.isNotBlank() }
-        ?: stats?.lastError?.takeIf { it.isNotBlank() }
-        ?: ""
-      val cooldownSec = ((testRes?.cooldownUntilMs ?: stats?.cooldownUntilMs ?: 0L) - System.currentTimeMillis())
-        .coerceAtLeast(0L) / 1000L
+      val resolvedModelText = pSnap?.resolvedModel?.takeIf { it.isNotBlank() } ?: opt.defaultModel
+      val httpStatusVal = pSnap?.httpStatus ?: 0
+      val latencyText = (pSnap?.latencyMs ?: 0L).let { if (it > 0) "${it}ms" else "--" }
+      val reqTokens = pSnap?.totalTokens ?: 0
+      val remReqs = pSnap?.remainingRequests
+      val remToks = pSnap?.remainingTokens
+      val errorMsg = pSnap?.errorMessage ?: ""
+      val cooldownSec = pSnap?.cooldownRemainingSec ?: 0L
 
-      TerminalCard(borderColor = statusColor.copy(alpha = 0.45f)) {
+      TerminalCard(borderColor = (if (isSelected && healthy) ElectricBlue else statusColor).copy(alpha = 0.55f)) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
@@ -785,20 +794,55 @@ fun AiAgentConfigScreen(
               color = TextMuted
             )
           }
-          StatusPill(statusText, statusColor)
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (isSelected) {
+              StatusPill("SELECTED", ElectricBlue)
+            }
+            StatusPill(statusText, statusColor)
+          }
         }
         MetricKeyValueRow(
-          "Worker Secret",
+          "1. Secret",
           if (configured) "Configured" else "Missing (${opt.id}_API_KEY)",
           if (configured) ProfitEmerald else WarningAmber
         )
-        MetricKeyValueRow("Active / Resolved Model", resolvedModelText, ElectricBlue)
+        MetricKeyValueRow(
+          "2. Upstream Reachable",
+          when {
+            !configured -> "Unconfigured"
+            reachable && httpStatusVal > 0 -> "Reachable (HTTP $httpStatusVal)"
+            httpStatusVal > 0 -> "Unreachable (HTTP $httpStatusVal)"
+            else -> "Unattempted"
+          },
+          if (reachable) ProfitEmerald else if (httpStatusVal > 0) LossCrimson else TextMuted
+        )
+        MetricKeyValueRow(
+          "3. Health / Verification",
+          when {
+            !configured -> "Unconfigured"
+            cooldownSec > 0L && !healthy -> "Cooldown (${cooldownSec}s)"
+            healthy -> "Healthy (PASS)"
+            httpStatusVal > 0 -> "Failing (HTTP $httpStatusVal)"
+            else -> "Unverified"
+          },
+          statusColor
+        )
+        MetricKeyValueRow(
+          "4. Selection",
+          when {
+            isSelected && healthy -> "ACTIVE PROVIDER ($resolvedModelText)"
+            isSelected -> "TARGETED ($resolvedModelText)"
+            healthy -> "Healthy Standby"
+            else -> "Inactive"
+          },
+          if (isSelected) ElectricBlue else TextSecondary
+        )
         MetricKeyValueRow("Latency / Tokens", "$latencyText • $reqTokens tok")
-        if (stats != null) {
+        if ((pSnap?.requestsTotal ?: 0) > 0) {
           MetricKeyValueRow(
-            "Calls (OK / Fail)",
-            "${stats.successTotal}/${stats.requestsTotal} ok (${stats.failureTotal} fail)",
-            if (stats.failureTotal > 0 && stats.successTotal == 0) LossCrimson else TextPrimary
+            "History (OK / Fail)",
+            "${pSnap?.successTotal ?: 0}/${pSnap?.requestsTotal ?: 0} ok (${pSnap?.failureTotal ?: 0} fail)",
+            if (!healthy) WarningAmber else TextPrimary
           )
         }
         if (remReqs != null || remToks != null || cooldownSec > 0L) {

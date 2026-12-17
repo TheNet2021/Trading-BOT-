@@ -192,7 +192,15 @@ data class AiTelemetryResponse(
   val userId: String = "",
   val providers: Map<String, AiProviderStatsDto> = emptyMap(),
   val recentAttempts: List<AiAttemptLogDto> = emptyList(),
-  val updatedAtMs: Long = 0L
+  val updatedAtMs: Long = 0L,
+  val aiGatewayOk: Boolean? = null,
+  val aiGatewayStatus: String? = null,
+  val aiActiveProvider: String? = null,
+  val aiActiveModel: String? = null,
+  val aiSwitchReason: String? = null,
+  val aiProvidersConfiguredCount: Int? = null,
+  val aiProvidersReachableCount: Int? = null,
+  val aiProvidersHealthyCount: Int? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -228,7 +236,15 @@ data class AiProvidersTestResponse(
   val passedCount: Int = 0,
   val configuredCount: Int = 0,
   val telemetry: AiTelemetryResponse? = null,
-  val testedAtMs: Long = 0L
+  val testedAtMs: Long = 0L,
+  val aiGatewayOk: Boolean? = null,
+  val aiGatewayStatus: String? = null,
+  val aiActiveProvider: String? = null,
+  val aiActiveModel: String? = null,
+  val aiSwitchReason: String? = null,
+  val aiProvidersConfiguredCount: Int? = null,
+  val aiProvidersReachableCount: Int? = null,
+  val aiProvidersHealthyCount: Int? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -285,6 +301,14 @@ data class BinanceDiagnosticsResponse(
   val aiProvidersConfigured: AiProvidersConfiguredDto? = null,
   val aiGatewayMode: String = "AUTO",
   val aiGatewayFailoverEnabled: Boolean = true,
+  val aiGatewayOk: Boolean? = null,
+  val aiGatewayStatus: String? = null,
+  val aiActiveProvider: String? = null,
+  val aiActiveModel: String? = null,
+  val aiSwitchReason: String? = null,
+  val aiProvidersConfiguredCount: Int? = null,
+  val aiProvidersReachableCount: Int? = null,
+  val aiProvidersHealthyCount: Int? = null,
   val aiTelemetry: AiTelemetryResponse? = null,
   val lastCycleSummary: String? = null,
   val overallReady: Boolean = false,
@@ -553,12 +577,12 @@ data class BackendTechnicalSnapshotDto(
   val priorSupport: Double = 0.0,
   val priorResistance: Double = 0.0,
   val breakoutSignal: String = "NONE",
-  val breakoutStrength: Int = 0,
+  val breakoutStrength: Double = 0.0,
   val volumeSurgeRatio: Double = 1.0,
   val trendBias: String = "NEUTRAL",
   val htfTrendBias: String = "NEUTRAL",
   val fundingRatePct: Double = 0.0,
-  val quantScore: Int = 0
+  val quantScore: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -800,11 +824,11 @@ data class RankedCandidateDto(
   val direction: String = "NO_TRADE",
   val confidence: Double = 0.0,
   val signalScore: Double = 0.0,
-  val qualityScore: Int = 0,
-  val trendScore: Int = 0,
-  val technicalScore: Int = 0,
-  val breakoutSrScore: Int = 0,
-  val riskScore: Int = 0,
+  val qualityScore: Double = 0.0,
+  val trendScore: Double = 0.0,
+  val technicalScore: Double = 0.0,
+  val breakoutSrScore: Double = 0.0,
+  val riskScore: Double = 0.0,
   val entryPrice: Double = 0.0,
   val stopLoss: Double = 0.0,
   val takeProfit: Double = 0.0,
@@ -835,7 +859,7 @@ data class RankedCandidateDto(
   val priorSupport: Double = 0.0,
   val priorResistance: Double = 0.0,
   val breakoutSignal: String = "NONE",
-  val breakoutStrength: Int = 0,
+  val breakoutStrength: Double = 0.0,
   val riskApproved: Boolean = false,
   val riskReason: String = "",
   val status: String = "REJECTED_TECHNICAL",
@@ -947,7 +971,15 @@ data class AiTestResponse(
   val httpStatus: Int? = null,
   val component: String? = null,
   val tokenUsage: AiTokenUsageDto? = null,
-  val attempts: List<AiAttemptLogDto> = emptyList()
+  val attempts: List<AiAttemptLogDto> = emptyList(),
+  val aiGatewayOk: Boolean? = null,
+  val aiGatewayStatus: String? = null,
+  val aiActiveProvider: String? = null,
+  val aiActiveModel: String? = null,
+  val aiSwitchReason: String? = null,
+  val aiProvidersConfiguredCount: Int? = null,
+  val aiProvidersReachableCount: Int? = null,
+  val aiProvidersHealthyCount: Int? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -987,6 +1019,14 @@ data class AnalyzeMarketsResponse(
   val failoverOccurred: Boolean = false,
   val tokenUsage: AiTokenUsageDto? = null,
   val aiAttempts: List<AiAttemptLogDto> = emptyList(),
+  val aiGatewayOk: Boolean? = null,
+  val aiGatewayStatus: String? = null,
+  val aiActiveProvider: String? = null,
+  val aiActiveModel: String? = null,
+  val aiSwitchReason: String? = null,
+  val aiProvidersConfiguredCount: Int? = null,
+  val aiProvidersReachableCount: Int? = null,
+  val aiProvidersHealthyCount: Int? = null,
   val computedNotionalUsdt: Double = 0.0,
   val effectiveLeverage: Int = 5,
   val noLeverageMode: Boolean = false,

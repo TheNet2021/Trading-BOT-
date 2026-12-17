@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BinanceFuturesClient, BinanceGeoRestrictedError } from "../binanceClient";
 import {
+  computeMultiLayerQualityBreakdown,
   evaluateRankedCandidatesPipeline,
   filterTickersByScannerCategory,
   normalizeScannerCategory,
@@ -18,6 +19,7 @@ import {
   normalizeAiProviderId,
   parseDurationHintMs,
   stripReasoningAndMarkdown,
+  summarizeGatewayReadiness,
 } from "../aiGateway";
 import { KVNamespaceLike, WorkerEnv } from "../types";
 import worker from "../worker";
@@ -4291,6 +4293,437 @@ test("Unverified or malformed AI fallback response is blocked from executing a t
     assert.equal(json.failoverOccurred, true);
     assert.equal(json.approved, false, "Unverified invalid fallback decision must NEVER be approved");
     assert.equal(json.decision.action, "NO_TRADE");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Decimal qualityScore values (21.6, 23.4, 65.75, 99.99) and candidate scaling 1/10/50/100 isolate bad rows without crashing", () => {
+  const sampleSnap: ReturnType<typeof buildTechnicalSnapshot> = {
+    symbol: "SOLUSDT",
+    lastPrice: 120,
+    change24hPct: 2.1,
+    quoteVolume24h: 18_000_000,
+    trendBias: "NEUTRAL",
+    htfTrendBias: "NEUTRAL",
+    ema9: 120.2,
+    ema21: 119.8,
+    ema50: 119.0,
+    emaAlignment: "MIXED",
+    adx14: 18.4,
+    rsi14: 48.2,
+    macdLine: 0.05,
+    macdSignal: 0.04,
+    vwap: 119.75,
+    vwapDistancePct: 0.2,
+    bbPercentB: 0.55,
+    atr14: 1.8,
+    atrPct: 1.5,
+    recentSupport: 118,
+    recentResistance: 123,
+    priorSupport: 118,
+    priorResistance: 123,
+    breakoutSignal: "NONE",
+    breakoutStrength: 0,
+    volumeSurgeRatio: 0.9,
+    fundingRatePct: 0.01,
+    quantScore: 21.6,
+  };
+  const b1 = computeMultiLayerQualityBreakdown(
+    {
+      action: "LONG",
+      symbol: "SOLUSDT",
+      confidence: 0.6575,
+      entryPrice: 120,
+      stopLoss: 117.5,
+      takeProfit: 125.5,
+      positionFraction: 0.25,
+      setupType: "TREND_CONTINUATION",
+      recommendedLeverage: 1,
+      technicalSummary: "Test decimal scoring",
+      reasoning: "Decimal precision check",
+      rejectedPairs: [],
+    },
+    sampleSnap,
+    1.8,
+    true
+  );
+  assert.ok(Number.isFinite(b1.qualityScore));
+  assert.equal(typeof b1.qualityScore, "number");
+  assert.ok(b1.qualityScore > 0 && b1.qualityScore <= 100);
+
+  const makeSnap = (idx: number): ReturnType<typeof buildTechnicalSnapshot> => ({
+    symbol: idx === 0 ? "TRXUSDT" : idx === 9 ? "ADAUSDT" : `ASSET${idx}USDT`,
+    lastPrice: 1.25 + idx * 0.01,
+    change24hPct: idx % 2 === 0 ? 3.5 : -2.2,
+    quoteVolume24h: 25_000_000,
+    trendBias: idx % 3 === 0 ? "NEUTRAL" : idx % 2 === 0 ? "BULLISH" : "BEARISH",
+    htfTrendBias: idx % 2 === 0 ? "BULLISH" : "BEARISH",
+    ema9: 1.26,
+    ema21: 1.24,
+    ema50: 1.2,
+    emaAlignment: idx % 2 === 0 ? "BULL_STACK" : "BEAR_STACK",
+    rsi14: 54 + (idx % 12),
+    adx14: 24 + (idx % 10) * 0.6,
+    macdLine: 0.03,
+    macdSignal: 0.01,
+    vwap: 1.22,
+    vwapDistancePct: 0.8,
+    bbPercentB: 0.65,
+    atr14: 0.02,
+    atrPct: 1.6,
+    recentSupport: 1.19,
+    recentResistance: 1.31,
+    priorSupport: 1.19,
+    priorResistance: 1.31,
+    breakoutSignal: idx % 5 === 0 ? "BULL_BREAKOUT" : "NONE",
+    breakoutStrength: idx % 5 === 0 ? 74.5 : 18.25,
+    volumeSurgeRatio: 1.45,
+    fundingRatePct: 0.01,
+    quantScore: idx % 3 === 0 ? 21.6 : idx === 9 ? -23.4 : 42.75,
+  });
+
+  for (const count of [1, 10, 50, 100]) {
+    const snaps = Array.from({ length: count }, (_, i) => makeSnap(i));
+    // Inject one corrupt NaN snapshot when count >= 10 to verify row isolation
+    if (count >= 10) {
+      snaps[5] = {
+        ...snaps[5],
+        lastPrice: Number.NaN,
+        adx14: Number.POSITIVE_INFINITY,
+        rsi14: Number.NaN,
+        quantScore: Number.NaN,
+        breakoutStrength: Number.NaN,
+      };
+    }
+    const filtersMap = new Map(
+      snaps.map((s) => [s.symbol.toUpperCase(), { minNotional: 5, minQty: 1, stepSize: 1 }])
+    );
+    const eligibilityCfg = {
+      availableUsdt: 100,
+      usedMarginUsdt: 0,
+      configuredLeverage: 1,
+      noLeverageMode: true,
+      maxRiskPerTradePct: 5,
+      maxExposurePct: 90,
+      openSymbols: [] as string[],
+    };
+    const eligReport = evaluateMarketEligibilityBatch(
+      snaps.map((s) => ({
+        symbol: s.symbol,
+        lastPrice: Number.isFinite(s.lastPrice) ? s.lastPrice : 1.0,
+        minNotional: 5,
+        minQty: 1,
+        stepSize: 1,
+        atrPct: 1.6,
+        quantScore: Number.isFinite(s.quantScore) ? s.quantScore : 0,
+      })),
+      eligibilityCfg
+    );
+    const riskEngine = new DeterministicRiskEngine();
+    const res = evaluateRankedCandidatesPipeline({
+      totalMarketsAnalyzed: count,
+      allSnapshots: snaps,
+      aiDecisions: [],
+      filtersMap,
+      eligibilityReport: eligReport,
+      eligibilityCfg,
+      strategyRules: [],
+      klines1hMap: new Map(),
+      riskEngine,
+      riskConfigBase: {
+        allocatedCapitalUsdt: 100,
+        tradingMode: "PAPER",
+        liveModeUnlocked: false,
+        marketCategory: "FUTURES",
+        futuresLeverage: 1,
+        noLeverageMode: true,
+        maxRiskPerTradePct: 5,
+        maxDailyLossPct: 10,
+        maxOpenPositions: 4,
+        maxExposurePct: 90,
+        minRiskRewardRatio: 1.5,
+      },
+      runtimeSnapshot: {
+        status: "RUNNING",
+        allocatedUsedUsdt: 0,
+        dailyPnlUsdt: 0,
+        openPositionsCount: 0,
+        openSymbols: [],
+        recentOrderTimestampsMs: {},
+      },
+      minConfidence: 0.65,
+      minRiskRewardRatio: 1.5,
+      futuresLeverage: 1,
+      noLeverageMode: true,
+      scannerCategory: "ALL",
+      watchlistPairs: ["TRXUSDT"],
+    });
+    assert.equal(res.report.candidates.length, count);
+    for (const c of res.report.candidates) {
+      assert.ok(Number.isFinite(c.qualityScore), `qualityScore must be finite for ${c.symbol}`);
+      assert.ok(c.qualityScore >= 0 && c.qualityScore <= 100);
+      assert.ok(Number.isFinite(c.trendScore) && Number.isFinite(c.technicalScore));
+      assert.ok(Number.isFinite(c.breakoutSrScore) && Number.isFinite(c.riskScore));
+    }
+  }
+});
+
+test("AI Gateway separates configured vs reachable vs healthy states, auto-selects Groq (200) on Gemini 504, and completes end-to-end scan", async () => {
+  const env = makeEnv({
+    GROQ_API_KEY: "gsk-live-test",
+    OPENROUTER_API_KEY: "or-live-test",
+    SAMBANOVA_API_KEY: "sn-live-test",
+    GEMINI_API_KEY: "gem-live-test",
+    BINANCE_API_KEY: "b-key",
+    BINANCE_API_SECRET: "b-sec",
+    AI_DEFAULT_PROVIDER: "AUTO",
+  });
+  const headers = {
+    "X-Worker-Token": "test-worker-secret-token",
+    "Content-Type": "application/json",
+    "CF-Connecting-IP": "203.0.113.34",
+  };
+  const originalFetch = globalThis.fetch;
+
+  const trendingCandles = Array.from({ length: 60 }, (_, i) => {
+    const o = 0.20 + i * 0.0012;
+    const c = o + 0.0009;
+    const t = 1700000000000 + i * 3600000;
+    return [t, o.toFixed(5), (c + 0.0006).toFixed(5), (o - 0.0004).toFixed(5), c.toFixed(5), "800000", t + 3599000];
+  });
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/fapi/v1/time")) {
+        return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+      }
+      if (url.includes("/sapi/v1/account/apiRestrictions")) {
+        return new Response(JSON.stringify({ enableWithdrawals: false, enableFutures: true }), { status: 200 });
+      }
+      if (url.includes("/fapi/v2/account")) {
+        return new Response(JSON.stringify({ availableBalance: "25.00", assets: [], positions: [] }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/openOrders")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/exchangeInfo")) {
+        return new Response(
+          JSON.stringify({
+            symbols: [
+              {
+                symbol: "TRXUSDT",
+                status: "TRADING",
+                contractType: "PERPETUAL",
+                filters: [
+                  { filterType: "MIN_NOTIONAL", notional: "5" },
+                  { filterType: "LOT_SIZE", minQty: "1", stepSize: "1" },
+                ],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/ticker/24hr")) {
+        return new Response(
+          JSON.stringify([
+            { symbol: "TRXUSDT", lastPrice: "0.272", priceChangePercent: "6.4", quoteVolume: "90000000" },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/premiumIndex")) {
+        return new Response(JSON.stringify([{ symbol: "TRXUSDT", lastFundingRate: "0.0001" }]), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/klines")) {
+        return new Response(JSON.stringify(trendingCandles), { status: 200 });
+      }
+      if (url.includes("api.groq.com")) {
+        const bodyTxt = String(init?.body || "");
+        const isAnalyze = bodyTxt.includes("TRXUSDT");
+        return new Response(
+          JSON.stringify({
+            model: "openai/gpt-oss-120b",
+            choices: [
+              {
+                message: {
+                  content: isAnalyze
+                    ? JSON.stringify({
+                        candidates: [
+                          {
+                            action: "LONG",
+                            symbol: "TRXUSDT",
+                            confidence: 0.84,
+                            entryPrice: 0.272,
+                            stopLoss: 0.264,
+                            takeProfit: 0.292,
+                            positionFraction: 0.5,
+                            recommendedLeverage: 1,
+                            setupType: "TREND_BREAKOUT",
+                            technicalSummary: "Aligned 1h+4h bullish stack",
+                            reasoning: "Clean momentum continuation",
+                          },
+                        ],
+                      })
+                    : JSON.stringify({ status: "READY" }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 120, completion_tokens: 40, total_tokens: 160 },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("openrouter.ai")) {
+        return new Response(JSON.stringify({ error: { message: "Bad gateway" } }), { status: 502 });
+      }
+      if (url.includes("api.sambanova.ai")) {
+        return new Response(JSON.stringify({ error: { message: "Gateway timeout" } }), { status: 504 });
+      }
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(JSON.stringify({ error: { message: "Deadline expired", status: "DEADLINE_EXCEEDED" } }), { status: 504 });
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    // 1. Configure pinned GEMINI with failover ON -> diagnostics must recover to GROQ automatically
+    await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/engine/config", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          tradingMode: "PAPER",
+          allocatedCapitalUsdt: 25,
+          noLeverageMode: true,
+          futuresLeverage: 1,
+          scannerCategory: "FAV",
+          watchlistPairs: ["TRXUSDT"],
+          preferredProvider: "GEMINI",
+          preferredModel: "gemini-4-hydrogen",
+          allowProviderFailover: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+
+    // 2. Test all 4 providers independently: Groq 200, Gemini 504, SambaNova 504, OpenRouter 502
+    const matrixRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/providers/test", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({}),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(matrixRes.status, 200);
+    const matrixJson = (await matrixRes.json()) as {
+      anyOk: boolean;
+      passedCount: number;
+      configuredCount: number;
+      aiGatewayOk: boolean;
+      aiGatewayStatus: string;
+      aiActiveProvider: string;
+      aiActiveModel: string;
+      aiSwitchReason: string;
+      aiProvidersConfiguredCount: number;
+      aiProvidersReachableCount: number;
+      aiProvidersHealthyCount: number;
+      telemetry: Parameters<typeof summarizeGatewayReadiness>[1];
+    };
+    assert.equal(matrixJson.configuredCount, 4);
+    assert.equal(matrixJson.passedCount, 1);
+    assert.equal(matrixJson.aiProvidersConfiguredCount, 4);
+    assert.equal(matrixJson.aiProvidersReachableCount, 1);
+    assert.equal(matrixJson.aiProvidersHealthyCount, 1);
+    assert.equal(matrixJson.aiGatewayOk, true);
+    assert.equal(matrixJson.aiGatewayStatus, "FAILOVER_ACTIVE");
+    assert.equal(matrixJson.aiActiveProvider, "GROQ");
+    assert.equal(matrixJson.aiActiveModel, "openai/gpt-oss-120b");
+    assert.ok(matrixJson.aiSwitchReason.includes("GROQ"));
+
+    // Strictly pinned GEMINI with failover OFF must NOT silently switch to GROQ
+    const pinnedGateway = new MultiProviderAiGateway(env);
+    const pinnedReadiness = summarizeGatewayReadiness(
+      pinnedGateway,
+      matrixJson.telemetry,
+      "GEMINI",
+      "gemini-4-hydrogen",
+      false
+    );
+    assert.equal(pinnedReadiness.activeProvider, "GEMINI");
+    assert.equal(pinnedReadiness.gatewayOk, false);
+    assert.equal(pinnedReadiness.gatewayStatus, "ERROR");
+
+    // 3. Diagnostics endpoint must still show GEMINI_CONNECTED FAIL while overallReady & aiGatewayOk = true via GROQ
+    const diagRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/diagnostics?env=TESTNET", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(diagRes.status, 200);
+    const diagJson = (await diagRes.json()) as {
+      overallReady: boolean;
+      aiGatewayOk: boolean;
+      aiGatewayStatus: string;
+      aiActiveProvider: string;
+      aiActiveModel: string;
+      aiProvidersConfiguredCount: number;
+      aiProvidersReachableCount: number;
+      aiProvidersHealthyCount: number;
+      checks: Array<{ key: string; status: string }>;
+    };
+    assert.equal(diagJson.checks.find((c) => c.key === "GEMINI_CONNECTED")?.status, "FAIL");
+    assert.equal(diagJson.aiGatewayOk, true);
+    assert.equal(diagJson.aiActiveProvider, "GROQ");
+    assert.equal(diagJson.aiActiveModel, "openai/gpt-oss-120b");
+    assert.equal(diagJson.aiProvidersConfiguredCount, 4);
+    assert.equal(diagJson.aiProvidersHealthyCount, 1);
+    assert.equal(diagJson.overallReady, true);
+
+    // 4. End-to-end scan -> Groq selection -> decimal qualityScore -> Strategy & Capital gates -> approved
+    const analyzeRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          tradingMode: "PAPER",
+          allocatedCapitalUsdt: 25,
+          noLeverageMode: true,
+          futuresLeverage: 1,
+          scannerCategory: "FAV",
+          symbols: ["TRXUSDT"],
+          preferredProvider: "GEMINI",
+          allowProviderFailover: true,
+          engineRunning: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(analyzeRes.status, 200);
+    const analyzeJson = (await analyzeRes.json()) as {
+      approved: boolean;
+      providerUsed: string;
+      resolvedModel: string;
+      failoverOccurred: boolean;
+      aiGatewayOk: boolean;
+      aiActiveProvider: string;
+      rankedSelection: { candidates: Array<{ qualityScore: number }> };
+      decision: { action: string; symbol: string };
+    };
+    assert.equal(analyzeJson.providerUsed, "GROQ");
+    assert.equal(analyzeJson.resolvedModel, "openai/gpt-oss-120b");
+    assert.equal(analyzeJson.failoverOccurred, true);
+    assert.equal(analyzeJson.aiGatewayOk, true);
+    assert.equal(analyzeJson.aiActiveProvider, "GROQ");
+    assert.equal(analyzeJson.decision.action, "LONG");
+    assert.equal(analyzeJson.decision.symbol, "TRXUSDT");
+    assert.equal(analyzeJson.approved, true);
+    assert.ok(analyzeJson.rankedSelection.candidates[0].qualityScore > 0);
   } finally {
     globalThis.fetch = originalFetch;
   }

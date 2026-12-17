@@ -44,6 +44,7 @@ import com.example.domain.ScannerCategory
 import com.example.domain.SelfDiagnosisBuilder
 import com.example.domain.SelfDiagnosisUiModel
 import com.example.domain.formatCryptoPrice
+import com.example.domain.formatScoreDisplay
 import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
@@ -285,10 +286,11 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
     "SHORT" -> LossCrimson
     else -> WarningAmber
   }
-  val qScore = candidate.qualityScore.takeIf { it > 0 } ?: candidate.signalScore.toInt().coerceIn(0, 100)
+  val qScore = candidate.qualityScore.takeIf { it > 0.0 } ?: candidate.signalScore.coerceIn(0.0, 100.0)
+  val qScoreText = formatScoreDisplay(qScore)
   val qColor = when {
-    qScore >= 70 -> ProfitEmerald
-    qScore >= 50 -> ElectricBlue
+    qScore >= 70.0 -> ProfitEmerald
+    qScore >= 50.0 -> ElectricBlue
     else -> WarningAmber
   }
 
@@ -333,7 +335,7 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
           fontWeight = FontWeight.Bold
         )
         StatusPill(text = candidate.direction, color = dirColor)
-        StatusPill(text = "Q$qScore", color = qColor)
+        StatusPill(text = "Q$qScoreText", color = qColor)
         Text(
           text = "${(candidate.confidence * 100).toInt()}%",
           style = MaterialTheme.typography.labelSmall,
@@ -356,21 +358,22 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
     }
 
     // 4-Layer Score & Breakout pills
-    if (candidate.trendScore > 0 || candidate.technicalScore > 0 || candidate.breakoutSignal != "NONE") {
+    if (candidate.trendScore > 0.0 || candidate.technicalScore > 0.0 || candidate.breakoutSignal != "NONE") {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
         Text(
-          text = "T:${candidate.trendScore} Tc:${candidate.technicalScore} SR:${candidate.breakoutSrScore} R:${candidate.riskScore}",
+          text = "T:${formatScoreDisplay(candidate.trendScore)} Tc:${formatScoreDisplay(candidate.technicalScore)} SR:${formatScoreDisplay(candidate.breakoutSrScore)} R:${formatScoreDisplay(candidate.riskScore)}",
           style = MaterialTheme.typography.labelSmall,
           color = TextSecondary,
           modifier = Modifier.weight(1f)
         )
         if (candidate.breakoutSignal == "BULL_BREAKOUT" || candidate.breakoutSignal == "BEAR_BREAKOUT") {
+          val bStr = formatScoreDisplay(candidate.breakoutStrength)
           StatusPill(
-            text = if (candidate.breakoutSignal == "BULL_BREAKOUT") "BULL BREAKOUT ${candidate.breakoutStrength}" else "BEAR BREAKOUT ${candidate.breakoutStrength}",
+            text = if (candidate.breakoutSignal == "BULL_BREAKOUT") "BULL BREAKOUT $bStr" else "BEAR BREAKOUT $bStr",
             color = if (candidate.breakoutSignal == "BULL_BREAKOUT") ProfitEmerald else LossCrimson
           )
         }
@@ -409,7 +412,7 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
       )
     } else if (candidate.status == "SELECTED" || candidate.status == "EXECUTED") {
       Text(
-        text = "Quality $qScore/100 • R:R 1:${"%.2f".format(candidate.riskRewardRatio)} • ${candidate.recommendedLeverage}x • ${candidate.source}",
+        text = "Quality $qScoreText/100 • R:R 1:${"%.2f".format(candidate.riskRewardRatio)} • ${candidate.recommendedLeverage}x • ${candidate.source}",
         style = MaterialTheme.typography.labelSmall,
         color = ProfitEmerald
       )

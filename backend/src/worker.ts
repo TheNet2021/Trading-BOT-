@@ -17,6 +17,7 @@ import {
   MultiProviderAiGateway,
   normalizeAiGatewayMode,
   normalizeAiProviderId,
+  summarizeGatewayReadiness,
 } from "./aiGateway";
 import {
   AiDecision,
@@ -338,20 +339,24 @@ function buildDiagnosisFromError(info: StructuredErrorInfo, nowMs = Date.now()):
 
 function parseClientSnapshots(raw: unknown): TechnicalSnapshot[] {
   if (!Array.isArray(raw)) return [];
+  const finiteOr = (v: unknown, fb: number): number => {
+    const n = typeof v === "number" ? v : Number(v);
+    return Number.isFinite(n) ? n : fb;
+  };
   const out: TechnicalSnapshot[] = [];
-  for (const item of raw.slice(0, 16)) {
+  for (const item of raw.slice(0, 120)) {
     if (typeof item !== "object" || item === null) continue;
     const r = item as Record<string, unknown>;
     const symbol = String(r.symbol || "").trim().toUpperCase();
-    const lastPrice = Number(r.lastPrice || 0);
-    if (!/^[A-Z0-9]{4,16}$/.test(symbol) || !Number.isFinite(lastPrice) || lastPrice <= 0) continue;
+    const lastPrice = finiteOr(r.lastPrice, 0);
+    if (!/^[A-Z0-9]{4,16}$/.test(symbol) || lastPrice <= 0) continue;
     const bias = String(r.trendBias || "NEUTRAL").toUpperCase();
     const htf = String(r.htfTrendBias || "NEUTRAL").toUpperCase();
     const align = String(r.emaAlignment || "MIXED").toUpperCase();
-    const recentSupport = Number(r.recentSupport || lastPrice * 0.98);
-    const recentResistance = Number(r.recentResistance || lastPrice * 1.02);
-    const priorSupport = Number(r.priorSupport || recentSupport);
-    const priorResistance = Number(r.priorResistance || recentResistance);
+    const recentSupport = Math.max(0, finiteOr(r.recentSupport, lastPrice * 0.98)) || lastPrice * 0.98;
+    const recentResistance = Math.max(recentSupport, finiteOr(r.recentResistance, lastPrice * 1.02)) || lastPrice * 1.02;
+    const priorSupport = Math.max(0, finiteOr(r.priorSupport, recentSupport)) || recentSupport;
+    const priorResistance = Math.max(priorSupport, finiteOr(r.priorResistance, recentResistance)) || recentResistance;
     const rawBreakout = String(r.breakoutSignal || "NONE").toUpperCase();
     const breakoutSignal: TechnicalSnapshot["breakoutSignal"] =
       rawBreakout === "BULL_BREAKOUT" || rawBreakout === "BEAR_BREAKOUT"
@@ -364,20 +369,20 @@ function parseClientSnapshots(raw: unknown): TechnicalSnapshot[] {
     out.push({
       symbol,
       lastPrice,
-      change24hPct: Number(r.change24hPct || 0),
-      quoteVolume24h: Number(r.quoteVolume24h || 0),
-      rsi14: Number(r.rsi14 ?? 50),
-      ema9: Number(r.ema9 ?? lastPrice),
-      ema21: Number(r.ema21 ?? lastPrice),
-      ema50: Number(r.ema50 ?? lastPrice),
-      macdLine: Number(r.macdLine || 0),
-      macdSignal: Number(r.macdSignal || 0),
-      atr14: Number(r.atr14 || lastPrice * 0.01),
-      atrPct: Number(r.atrPct || 1),
-      adx14: Number(r.adx14 ?? 20),
-      vwap: Number(r.vwap ?? lastPrice),
-      vwapDistancePct: Number(r.vwapDistancePct || 0),
-      bbPercentB: Number(r.bbPercentB ?? 0.5),
+      change24hPct: finiteOr(r.change24hPct, 0),
+      quoteVolume24h: Math.max(0, finiteOr(r.quoteVolume24h, 0)),
+      rsi14: Math.max(0, Math.min(100, finiteOr(r.rsi14, 50))),
+      ema9: finiteOr(r.ema9, lastPrice),
+      ema21: finiteOr(r.ema21, lastPrice),
+      ema50: finiteOr(r.ema50, lastPrice),
+      macdLine: finiteOr(r.macdLine, 0),
+      macdSignal: finiteOr(r.macdSignal, 0),
+      atr14: Math.max(0, finiteOr(r.atr14, lastPrice * 0.01)),
+      atrPct: Math.max(0, finiteOr(r.atrPct, 1)),
+      adx14: Math.max(0, finiteOr(r.adx14, 20)),
+      vwap: finiteOr(r.vwap, lastPrice),
+      vwapDistancePct: finiteOr(r.vwapDistancePct, 0),
+      bbPercentB: finiteOr(r.bbPercentB, 0.5),
       emaAlignment:
         align === "BULL_STACK" || align === "BEAR_STACK" ? align : "MIXED",
       recentSupport,
@@ -385,12 +390,12 @@ function parseClientSnapshots(raw: unknown): TechnicalSnapshot[] {
       priorSupport,
       priorResistance,
       breakoutSignal,
-      breakoutStrength: Number(r.breakoutStrength ?? (breakoutSignal === "NONE" ? 0 : 65)),
-      volumeSurgeRatio: Number(r.volumeSurgeRatio ?? 1),
+      breakoutStrength: Math.max(0, Math.min(100, finiteOr(r.breakoutStrength, breakoutSignal === "NONE" ? 0 : 65))),
+      volumeSurgeRatio: Math.max(0, finiteOr(r.volumeSurgeRatio, 1)),
       trendBias: bias === "BULLISH" || bias === "BEARISH" ? bias : "NEUTRAL",
       htfTrendBias: htf === "BULLISH" || htf === "BEARISH" ? htf : "NEUTRAL",
-      fundingRatePct: Number(r.fundingRatePct || 0),
-      quantScore: Number(r.quantScore || 0),
+      fundingRatePct: finiteOr(r.fundingRatePct, 0),
+      quantScore: Math.max(-100, Math.min(100, finiteOr(r.quantScore, 0))),
     });
   }
   return out;
@@ -401,15 +406,18 @@ function parseClientSymbolFilters(
 ): Map<string, { minNotional: number; minQty: number; stepSize: number }> {
   const map = new Map<string, { minNotional: number; minQty: number; stepSize: number }>();
   if (!Array.isArray(raw)) return map;
-  for (const item of raw.slice(0, 150)) {
+  for (const item of raw.slice(0, 200)) {
     if (typeof item !== "object" || item === null) continue;
     const r = item as Record<string, unknown>;
     const sym = String(r.symbol || "").trim().toUpperCase();
     if (!/^[A-Z0-9]{4,16}$/.test(sym)) continue;
+    const mn = Number(r.minNotional);
+    const mq = Number(r.minQty);
+    const ss = Number(r.stepSize);
     map.set(sym, {
-      minNotional: Math.max(1, Number(r.minNotional || 5)),
-      minQty: Math.max(0, Number(r.minQty || 0)),
-      stepSize: Math.max(0, Number(r.stepSize || 0.001)),
+      minNotional: Math.max(1, Number.isFinite(mn) && mn > 0 ? mn : 5),
+      minQty: Math.max(0, Number.isFinite(mq) ? mq : 0),
+      stepSize: Math.max(0, Number.isFinite(ss) && ss > 0 ? ss : 0.001),
     });
   }
   return map;
@@ -1582,7 +1590,11 @@ export default {
 
           const diagGateway = new MultiProviderAiGateway(env);
           const aiProvidersConfigured = diagGateway.getConfiguredProviders();
-          const [hosts, geminiCheck, credOutcome, diagExec, engineCfg, engineRuntime, tracked, aiTelemetry] =
+          const hasNonGeminiProvider =
+            aiProvidersConfigured.GROQ ||
+            aiProvidersConfigured.OPENROUTER ||
+            aiProvidersConfigured.SAMBANOVA;
+          const [hosts, geminiCheck, credOutcome, diagExec, engineCfg, engineRuntime, tracked, aiTelemetryBefore] =
             await Promise.all([
               binanceClient.diagnoseConnectivity(binEnv, {
                 timeoutMs: 4_000,
@@ -1609,6 +1621,73 @@ export default {
               vault.getTrackedPositions(uid),
               vault.getAiTelemetry(uid),
             ]);
+
+          const effectiveGatewayMode = normalizeAiGatewayMode(
+            engineCfg.preferredProvider || diagGateway.defaultProviderMode()
+          );
+          const effectiveFailover = engineCfg.allowProviderFailover ?? true;
+          let gatewayTestRes = null as Awaited<ReturnType<MultiProviderAiGateway["testGatewayConnection"]>> | null;
+          if (hasNonGeminiProvider && effectiveGatewayMode !== "GEMINI") {
+            gatewayTestRes = await diagGateway.testGatewayConnection({
+              preferredProvider: effectiveGatewayMode,
+              modelId: engineCfg.preferredModel || "",
+              allowProviderFailover: effectiveFailover,
+              telemetry: aiTelemetryBefore,
+              deadlineMs: 4_500,
+              signal: diagDeadline.signal,
+            });
+          } else if (hasNonGeminiProvider && effectiveGatewayMode === "GEMINI" && !geminiCheck.ok && effectiveFailover) {
+            gatewayTestRes = await diagGateway.testGatewayConnection({
+              preferredProvider: "AUTO",
+              allowProviderFailover: true,
+              telemetry: aiTelemetryBefore,
+              deadlineMs: 4_500,
+              signal: diagDeadline.signal,
+            });
+          }
+
+          const attemptsToRecord = [...(gatewayTestRes?.attempts || [])];
+          if (aiProvidersConfigured.GEMINI && !attemptsToRecord.some((a) => a.provider === "GEMINI")) {
+            attemptsToRecord.push({
+              provider: "GEMINI",
+              model: geminiCheck.modelUsed || GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen"),
+              resolvedModel: geminiCheck.modelUsed || GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen"),
+              ok: geminiCheck.ok,
+              httpStatus: geminiCheck.ok ? 200 : geminiCheck.httpStatus || 502,
+              latencyMs: geminiCheck.latencyMs || 0,
+              promptTokens: 0,
+              completionTokens: 0,
+              totalTokens: 0,
+              rateLimited: geminiCheck.httpStatus === 429,
+              cooldownAppliedMs: geminiCheck.httpStatus === 429 ? 15_000 : 0,
+              error: geminiCheck.ok ? "" : geminiCheck.message,
+              timestampMs: Date.now(),
+            });
+          }
+          const aiTelemetry =
+            attemptsToRecord.length > 0
+              ? await vault.recordAiGatewayTelemetry(uid, attemptsToRecord)
+              : aiTelemetryBefore;
+          const gatewayReadiness = summarizeGatewayReadiness(
+            diagGateway,
+            aiTelemetry,
+            effectiveGatewayMode,
+            engineCfg.preferredModel,
+            effectiveFailover,
+            gatewayTestRes && gatewayTestRes.ok
+              ? {
+                  requestedProvider: effectiveGatewayMode,
+                  requestedModel: engineCfg.preferredModel || "",
+                  providerUsed: gatewayTestRes.providerUsed,
+                  modelUsed: gatewayTestRes.modelUsed,
+                  resolvedModel: gatewayTestRes.resolvedModel,
+                  failoverOccurred:
+                    gatewayTestRes.failoverOccurred ||
+                    (effectiveGatewayMode !== "AUTO" && effectiveGatewayMode !== gatewayTestRes.providerUsed),
+                  attempts: attemptsToRecord,
+                }
+              : null
+          );
 
           const anyGeo451 = hosts.some((h) => h.geoRestricted451);
           const anyWaf403 = hosts.some((h) => h.httpStatus === 403);
@@ -1659,6 +1738,8 @@ export default {
 
           const geminiAction = geminiCheck.ok
             ? "Ready"
+            : gatewayReadiness.gatewayOk
+            ? `Gemini HTTP ${geminiCheck.httpStatus || 504}. Active AI Gateway automatically switched to ${gatewayReadiness.activeProvider} (${gatewayReadiness.activeModel}).`
             : geminiCheck.component === "GEMINI_API_KEY_MISSING"
             ? "Add GEMINI_API_KEY secret in Cloudflare Worker Dashboard -> Variables & Secrets."
             : geminiCheck.httpStatus === 503 || geminiCheck.httpStatus === 429
@@ -1813,13 +1894,16 @@ export default {
             },
           ];
 
-          const criticalFail = checks.some(
+          const nonAiCriticalFail = checks.some(
             (c) =>
               c.status === "FAIL" &&
-              (c.key === "GEMINI_CONNECTED" ||
-                c.key === "CLOUDFLARE_CONNECTED" ||
+              (c.key === "CLOUDFLARE_CONNECTED" ||
                 c.key === "BINANCE_AUTHENTICATED")
           );
+          const aiGatewayReady =
+            gatewayReadiness.gatewayStatus === "UNVERIFIED"
+              ? geminiCheck.ok
+              : gatewayReadiness.gatewayOk;
 
           return jsonResponse(request, env, 200, {
             environment: binEnv,
@@ -1837,10 +1921,18 @@ export default {
               gemini: aiProvidersConfigured.GEMINI,
             },
             aiGatewayMode: engineCfg.preferredProvider || "AUTO",
-            aiGatewayFailoverEnabled: engineCfg.allowProviderFailover ?? true,
+            aiGatewayFailoverEnabled: effectiveFailover,
+            aiGatewayOk: aiGatewayReady,
+            aiGatewayStatus: gatewayReadiness.gatewayStatus,
+            aiActiveProvider: gatewayReadiness.activeProvider,
+            aiActiveModel: gatewayReadiness.activeModel,
+            aiSwitchReason: gatewayReadiness.switchReason,
+            aiProvidersConfiguredCount: gatewayReadiness.configuredCount,
+            aiProvidersReachableCount: gatewayReadiness.reachableCount,
+            aiProvidersHealthyCount: gatewayReadiness.healthyCount,
             aiTelemetry,
             lastCycleSummary: engineRuntime.lastActionSummary,
-            overallReady: !criticalFail && geminiCheck.ok,
+            overallReady: !nonAiCriticalFail && aiGatewayReady,
             summary: `${checks.filter((c) => c.status === "PASS").length}/10 checks passed`,
             checks,
             hosts,
@@ -2329,8 +2421,36 @@ export default {
           telemetry,
           deadlineMs: 11_000,
         });
-        await vault.recordAiGatewayTelemetry(uid, status.attempts);
-        return jsonResponse(request, env, status.ok ? 200 : status.httpStatus || 503, status);
+        const updatedTel = await vault.recordAiGatewayTelemetry(uid, status.attempts);
+        const testReadiness = summarizeGatewayReadiness(
+          gateway,
+          updatedTel,
+          preferredProvider,
+          modelId,
+          allowProviderFailover,
+          status.ok
+            ? {
+                requestedProvider: status.requestedProvider,
+                requestedModel: status.requestedModel,
+                providerUsed: status.providerUsed,
+                modelUsed: status.modelUsed,
+                resolvedModel: status.resolvedModel,
+                failoverOccurred: status.failoverOccurred,
+                attempts: status.attempts,
+              }
+            : null
+        );
+        return jsonResponse(request, env, status.ok ? 200 : status.httpStatus || 503, {
+          ...status,
+          aiGatewayOk: testReadiness.gatewayOk,
+          aiGatewayStatus: testReadiness.gatewayStatus,
+          aiActiveProvider: testReadiness.activeProvider,
+          aiActiveModel: testReadiness.activeModel,
+          aiSwitchReason: testReadiness.switchReason,
+          aiProvidersConfiguredCount: testReadiness.configuredCount,
+          aiProvidersReachableCount: testReadiness.reachableCount,
+          aiProvidersHealthyCount: testReadiness.healthyCount,
+        });
       }
 
       if ((method === "POST" || method === "GET") && path === "/api/v1/ai/providers/test") {
@@ -2338,6 +2458,7 @@ export default {
           ? await readJsonBody(request).catch(() => ({} as Record<string, unknown>))
           : ({} as Record<string, unknown>);
         const gateway = new MultiProviderAiGateway(env);
+        const storedCfg = await vault.getEngineConfig(uid);
         const singleProviderRaw = String(
           body.provider || url.searchParams.get("provider") || ""
         ).trim();
@@ -2351,11 +2472,26 @@ export default {
           const telemetry = single.attempt
             ? await vault.recordAiGatewayTelemetry(uid, [single.attempt])
             : await vault.getAiTelemetry(uid);
+          const summary = summarizeGatewayReadiness(
+            gateway,
+            telemetry,
+            storedCfg.preferredProvider || gateway.defaultProviderMode(),
+            storedCfg.preferredModel || "",
+            storedCfg.allowProviderFailover ?? true
+          );
           return jsonResponse(request, env, 200, {
             results: [single.result],
             anyOk: single.result.ok,
             passedCount: single.result.ok ? 1 : 0,
             configuredCount: single.result.configured ? 1 : 0,
+            aiGatewayOk: summary.gatewayOk,
+            aiGatewayStatus: summary.gatewayStatus,
+            aiActiveProvider: summary.activeProvider,
+            aiActiveModel: summary.activeModel,
+            aiSwitchReason: summary.switchReason,
+            aiProvidersConfiguredCount: summary.configuredCount,
+            aiProvidersReachableCount: summary.reachableCount,
+            aiProvidersHealthyCount: summary.healthyCount,
             telemetry,
             testedAtMs: Date.now(),
           });
@@ -2372,19 +2508,55 @@ export default {
         }
         const batch = await gateway.testAllProvidersIndependently(overrides);
         const telemetry = await vault.recordAiGatewayTelemetry(uid, batch.attempts);
+        const summary = summarizeGatewayReadiness(
+          gateway,
+          telemetry,
+          storedCfg.preferredProvider || gateway.defaultProviderMode(),
+          storedCfg.preferredModel || "",
+          storedCfg.allowProviderFailover ?? true
+        );
         return jsonResponse(request, env, 200, {
           results: batch.results,
           anyOk: batch.anyOk,
           passedCount: batch.passedCount,
           configuredCount: batch.configuredCount,
+          aiGatewayOk: summary.gatewayOk,
+          aiGatewayStatus: summary.gatewayStatus,
+          aiActiveProvider: summary.activeProvider,
+          aiActiveModel: summary.activeModel,
+          aiSwitchReason: summary.switchReason,
+          aiProvidersConfiguredCount: summary.configuredCount,
+          aiProvidersReachableCount: summary.reachableCount,
+          aiProvidersHealthyCount: summary.healthyCount,
           telemetry,
           testedAtMs: Date.now(),
         });
       }
 
       if (method === "GET" && path === "/api/v1/ai/telemetry") {
-        const telemetry = await vault.getAiTelemetry(uid);
-        return jsonResponse(request, env, 200, telemetry);
+        const gateway = new MultiProviderAiGateway(env);
+        const [telemetry, storedCfg] = await Promise.all([
+          vault.getAiTelemetry(uid),
+          vault.getEngineConfig(uid),
+        ]);
+        const summary = summarizeGatewayReadiness(
+          gateway,
+          telemetry,
+          storedCfg.preferredProvider || gateway.defaultProviderMode(),
+          storedCfg.preferredModel || "",
+          storedCfg.allowProviderFailover ?? true
+        );
+        return jsonResponse(request, env, 200, {
+          ...telemetry,
+          aiGatewayOk: summary.gatewayOk,
+          aiGatewayStatus: summary.gatewayStatus,
+          aiActiveProvider: summary.activeProvider,
+          aiActiveModel: summary.activeModel,
+          aiSwitchReason: summary.switchReason,
+          aiProvidersConfiguredCount: summary.configuredCount,
+          aiProvidersReachableCount: summary.reachableCount,
+          aiProvidersHealthyCount: summary.healthyCount,
+        });
       }
 
       if (method === "POST" && path === "/api/v1/ai/chat") {
@@ -3178,6 +3350,16 @@ export default {
             },
           ];
 
+          const telemetryAfterAnalyze = await vault.getAiTelemetry(uid);
+          const analyzeReadiness = summarizeGatewayReadiness(
+            gateway,
+            telemetryAfterAnalyze,
+            preferredProvider,
+            preferredModel,
+            allowProviderFailover,
+            aiMeta
+          );
+
           return jsonResponse(request, env, 200, {
             decision,
             approved: validation.approved,
@@ -3190,6 +3372,14 @@ export default {
             failoverOccurred: aiMeta.failoverOccurred,
             tokenUsage: aiMeta.tokenUsage,
             aiAttempts: aiMeta.attempts,
+            aiGatewayOk: analyzeReadiness.gatewayOk,
+            aiGatewayStatus: analyzeReadiness.gatewayStatus,
+            aiActiveProvider: analyzeReadiness.activeProvider,
+            aiActiveModel: analyzeReadiness.activeModel,
+            aiSwitchReason: analyzeReadiness.switchReason,
+            aiProvidersConfiguredCount: analyzeReadiness.configuredCount,
+            aiProvidersReachableCount: analyzeReadiness.reachableCount,
+            aiProvidersHealthyCount: analyzeReadiness.healthyCount,
             computedNotionalUsdt: validation.computedOrderNotionalUsdt,
             effectiveLeverage: validation.effectiveLeverage,
             noLeverageMode,

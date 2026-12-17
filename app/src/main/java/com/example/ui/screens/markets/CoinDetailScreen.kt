@@ -147,7 +147,7 @@ fun CoinDetailScreen(
         TerminalCard {
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Quantitative Telemetry", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-            StatusPill("${indicatorSnapshot.trendBias} (${indicatorSnapshot.quantScore})", if (indicatorSnapshot.quantScore >= 0) ProfitEmerald else LossCrimson)
+            StatusPill("${indicatorSnapshot.trendBias} (${com.example.domain.formatScoreDisplay(indicatorSnapshot.quantScore)})", if (indicatorSnapshot.quantScore >= 0.0) ProfitEmerald else LossCrimson)
           }
           MetricKeyValueRow("RSI (14)", "%.1f".format(indicatorSnapshot.rsi14))
           MetricKeyValueRow("EMA 9 / 21 / 50", "${formatCryptoPrice(indicatorSnapshot.ema9)} / ${formatCryptoPrice(indicatorSnapshot.ema21)} / ${formatCryptoPrice(indicatorSnapshot.ema50)}")

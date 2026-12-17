@@ -39,13 +39,23 @@ data class IndicatorSnapshot(
   val vwapDistancePct: Double = 0.0,
   val emaAlignment: String = "MIXED",
   val setupRegime: String = "RANGE",
-  val quantScore: Int = 0,
+  val quantScore: Double = 0.0,
   val priorSupport: Double = 0.0,
   val priorResistance: Double = 0.0,
   val breakoutSignal: String = "NONE",
-  val breakoutStrength: Int = 0,
-  val qualityScore: Int = 0
+  val breakoutStrength: Double = 0.0,
+  val qualityScore: Double = 0.0
 )
+
+fun formatScoreDisplay(score: Double): String {
+  val safe = if (score.isFinite()) score else 0.0
+  val rounded = kotlin.math.round(safe * 100.0) / 100.0
+  return if (rounded % 1.0 == 0.0) {
+    rounded.toLong().toString()
+  } else {
+    String.format(java.util.Locale.US, "%.2f", rounded).trimEnd('0').trimEnd('.')
+  }
+}
 
 data class BollingerPoint(val upper: Double, val middle: Double, val lower: Double)
 
@@ -364,13 +374,13 @@ object TechnicalIndicators {
     val breakoutStrength = when (breakoutSignal) {
       "BULL_BREAKOUT" -> {
         val distAtr = if (atr14 > 0.0) ((last - priorResistance) / atr14).coerceIn(0.0, 2.5) else 0.5
-        (45.0 + distAtr * 18.0 + (volRatio.coerceIn(0.5, 2.5) - 0.5) * 15.0).toInt().coerceIn(0, 100)
+        kotlin.math.round((45.0 + distAtr * 18.0 + (volRatio.coerceIn(0.5, 2.5) - 0.5) * 15.0).coerceIn(0.0, 100.0) * 10.0) / 10.0
       }
       "BEAR_BREAKOUT" -> {
         val distAtr = if (atr14 > 0.0) ((priorSupport - last) / atr14).coerceIn(0.0, 2.5) else 0.5
-        (45.0 + distAtr * 18.0 + (volRatio.coerceIn(0.5, 2.5) - 0.5) * 15.0).toInt().coerceIn(0, 100)
+        kotlin.math.round((45.0 + distAtr * 18.0 + (volRatio.coerceIn(0.5, 2.5) - 0.5) * 15.0).coerceIn(0.0, 100.0) * 10.0) / 10.0
       }
-      else -> 0
+      else -> 0.0
     }
 
     val emaAlignment = when {
@@ -379,23 +389,23 @@ object TechnicalIndicators {
       else -> "MIXED"
     }
 
-    var score = 0
-    if (ema9 > ema21) score += 18 else score -= 18
-    if (ema21 > ema50) score += 18 else score -= 18
-    if (last > ema50) score += 12 else score -= 12
-    if (last > vwap) score += 10 else score -= 10
-    if (macdPoint.histogram > 0) score += 14 else score -= 14
-    if (rsi14 in 48.0..66.0 && ema9 > ema21) score += 14
-    else if (rsi14 in 34.0..52.0 && ema9 < ema21) score -= 14
-    else if (rsi14 > 74.0) score -= 15
-    else if (rsi14 < 26.0) score += 10
+    var score = 0.0
+    if (ema9 > ema21) score += 18.0 else score -= 18.0
+    if (ema21 > ema50) score += 18.0 else score -= 18.0
+    if (last > ema50) score += 12.0 else score -= 12.0
+    if (last > vwap) score += 10.0 else score -= 10.0
+    if (macdPoint.histogram > 0) score += 14.0 else score -= 14.0
+    if (rsi14 in 48.0..66.0 && ema9 > ema21) score += 14.0
+    else if (rsi14 in 34.0..52.0 && ema9 < ema21) score -= 14.0
+    else if (rsi14 > 74.0) score -= 15.0
+    else if (rsi14 < 26.0) score += 10.0
     if (volRatio >= 1.25) {
-      score += if (ema9 >= ema21) 14 else -14
+      score += if (ema9 >= ema21) 14.0 else -14.0
     }
     if (adx14 >= 25.0) {
-      score += if (emaAlignment == "BULL_STACK") 10 else if (emaAlignment == "BEAR_STACK") -10 else 0
+      score += if (emaAlignment == "BULL_STACK") 10.0 else if (emaAlignment == "BEAR_STACK") -10.0 else 0.0
     }
-    score = score.coerceIn(-100, 100)
+    score = score.coerceIn(-100.0, 100.0)
 
     val bias = when {
       ema9 > ema21 && ema21 > ema50 && macdPoint.line > macdPoint.signal -> "BULLISH"
@@ -408,12 +418,12 @@ object TechnicalIndicators {
       adx14 >= 18.0 && (bbPercentB < 0.25 || bbPercentB > 0.75) -> "PULLBACK"
       else -> "RANGE"
     }
-    val isBull = score >= 0
-    val trendLayer = ((if (emaAlignment != "MIXED") 14 else 6) + if (adx14 >= 25.0) 11 else if (adx14 >= 18.0) 7 else 2).coerceIn(0, 25)
-    val techLayer = ((abs(score) / 100.0 * 16.0).toInt() + if ((isBull && macdPoint.histogram > 0) || (!isBull && macdPoint.histogram < 0)) 9 else 2).coerceIn(0, 25)
-    val breakoutLayer = if (breakoutSignal != "NONE") (14 + (breakoutStrength / 100.0 * 11.0).toInt()).coerceIn(0, 25) else if ((isBull && last >= vwap) || (!isBull && last <= vwap)) 11 else 5
-    val riskLayer = (if (atrPct in 0.2..5.0) 18 else 9) + if (volRatio >= 1.0) 7 else 3
-    val qualityScore = (trendLayer + techLayer + breakoutLayer + riskLayer.coerceIn(0, 25)).coerceIn(0, 100)
+    val isBull = score >= 0.0
+    val trendLayer = ((if (emaAlignment != "MIXED") 14.0 else 6.0) + if (adx14 >= 25.0) 11.0 else if (adx14 >= 18.0) 7.0 else 2.0).coerceIn(0.0, 25.0)
+    val techLayer = ((abs(score) / 100.0 * 16.0) + if ((isBull && macdPoint.histogram > 0) || (!isBull && macdPoint.histogram < 0)) 9.0 else 2.0).coerceIn(0.0, 25.0)
+    val breakoutLayer = if (breakoutSignal != "NONE") (14.0 + (breakoutStrength / 100.0 * 11.0)).coerceIn(0.0, 25.0) else if ((isBull && last >= vwap) || (!isBull && last <= vwap)) 11.0 else 5.0
+    val riskLayer = ((if (atrPct in 0.2..5.0) 18.0 else 9.0) + if (volRatio >= 1.0) 7.0 else 3.0).coerceIn(0.0, 25.0)
+    val qualityScore = kotlin.math.round((trendLayer + techLayer + breakoutLayer + riskLayer).coerceIn(0.0, 100.0) * 10.0) / 10.0
 
     return IndicatorSnapshot(
       symbol = symbol,

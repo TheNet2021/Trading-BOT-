@@ -10,6 +10,7 @@ import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.model.TradingStrategy
 import com.example.data.remote.AiChatResponse
+import com.example.data.remote.AiProviderStatsDto
 import com.example.data.remote.AiProvidersTestResponse
 import com.example.data.remote.AiTelemetryResponse
 import com.example.data.remote.AnalyzeMarketsResponse
@@ -20,6 +21,7 @@ import com.example.data.remote.RankedCandidateDto
 import com.example.data.remote.RankedSelectionReportDto
 import com.example.data.remote.WorkerPerformanceTradeDto
 import com.example.data.repository.BinanceStreamParser
+import com.example.domain.AiGatewayHealthResolver
 import com.example.domain.AiProviderCatalog
 import com.example.domain.AutonomousAiAgent
 import com.example.domain.CandleBar
@@ -466,7 +468,7 @@ class ExampleUnitTest {
       vwap = 128.0,
       lastPrice = 135.0,
       atrPct = 1.8,
-      quantScore = 65
+      quantScore = 65.0
     )
     val matchingStrategy = TradingStrategy(
       name = "Trend EMA 9/21",
@@ -555,7 +557,7 @@ class ExampleUnitTest {
       recentSupport = 98.0,
       recentResistance = 108.0,
       volumeRatio = 1.4,
-      quantScore = 60,
+      quantScore = 60.0,
       trendBias = "BULLISH",
       setupRegime = "TREND_UP"
     )
@@ -946,7 +948,7 @@ class ExampleUnitTest {
       vwap = 0.25,
       lastPrice = 0.26,
       atrPct = 0.8,
-      quantScore = 52
+      quantScore = 52.0
     )
     // Rule strictly scoped to XRPUSDT with impossible RSI limit must NOT block DOGEUSDT
     val xrpOnlyRule = TradingStrategy(
@@ -1355,7 +1357,7 @@ class ExampleUnitTest {
       lastPrice = 12.95,
       atrPct = 1.2,
       volumeRatio = 1.25,
-      quantScore = 44
+      quantScore = 44.0
     )
     val gateNeutral = StrategyGateEvaluator.evaluateStrategyAndMarketGate(
       action = "LONG",
@@ -1381,7 +1383,7 @@ class ExampleUnitTest {
       bbPercentB = 0.11,
       macdLine = 0.02,
       macdSignal = -0.01,
-      quantScore = 36
+      quantScore = 36.0
     )
     val gateReversal = StrategyGateEvaluator.evaluateStrategyAndMarketGate(
       action = "LONG",
@@ -1681,10 +1683,10 @@ class ExampleUnitTest {
 
     val snap = TechnicalIndicators.analyze("SOLUSDT", bars)
     assertEquals("BULL_BREAKOUT", snap.breakoutSignal)
-    assertTrue(snap.breakoutStrength > 40)
+    assertTrue(snap.breakoutStrength > 40.0)
     assertTrue(snap.priorResistance < snap.lastPrice)
     assertTrue(snap.priorSupport < snap.priorResistance)
-    assertTrue(snap.qualityScore in 50..100)
+    assertTrue(snap.qualityScore in 50.0..100.0)
   }
 
   @Test
@@ -1932,6 +1934,177 @@ class ExampleUnitTest {
     assertEquals("openai/gpt-oss-120b", analyze.resolvedModel)
     assertFalse(analyze.failoverOccurred)
     assertEquals(390, analyze.tokenUsage?.totalTokens)
+  }
+
+  @Test
+  fun `moshi parses decimal qualityScore 21_6 23_4 65_75 99_99 across 1 10 50 and 100 candidates`() {
+    val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    val adapter = moshi.adapter(AnalyzeMarketsResponse::class.java)
+    val scoresSample = listOf(21.6, 48.25, 55.5, 65.75, 72.1, 80.4, 88.8, 91.2, 99.99, 23.4)
+
+    for (count in listOf(1, 10, 50, 100)) {
+      val candidatesJson = (0 until count).joinToString(",") { idx ->
+        val qScore = when (idx) {
+          0 -> 21.6
+          9 -> 23.4
+          2 -> 65.75
+          3 -> 99.99
+          else -> scoresSample[idx % scoresSample.size]
+        }
+        """
+          {
+            "rank": ${idx + 1},
+            "symbol": "PAIR${idx}USDT",
+            "direction": "LONG",
+            "confidence": 0.78,
+            "signalScore": $qScore,
+            "qualityScore": $qScore,
+            "trendScore": 16.5,
+            "technicalScore": 18.25,
+            "breakoutSrScore": 14.75,
+            "riskScore": 16.25,
+            "breakoutStrength": 71.5,
+            "status": "STANDBY_VALID"
+          }
+        """.trimIndent()
+      }
+      val raw = """
+        {
+          "approved": false,
+          "reason": "Scan $count",
+          "providerUsed": "GROQ",
+          "resolvedModel": "openai/gpt-oss-120b",
+          "aiGatewayOk": true,
+          "aiGatewayStatus": "HEALTHY",
+          "aiActiveProvider": "GROQ",
+          "aiActiveModel": "openai/gpt-oss-120b",
+          "rankedSelection": {
+            "totalMarketsAnalyzed": $count,
+            "deepAnalyzedCount": $count,
+            "candidates": [$candidatesJson]
+          }
+        }
+      """.trimIndent()
+
+      val parsed = adapter.fromJson(raw)
+      assertNotNull(parsed)
+      val list = parsed!!.rankedSelection!!.candidates
+      assertEquals(count, list.size)
+      assertEquals(21.6, list[0].qualityScore, 0.001)
+      if (count >= 10) {
+        assertEquals(23.4, list[9].qualityScore, 0.001)
+        assertEquals(65.75, list[2].qualityScore, 0.001)
+        assertEquals(99.99, list[3].qualityScore, 0.001)
+      }
+      assertEquals(16.5, list[0].trendScore, 0.001)
+      assertEquals(18.25, list[0].technicalScore, 0.001)
+      assertEquals(71.5, list[0].breakoutStrength, 0.001)
+    }
+  }
+
+  @Test
+  fun `ai gateway resolver separates configured reachable healthy selected and recovers from gemini 504 to groq 200`() {
+    val telemetry = AiTelemetryResponse(
+      userId = "u1",
+      providers = mapOf(
+        "GROQ" to AiProviderStatsDto(
+          provider = "GROQ",
+          configured = true,
+          requestsTotal = 3,
+          successTotal = 3,
+          failureTotal = 0,
+          totalTokens = 450,
+          lastLatencyMs = 180L,
+          lastHttpStatus = 200,
+          lastResolvedModel = "openai/gpt-oss-120b",
+          lastError = "",
+          lastSuccessAtMs = 1_000_000L,
+          lastAttemptAtMs = 1_000_000L
+        ),
+        "OPENROUTER" to AiProviderStatsDto(
+          provider = "OPENROUTER",
+          configured = true,
+          requestsTotal = 2,
+          successTotal = 0,
+          failureTotal = 2,
+          lastHttpStatus = 502,
+          lastError = "Bad gateway",
+          lastSuccessAtMs = 0L,
+          lastAttemptAtMs = 1_000_000L
+        ),
+        "SAMBANOVA" to AiProviderStatsDto(
+          provider = "SAMBANOVA",
+          configured = true,
+          requestsTotal = 2,
+          successTotal = 0,
+          failureTotal = 2,
+          lastHttpStatus = 504,
+          lastError = "Gateway timeout",
+          lastSuccessAtMs = 0L,
+          lastAttemptAtMs = 1_000_000L
+        ),
+        "GEMINI" to AiProviderStatsDto(
+          provider = "GEMINI",
+          configured = true,
+          requestsTotal = 5,
+          successTotal = 2,
+          failureTotal = 3,
+          lastHttpStatus = 504,
+          lastError = "Gemini timed out (HTTP 504)",
+          lastResolvedModel = "gemini-4-hydrogen",
+          lastSuccessAtMs = 900_000L,
+          lastAttemptAtMs = 1_000_000L
+        )
+      ),
+      updatedAtMs = 1_000_000L
+    )
+
+    val autoState = AiGatewayHealthResolver.resolve(
+      requestedModeRaw = "AUTO",
+      preferredModel = "",
+      allowFailover = true,
+      telemetry = telemetry,
+      providersTest = null,
+      lastExecution = null,
+      nowMs = 1_001_000L
+    )
+    assertEquals("GROQ", autoState.activeProvider)
+    assertEquals("openai/gpt-oss-120b", autoState.activeModel)
+    assertEquals(4, autoState.configuredCount)
+    assertEquals(1, autoState.reachableCount)
+    assertEquals(1, autoState.healthyCount)
+    assertTrue(autoState.gatewayOk)
+    assertEquals("HEALTHY", autoState.gatewayStatus)
+    val geminiRow = autoState.providers.first { it.provider == "GEMINI" }
+    assertFalse("Gemini with historical successTotal>0 followed by 504 must NOT be healthy", geminiRow.healthy)
+    assertEquals("FAIL", geminiRow.status)
+
+    val failoverState = AiGatewayHealthResolver.resolve(
+      requestedModeRaw = "GEMINI",
+      preferredModel = "gemini-4-hydrogen",
+      allowFailover = true,
+      telemetry = telemetry,
+      providersTest = null,
+      lastExecution = null,
+      nowMs = 1_001_000L
+    )
+    assertEquals("GROQ", failoverState.activeProvider)
+    assertEquals("FAILOVER_ACTIVE", failoverState.gatewayStatus)
+    assertTrue(failoverState.gatewayOk)
+    assertTrue(failoverState.switchReason.contains("GROQ"))
+
+    val pinnedState = AiGatewayHealthResolver.resolve(
+      requestedModeRaw = "GEMINI",
+      preferredModel = "gemini-4-hydrogen",
+      allowFailover = false,
+      telemetry = telemetry,
+      providersTest = null,
+      lastExecution = null,
+      nowMs = 1_001_000L
+    )
+    assertEquals("GEMINI", pinnedState.activeProvider)
+    assertFalse(pinnedState.gatewayOk)
+    assertEquals("ERROR", pinnedState.gatewayStatus)
   }
 }
 

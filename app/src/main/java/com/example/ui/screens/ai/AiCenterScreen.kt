@@ -60,6 +60,7 @@ import com.example.data.repository.FundingRateItem
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import com.example.domain.AgentChatMessage
+import com.example.domain.AiGatewayRuntimeUiState
 import com.example.domain.AiProviderCatalog
 import com.example.domain.AppStrings
 import com.example.domain.IndicatorSnapshot
@@ -118,6 +119,8 @@ fun AiCenterScreen(
   preferredModel: String = "",
   allowProviderFailover: Boolean = true,
   aiTelemetry: AiTelemetryResponse? = null,
+  gatewayRuntime: AiGatewayRuntimeUiState = AiGatewayRuntimeUiState(),
+  liveEnginePhase: String = "IDLE",
   onAnalyzeNow: () -> Unit,
   onCheckEligibility: () -> Unit = {},
   onFixDiagnosis: ((SelfDiagnosisUiModel) -> Unit)? = null,
@@ -150,23 +153,53 @@ fun AiCenterScreen(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Column(modifier = Modifier.weight(1f)) {
-            val activeOpt = AiProviderCatalog.findOption(preferredProvider)
-            val modelLabel = preferredModel.ifBlank { aiConfig.modelId }.ifBlank { activeOpt.defaultModel.ifBlank { "Priority Chain" } }
-            val failoverText = if (allowProviderFailover) "Failover ON" else "Pinned"
-            Text(strings.screenAiAgent, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            val reqOpt = AiProviderCatalog.findOption(gatewayRuntime.requestedMode.ifBlank { preferredProvider })
+            val activeOpt = AiProviderCatalog.findOption(gatewayRuntime.activeProvider)
+            val modelLabel = gatewayRuntime.activeModel.ifBlank {
+              preferredModel.ifBlank { aiConfig.modelId }.ifBlank { activeOpt.defaultModel }
+            }
+            val failoverText = if (gatewayRuntime.allowFailover) "ON" else "Pinned"
+            val gatewayBadgeColor = when (gatewayRuntime.gatewayStatus) {
+              "HEALTHY" -> ProfitEmerald
+              "FAILOVER_ACTIVE" -> ElectricBlue
+              "ERROR", "UNCONFIGURED" -> LossCrimson
+              else -> WarningAmber
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Text(strings.screenAiAgent, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+              StatusPill(text = gatewayRuntime.gatewayStatusLabel, color = gatewayBadgeColor)
+            }
             Text(
-              "AI Gateway: ${activeOpt.shortLabel} ($modelLabel) • $failoverText • ${aiConfig.connectionStatus}",
+              "AI Gateway: ${reqOpt.shortLabel} • Failover: $failoverText • Stage: $liveEnginePhase",
               style = MaterialTheme.typography.labelSmall,
-              color = ElectricBlue
+              color = TextSecondary
             )
-            if (aiTelemetry != null) {
-              val configuredSecrets = aiTelemetry.providers.values.count { it.configured }
-              val totalTok = aiTelemetry.providers.values.sumOf { it.totalTokens }
+            Text(
+              "Active: ${activeOpt.shortLabel} ($modelLabel)",
+              style = MaterialTheme.typography.labelMedium,
+              color = ElectricBlue,
+              fontWeight = FontWeight.SemiBold
+            )
+            Text(
+              "Healthy: ${gatewayRuntime.healthyCount}/4 • Reachable: ${gatewayRuntime.reachableCount}/4 • Configured: ${gatewayRuntime.configuredCount}/4 • ${gatewayRuntime.totalTokensUsed} tok",
+              style = MaterialTheme.typography.labelSmall,
+              color = TextMuted
+            )
+            if (gatewayRuntime.switchReason.isNotBlank()) {
               Text(
-                "Providers Ready: $configuredSecrets/4 • Gateway Usage: $totalTok tok",
+                gatewayRuntime.switchReason,
                 style = MaterialTheme.typography.labelSmall,
-                color = TextMuted
+                color = when (gatewayRuntime.gatewayStatus) {
+                  "HEALTHY" -> ProfitEmerald
+                  "FAILOVER_ACTIVE" -> WarningAmber
+                  "ERROR", "UNCONFIGURED" -> LossCrimson
+                  else -> TextSecondary
+                }
               )
             }
           }
@@ -319,8 +352,8 @@ fun AiCenterScreen(
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Quant Perp Matrix (${indicatorSnapshot.symbol})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 StatusPill(
-                  text = "${indicatorSnapshot.trendBias} (${indicatorSnapshot.quantScore})",
-                  color = if (indicatorSnapshot.quantScore >= 0) ProfitEmerald else LossCrimson
+                  text = "${indicatorSnapshot.trendBias} (${com.example.domain.formatScoreDisplay(indicatorSnapshot.quantScore)})",
+                  color = if (indicatorSnapshot.quantScore >= 0.0) ProfitEmerald else LossCrimson
                 )
               }
               MetricKeyValueRow("RSI (14) / ADX (14)", "${"%.1f".format(indicatorSnapshot.rsi14)} • ADX ${"%.1f".format(indicatorSnapshot.adx14)}")

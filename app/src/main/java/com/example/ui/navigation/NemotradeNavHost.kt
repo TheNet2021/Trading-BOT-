@@ -227,6 +227,7 @@ private fun AuthenticatedAppShell(
   val allowAiFailover by vm.allowAiFailoverState.collectAsStateWithLifecycle()
   val aiProvidersTest by vm.aiProvidersTestState.collectAsStateWithLifecycle()
   val aiTelemetry by vm.aiTelemetryState.collectAsStateWithLifecycle()
+  val aiGatewayRuntime by vm.aiGatewayRuntimeState.collectAsStateWithLifecycle()
   val selfDiagnosis by vm.selfDiagnosisState.collectAsStateWithLifecycle()
   val performanceSummary by vm.performanceSummaryState.collectAsStateWithLifecycle()
   val liveEnginePhase by vm.liveEnginePhase.collectAsStateWithLifecycle()
@@ -639,6 +640,8 @@ private fun AuthenticatedAppShell(
                         preferredModel = preferredAiModel,
                         allowProviderFailover = allowAiFailover,
                         aiTelemetry = aiTelemetry,
+                        gatewayRuntime = aiGatewayRuntime,
+                        liveEnginePhase = liveEnginePhase,
                         onAnalyzeNow = { vm.analyzeMarketsNow() },
                         onCheckEligibility = { vm.checkOrderEligibilityNow() },
                         onFixDiagnosis = ::handleDiagnosisAction,
@@ -781,6 +784,7 @@ private fun AuthenticatedAppShell(
                         allowProviderFailover = allowAiFailover,
                         providersTestResult = aiProvidersTest,
                         aiTelemetry = aiTelemetry,
+                        gatewayRuntime = aiGatewayRuntime,
                         isBusy = isBusy,
                         strings = strings,
                         onSaveAiConfig = { updated -> vm.updateAiConfig(updated) },

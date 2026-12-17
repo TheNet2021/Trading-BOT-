@@ -17,13 +17,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -47,6 +43,9 @@ import com.example.domain.AppStrings
 import com.example.domain.ScannerCategory
 import com.example.ui.components.MetricKeyValueRow
 import com.example.ui.components.OrderEligibilityPanel
+import com.example.ui.components.PremiumButton
+import com.example.ui.components.PremiumOutlinedButton
+import com.example.ui.components.PremiumTextField
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.DeepBlack
 import com.example.ui.theme.ElectricBlue
@@ -103,23 +102,25 @@ fun CapitalManagementScreen(
         if (binanceConnected) {
           MetricKeyValueRow("Free Margin USDT", "$${"%,.2f".format(realBinanceFreeUsdt)}", ElectricBlue)
           MetricKeyValueRow("Total Futures Equity", "$${"%,.2f".format(realBinanceEquityUsdt)}", ProfitEmerald)
-          Button(
+          PremiumButton(
+            text = "Use Real Futures Margin ($${"%,.2f".format(realBinanceFreeUsdt)})",
             onClick = onSyncFromBinance,
             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sync_real_binance_capital_button"),
-            colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = DeepBlack),
-            shape = RoundedCornerShape(14.dp)
-          ) {
-            Text("Use Real Futures Margin ($${"%,.2f".format(realBinanceFreeUsdt)})", fontWeight = FontWeight.Bold)
-          }
+            leadingIcon = Icons.Default.Sync,
+            accentColor = ElectricBlue
+          )
         } else {
           Text(
             "Binance USD-M Futures API is not linked yet. Default capital is $0.00 (no fake balances). Connect Binance or set Paper Futures margin below.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
           )
-          OutlinedButton(onClick = onOpenBinanceConnection, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-            Text(strings.screenBinanceConnection)
-          }
+          PremiumOutlinedButton(
+            text = strings.screenBinanceConnection,
+            onClick = onOpenBinanceConnection,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            accentColor = ElectricBlue
+          )
         }
       }
     }
@@ -136,24 +137,24 @@ fun CapitalManagementScreen(
     item {
       TerminalCard {
         Text("Allocated Capital Limit (USDT)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-        OutlinedTextField(
+        PremiumTextField(
+          label = "Capital Limit (USDT, >= 0)",
           value = allocationText,
           onValueChange = { v -> allocationText = v.filter { it.isDigit() || it == '.' } },
-          label = { Text("Capital Limit (USDT, >= 0)") },
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-          singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("capital_allocation_input")
         )
         val capVal = allocationText.toDoubleOrNull() ?: 0.0
         Text("Max Portfolio Exposure: ${maxExposurePct.toInt()}% ($${"%,.2f".format(capVal * maxExposurePct / 100.0)} USDT)", style = MaterialTheme.typography.labelMedium)
         Slider(value = maxExposurePct, onValueChange = { maxExposurePct = it }, valueRange = 10f..100f)
 
-        Button(
+        PremiumButton(
+          text = strings.saveSettings,
           onClick = {
             val parsed = allocationText.toDoubleOrNull()
             if (parsed == null || parsed < 0.0) {
               onValidationError("Enter a valid capital limit (>= 0 USDT).")
-              return@Button
+              return@PremiumButton
             }
             onSaveConfig(
               tradingConfig.copy(
@@ -167,14 +168,14 @@ fun CapitalManagementScreen(
             )
           },
           modifier = Modifier.fillMaxWidth().height(50.dp).testTag("save_capital_button"),
-          colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
-          shape = RoundedCornerShape(14.dp)
-        ) {
-          Text(strings.saveSettings, fontWeight = FontWeight.Bold)
-        }
-        OutlinedButton(onClick = onResetToZero, modifier = Modifier.fillMaxWidth().height(48.dp).testTag("reset_capital_zero_button")) {
-          Text("Reset Allocation to $0.00 USDT")
-        }
+          accentColor = ElectricPurple
+        )
+        PremiumOutlinedButton(
+          text = "Reset Allocation to $0.00 USDT",
+          onClick = onResetToZero,
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("reset_capital_zero_button"),
+          accentColor = LossCrimson
+        )
       }
     }
 
@@ -220,7 +221,8 @@ fun CapitalManagementScreen(
             )
           }
         }
-        OutlinedButton(
+        PremiumOutlinedButton(
+          text = "Apply Futures Leverage Defaults",
           onClick = {
             onSaveConfig(
               tradingConfig.copy(
@@ -231,10 +233,9 @@ fun CapitalManagementScreen(
               )
             )
           },
-          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_futures_defaults_button")
-        ) {
-          Text("Apply Futures Leverage Defaults")
-        }
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_futures_defaults_button"),
+          accentColor = ElectricBlue
+        )
       }
     }
 
@@ -363,7 +364,8 @@ fun RiskManagementScreen(
             FilterChip(selected = safetyPolicy == pol, onClick = { safetyPolicy = pol }, label = { Text(pol.replace("_", " ")) })
           }
         }
-        Button(
+        PremiumButton(
+          text = strings.saveSettings,
           onClick = {
             onSaveConfig(
               tradingConfig.copy(
@@ -378,11 +380,8 @@ fun RiskManagementScreen(
             )
           },
           modifier = Modifier.fillMaxWidth().height(50.dp).testTag("save_risk_button"),
-          colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = DeepBlack),
-          shape = RoundedCornerShape(14.dp)
-        ) {
-          Text(strings.saveSettings, fontWeight = FontWeight.Bold)
-        }
+          accentColor = ElectricBlue
+        )
       }
     }
   }
@@ -464,21 +463,19 @@ fun SettingsScreen(
     item {
       TerminalCard {
         Text(strings.backendUrlLabel, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-        OutlinedTextField(
+        PremiumTextField(
+          label = "HTTPS Backend Endpoint",
           value = urlInput,
           onValueChange = { urlInput = it },
-          label = { Text("HTTPS Backend Endpoint") },
-          placeholder = { Text("https://nemotrade-ai-worker.<name>.workers.dev") },
-          singleLine = true,
+          placeholder = "https://nemotrade-ai-worker.<name>.workers.dev",
           modifier = Modifier.fillMaxWidth().testTag("backend_url_input")
         )
-        OutlinedTextField(
+        PremiumTextField(
+          label = "Worker Access Token (Required for PIN 1995)",
           value = tokenInput,
           onValueChange = { tokenInput = it },
-          label = { Text("Worker Access Token (Required for PIN 1995)") },
-          placeholder = { Text("Must match Cloudflare WORKER_ACCESS_TOKEN secret") },
+          placeholder = "Must match Cloudflare WORKER_ACCESS_TOKEN secret",
           visualTransformation = PasswordVisualTransformation(),
-          singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("worker_token_input")
         )
         Text(
@@ -497,27 +494,28 @@ fun SettingsScreen(
           }
           Text(workerHealthSummary, style = MaterialTheme.typography.labelMedium, color = summaryColor)
         }
-        Button(
+        PremiumButton(
+          text = strings.saveSettings,
           onClick = {
             onSaveBackendUrl(urlInput)
             onSaveWorkerToken(tokenInput)
           },
           modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_backend_url_button"),
-          colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple)
-        ) {
-          Text(strings.saveSettings)
-        }
-        OutlinedButton(
+          accentColor = ElectricPurple
+        )
+        PremiumOutlinedButton(
+          text = "Test Cloudflare Worker Health & Auth",
           onClick = onTestWorkerHealth,
-          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("test_worker_health_button")
-        ) {
-          Text("Test Cloudflare Worker Health & Auth")
-        }
-        OutlinedButton(onClick = onOpenBinance, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-          Icon(Icons.Default.Security, contentDescription = null)
-          Spacer(Modifier.width(6.dp))
-          Text(strings.screenBinanceConnection)
-        }
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("test_worker_health_button"),
+          accentColor = ElectricBlue
+        )
+        PremiumOutlinedButton(
+          text = strings.screenBinanceConnection,
+          onClick = onOpenBinance,
+          modifier = Modifier.fillMaxWidth().height(48.dp),
+          leadingIcon = Icons.Default.Security,
+          accentColor = ElectricBlue
+        )
       }
     }
 
@@ -525,15 +523,13 @@ fun SettingsScreen(
       TerminalCard {
         MetricKeyValueRow("Architecture", "Binance USD-M Futures • Firebase AI Logic", ElectricBlue)
         MetricKeyValueRow("Security", "App Check + Zero Keys in APK", ProfitEmerald)
-        OutlinedButton(
+        PremiumOutlinedButton(
+          text = strings.signOut,
           onClick = onSignOut,
           modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sign_out_button"),
-          colors = ButtonDefaults.outlinedButtonColors(contentColor = LossCrimson)
-        ) {
-          Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = strings.signOut)
-          Spacer(Modifier.width(8.dp))
-          Text(strings.signOut)
-        }
+          leadingIcon = Icons.AutoMirrored.Filled.ExitToApp,
+          accentColor = LossCrimson
+        )
       }
     }
   }

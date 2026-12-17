@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,6 +43,7 @@ import com.example.domain.CandleBar
 import com.example.domain.IndicatorSnapshot
 import com.example.domain.VolatilitySnapshot
 import com.example.ui.CorrelationMatrixState
+import com.example.ui.components.PremiumTextField
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.DarkNavySurface
@@ -168,13 +168,11 @@ fun ToolsHubScreen(
         }
       }
       item {
-        OutlinedTextField(
+        PremiumTextField(
+          label = "Search 15 trading tools...",
           value = search,
           onValueChange = { search = it },
-          leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-          placeholder = { Text("Search 15 trading tools...") },
-          singleLine = true,
-          shape = RoundedCornerShape(14.dp),
+          leadingIcon = Icons.Default.Search,
           modifier = Modifier.fillMaxWidth().testTag("tools_search_input")
         )
       }

@@ -36,14 +36,10 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -78,6 +74,9 @@ import com.example.domain.AiProviderCatalog
 import com.example.domain.AppStrings
 import com.example.domain.AutonomousAiAgent
 import com.example.ui.components.MetricKeyValueRow
+import com.example.ui.components.PremiumButton
+import com.example.ui.components.PremiumOutlinedButton
+import com.example.ui.components.PremiumTextField
 import com.example.ui.components.SecurityGuardBanner
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
@@ -195,12 +194,12 @@ fun BinanceConnectionScreen(
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
           )
-          OutlinedButton(
+          PremiumOutlinedButton(
+            text = strings.screenAppSettings,
             onClick = onOpenSettings,
-            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_open_settings_button")
-          ) {
-            Text(strings.screenAppSettings)
-          }
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_open_settings_button"),
+            accentColor = ElectricBlue
+          )
         }
       }
     } else if (!hasWorkerAuth) {
@@ -212,12 +211,12 @@ fun BinanceConnectionScreen(
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
           )
-          OutlinedButton(
+          PremiumOutlinedButton(
+            text = "Set Worker Access Token in Settings",
             onClick = onOpenSettings,
-            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_missing_token_settings_button")
-          ) {
-            Text("Set Worker Access Token in Settings")
-          }
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_missing_token_settings_button"),
+            accentColor = WarningAmber
+          )
         }
       }
     }
@@ -369,19 +368,15 @@ fun BinanceConnectionScreen(
             }
           }
         }
-        OutlinedButton(
+        PremiumOutlinedButton(
+          text = if (isBusy) "Testing $env..." else "Run Cloudflare + Device Diagnostics ($env)",
           onClick = { onRunDiagnostics(env) },
           enabled = !isBusy,
-          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_diagnostics_button")
-        ) {
-          if (isBusy) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = ElectricBlue)
-            Spacer(Modifier.width(8.dp))
-            Text("Testing $env...")
-          } else {
-            Text("Run Cloudflare + Device Diagnostics ($env)")
-          }
-        }
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_diagnostics_button"),
+          leadingIcon = Icons.Default.Refresh,
+          accentColor = ElectricBlue,
+          isLoading = isBusy
+        )
       }
     }
 
@@ -401,21 +396,15 @@ fun BinanceConnectionScreen(
               MetricKeyValueRow(bal.asset, "Avail ${"%.6f".format(bal.free)} | Margin/Locked ${"%.6f".format(bal.locked)}", ElectricBlue)
             }
           }
-          OutlinedButton(
+          PremiumOutlinedButton(
+            text = if (isBusy) "Syncing..." else "Sync Futures Balances",
             onClick = onSyncBalances,
             enabled = !isBusy,
-            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_sync_balances_button")
-          ) {
-            if (isBusy) {
-              CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = ElectricBlue)
-              Spacer(Modifier.width(8.dp))
-              Text("Syncing...")
-            } else {
-              Icon(Icons.Default.Sync, contentDescription = null)
-              Spacer(Modifier.width(8.dp))
-              Text("Sync Futures Balances")
-            }
-          }
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_sync_balances_button"),
+            leadingIcon = Icons.Default.Sync,
+            accentColor = ElectricBlue,
+            isLoading = isBusy
+          )
         }
       }
     }
@@ -436,52 +425,41 @@ fun BinanceConnectionScreen(
           style = MaterialTheme.typography.labelMedium,
           color = TextSecondary
         )
-        OutlinedTextField(
+        PremiumTextField(
+          label = "Binance USD-M Futures API Key ($env)",
           value = apiKey,
           onValueChange = { apiKey = it },
-          label = { Text("Binance USD-M Futures API Key ($env)") },
-          leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
-          singleLine = true,
+          leadingIcon = Icons.Default.Key,
           modifier = Modifier.fillMaxWidth().testTag("binance_api_key_input")
         )
-        OutlinedTextField(
+        PremiumTextField(
+          label = "Binance API Secret (Encrypted Keystore)",
           value = apiSecret,
           onValueChange = { apiSecret = it },
-          label = { Text("Binance API Secret (Encrypted Keystore)") },
-          leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+          leadingIcon = Icons.Default.Lock,
           visualTransformation = PasswordVisualTransformation(),
-          singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("binance_api_secret_input")
         )
-        Button(
+        PremiumButton(
+          text = if (isBusy) "Connecting $env..." else "${strings.connectBinance} ($env)",
           onClick = {
             onConnectBinance(apiKey.trim(), apiSecret.trim(), env)
             apiSecret = ""
           },
           enabled = !isBusy && apiKey.length >= 16 && apiSecret.length >= 16,
           modifier = Modifier.fillMaxWidth().height(50.dp).testTag("connect_binance_button"),
-          colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = DeepBlack),
-          shape = RoundedCornerShape(14.dp)
-        ) {
-          if (isBusy) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = DeepBlack)
-            Spacer(Modifier.width(8.dp))
-            Text("Connecting $env...", fontWeight = FontWeight.Bold)
-          } else {
-            Icon(Icons.Default.VerifiedUser, contentDescription = strings.connectBinance)
-            Spacer(Modifier.width(8.dp))
-            Text("${strings.connectBinance} ($env)", fontWeight = FontWeight.Bold)
-          }
-        }
+          leadingIcon = Icons.Default.VerifiedUser,
+          accentColor = ElectricBlue,
+          isLoading = isBusy
+        )
         if (binanceStatus.connected) {
-          OutlinedButton(
+          PremiumOutlinedButton(
+            text = strings.disconnectBinance,
             onClick = onDisconnectBinance,
             enabled = !isBusy,
             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("disconnect_binance_button"),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = LossCrimson)
-          ) {
-            Text(strings.disconnectBinance)
-          }
+            accentColor = LossCrimson
+          )
         }
       }
     }
@@ -604,25 +582,22 @@ fun AiAgentConfigScreen(
           color = TextSecondary
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedButton(
+          PremiumOutlinedButton(
+            text = "Test Active",
             onClick = onTestConnection,
             enabled = !isBusy,
-            modifier = Modifier.weight(1f).height(48.dp).testTag("test_ai_agent_button")
-          ) {
-            Text("Test Active")
-          }
-          Button(
+            modifier = Modifier.weight(1f).height(48.dp).testTag("test_ai_agent_button"),
+            accentColor = ElectricBlue
+          )
+          PremiumButton(
+            text = if (isBusy) "Testing..." else "Test All 4 Providers",
             onClick = { onTestAllProviders() },
             enabled = !isBusy,
             modifier = Modifier.weight(1.3f).height(48.dp).testTag("test_all_ai_providers_button"),
-            colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue)
-          ) {
-            if (isBusy) {
-              CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = DeepBlack)
-              Spacer(modifier = Modifier.width(6.dp))
-            }
-            Text("Test All 4 Providers", fontWeight = FontWeight.Bold, color = DeepBlack)
-          }
+            leadingIcon = Icons.Default.Refresh,
+            accentColor = ElectricBlue,
+            isLoading = isBusy
+          )
         }
       }
     }
@@ -678,22 +653,15 @@ fun AiAgentConfigScreen(
           }
         }
 
-        OutlinedTextField(
+        PremiumTextField(
+          label = if (selectedProvider == AiProviderCatalog.MODE_AUTO) {
+            "Optional Model Override (blank = Worker priority defaults)"
+          } else {
+            "Pinned Model ID for ${activeOption.shortLabel}"
+          },
           value = modelId,
           onValueChange = { modelId = it },
-          label = {
-            Text(
-              if (selectedProvider == AiProviderCatalog.MODE_AUTO) {
-                "Optional Model Override (blank = Worker priority defaults)"
-              } else {
-                "Pinned Model ID for ${activeOption.shortLabel}"
-              }
-            )
-          },
-          placeholder = {
-            Text(activeOption.defaultModel.ifBlank { "openai/gpt-oss-120b (auto priority)" })
-          },
-          singleLine = true,
+          placeholder = activeOption.defaultModel.ifBlank { "openai/gpt-oss-120b (auto priority)" },
           modifier = Modifier.fillMaxWidth().testTag("ai_model_input")
         )
 
@@ -721,17 +689,15 @@ fun AiAgentConfigScreen(
           )
         }
 
-        Button(
+        PremiumButton(
+          text = "Save Gateway & Model",
           onClick = {
             onSaveAiGatewayConfig(selectedProvider, modelId.trim(), allowFailover, buildUpdatedAiConfig())
           },
           enabled = !isBusy,
           modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_ai_gateway_button"),
-          colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
-          shape = RoundedCornerShape(14.dp)
-        ) {
-          Text("Save Gateway & Model", fontWeight = FontWeight.Bold)
-        }
+          accentColor = ElectricPurple
+        )
       }
     }
 
@@ -859,7 +825,8 @@ fun AiAgentConfigScreen(
         if (errorMsg.isNotBlank()) {
           Text(errorMsg, style = MaterialTheme.typography.labelSmall, color = LossCrimson)
         }
-        OutlinedButton(
+        PremiumOutlinedButton(
+          text = "Test ${opt.shortLabel} Independently",
           onClick = {
             val overrideModel = if (selectedProvider == opt.id && modelId.isNotBlank()) modelId.trim() else null
             onTestSingleProvider(opt.id, overrideModel)
@@ -868,10 +835,9 @@ fun AiAgentConfigScreen(
           modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .testTag("test_provider_${opt.id.lowercase()}")
-        ) {
-          Text("Test ${opt.shortLabel} Independently")
-        }
+            .testTag("test_provider_${opt.id.lowercase()}"),
+          accentColor = ElectricBlue
+        )
       }
     }
 
@@ -898,17 +864,15 @@ fun AiAgentConfigScreen(
           )
         }
 
-        Button(
+        PremiumButton(
+          text = strings.saveSettings,
           onClick = {
             onSaveAiGatewayConfig(selectedProvider, modelId.trim(), allowFailover, buildUpdatedAiConfig())
           },
           enabled = !isBusy,
           modifier = Modifier.fillMaxWidth().height(50.dp).testTag("save_ai_config_button"),
-          colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
-          shape = RoundedCornerShape(14.dp)
-        ) {
-          Text(strings.saveSettings, fontWeight = FontWeight.Bold)
-        }
+          accentColor = ElectricPurple
+        )
       }
     }
 

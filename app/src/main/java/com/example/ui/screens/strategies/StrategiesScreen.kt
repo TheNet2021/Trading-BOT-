@@ -21,14 +21,10 @@ import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -49,6 +45,9 @@ import com.example.data.model.TradingStrategy
 import com.example.domain.AppStrings
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.MetricKeyValueRow
+import com.example.ui.components.PremiumButton
+import com.example.ui.components.PremiumOutlinedButton
+import com.example.ui.components.PremiumTextField
 import com.example.ui.components.SectionHeaderRow
 import com.example.ui.components.SegmentedTabRow
 import com.example.ui.components.StatusPill
@@ -182,24 +181,20 @@ fun StrategiesScreen(
           }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedButton(
+          PremiumOutlinedButton(
+            text = "Trade Logs",
             onClick = onOpenTradeLogs,
+            leadingIcon = Icons.Default.History,
             modifier = Modifier.weight(1f).height(48.dp).testTag("strategies_trade_logs_btn"),
-            shape = RoundedCornerShape(12.dp)
-          ) {
-            Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Trade Logs")
-          }
-          OutlinedButton(
+            accentColor = ElectricBlue
+          )
+          PremiumOutlinedButton(
+            text = "AI Decision Logs",
             onClick = onOpenAiLogs,
+            leadingIcon = Icons.Default.Psychology,
             modifier = Modifier.weight(1f).height(48.dp).testTag("strategies_ai_logs_btn"),
-            shape = RoundedCornerShape(12.dp)
-          ) {
-            Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("AI Decision Logs")
-          }
+            accentColor = ElectricPurple
+          )
         }
       }
     }
@@ -225,16 +220,13 @@ fun StrategiesScreen(
             }
             Text(tpl.description, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
             MetricKeyValueRow("Risk Template", "SL ${tpl.stopLossPct}% / TP ${tpl.takeProfitPct}% • RSI <= ${tpl.rsiBuyMax.toInt()}", TextPrimary)
-            Button(
+            PremiumButton(
+              text = "Backtest & Save on $stratSymbol",
               onClick = { onRunBacktest(tpl.copy(id = "", symbol = stratSymbol)) },
               enabled = !isBusy,
               modifier = Modifier.fillMaxWidth().height(48.dp).testTag("run_tpl_${tpl.id}"),
-              colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = DeepBlack),
-              shape = RoundedCornerShape(12.dp)
-            ) {
-              Icon(Icons.Default.Analytics, contentDescription = null)
-              Spacer(Modifier.width(6.dp))
-              Text("Backtest & Save on $stratSymbol", fontWeight = FontWeight.Bold)
+              leadingIcon = Icons.Default.Analytics,
+              accentColor = ElectricBlue
             }
           }
         }
@@ -275,12 +267,12 @@ fun StrategiesScreen(
                 "${"%.2f".format(st.lastReturnPct)}%  |  ${"%.1f".format(st.winRatePct)}%",
                 if (st.lastReturnPct >= 0.0) ProfitEmerald else LossCrimson
               )
-              OutlinedButton(
+              PremiumOutlinedButton(
+                text = "Re-run Historical Backtest",
                 onClick = { onRunBacktest(st) },
                 enabled = !isBusy,
-                modifier = Modifier.fillMaxWidth().height(48.dp)
-              ) {
-                Text("Re-run Historical Backtest")
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                accentColor = ElectricBlue
               }
             }
           }
@@ -291,11 +283,10 @@ fun StrategiesScreen(
         item {
           TerminalCard {
             Text("Custom Futures Strategy Builder", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-            OutlinedTextField(
+            PremiumTextField(
+              label = "Strategy Name",
               value = stratName,
               onValueChange = { stratName = it },
-              label = { Text("Strategy Name") },
-              singleLine = true,
               modifier = Modifier.fillMaxWidth().testTag("strategy_name_input")
             )
             Text("Symbol & Timeframe", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
@@ -336,7 +327,8 @@ fun StrategiesScreen(
             Slider(value = slPct, onValueChange = { slPct = it }, valueRange = 0.5f..10f)
             Slider(value = tpPct, onValueChange = { tpPct = it }, valueRange = 1f..25f)
 
-            Button(
+            PremiumButton(
+              text = "Save & Run Walk-Forward Backtest",
               onClick = {
                 onRunBacktest(
                   TradingStrategy(
@@ -356,12 +348,8 @@ fun StrategiesScreen(
               },
               enabled = !isBusy && stratSymbol.isNotBlank(),
               modifier = Modifier.fillMaxWidth().height(50.dp).testTag("build_run_strategy_btn"),
-              colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
-              shape = RoundedCornerShape(14.dp)
-            ) {
-              Icon(Icons.Default.Add, contentDescription = null)
-              Spacer(Modifier.width(6.dp))
-              Text("Save & Run Walk-Forward Backtest", fontWeight = FontWeight.Bold)
+              leadingIcon = Icons.Default.Add,
+              accentColor = ElectricPurple
             }
           }
         }
@@ -392,12 +380,12 @@ fun StrategiesScreen(
               MetricKeyValueRow("Win Rate / Sharpe / MaxDD", "${"%.1f".format(report.winRatePct)}% / ${"%.2f".format(report.sharpeRatio)} / ${"%.1f".format(report.maxDrawdownPct)}%", TextPrimary)
               Text(report.notes, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
               if (report.walkForwardPassed && !report.promotedToPaper) {
-                OutlinedButton(
+                PremiumOutlinedButton(
+                  text = "Promote to Paper Strategy Queue",
                   onClick = { onPromoteBacktest(report.id) },
-                  modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
-                  Text("Promote to Paper Strategy Queue")
-                }
+                  modifier = Modifier.fillMaxWidth().height(48.dp),
+                  accentColor = ProfitEmerald
+                )
               }
             }
           }

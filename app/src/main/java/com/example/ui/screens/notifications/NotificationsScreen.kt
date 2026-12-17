@@ -15,7 +15,6 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -27,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.AppNotificationEntity
 import com.example.domain.AppStrings
 import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.PremiumOutlinedButton
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.ElectricBlue
@@ -62,22 +62,20 @@ fun NotificationsScreen(
         Text("Real-time execution alerts, SL/TP triggers, and AI signal notifications.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
         if (notifications.isNotEmpty()) {
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
+            PremiumOutlinedButton(
+              text = "Mark Read",
               onClick = onMarkAllRead,
-              modifier = Modifier.weight(1f).testTag("notifications_mark_read_btn")
-            ) {
-              Icon(Icons.Default.DoneAll, contentDescription = null)
-              Spacer(Modifier.width(6.dp))
-              Text("Mark Read")
-            }
-            OutlinedButton(
+              leadingIcon = Icons.Default.DoneAll,
+              modifier = Modifier.weight(1f).testTag("notifications_mark_read_btn"),
+              accentColor = ElectricBlue
+            )
+            PremiumOutlinedButton(
+              text = "Clear All",
               onClick = onClearAll,
-              modifier = Modifier.weight(1f).testTag("notifications_clear_btn")
-            ) {
-              Icon(Icons.Default.DeleteSweep, contentDescription = null)
-              Spacer(Modifier.width(6.dp))
-              Text("Clear All")
-            }
+              leadingIcon = Icons.Default.DeleteSweep,
+              modifier = Modifier.weight(1f).testTag("notifications_clear_btn"),
+              accentColor = LossCrimson
+            )
           }
         }
       }

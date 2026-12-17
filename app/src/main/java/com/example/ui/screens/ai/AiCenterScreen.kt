@@ -26,14 +26,10 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -78,6 +74,9 @@ import java.util.Locale
 import com.example.ui.components.GlowHeroCard
 import com.example.ui.components.MetricKeyValueRow
 import com.example.ui.components.OrderEligibilityPanel
+import com.example.ui.components.PremiumButton
+import com.example.ui.components.PremiumOutlinedButton
+import com.example.ui.components.PremiumTextField
 import com.example.ui.components.RankedCandidatesPanel
 import com.example.ui.components.SegmentedTabRow
 import com.example.ui.components.SelfDiagnosisCard
@@ -224,24 +223,23 @@ fun AiCenterScreen(
           color = TextSecondary
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Button(
+          PremiumButton(
+            text = strings.scanMarketsNow,
             onClick = onAnalyzeNow,
             enabled = !isBusy,
             modifier = Modifier.weight(1f).height(48.dp).testTag("ai_scan_now_button"),
-            colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple)
-          ) {
-            Icon(Icons.Default.AutoAwesome, contentDescription = null)
-            Text(strings.scanMarketsNow, fontWeight = FontWeight.Bold)
-          }
-          OutlinedButton(
+            leadingIcon = Icons.Default.AutoAwesome,
+            accentColor = ElectricPurple
+          )
+          PremiumOutlinedButton(
+            text = "Vision",
             onClick = {
               photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
-            modifier = Modifier.height(48.dp).testTag("ai_chart_vision_button")
-          ) {
-            Icon(Icons.Default.ImageSearch, contentDescription = "Scan Chart Image", tint = ElectricBlue)
-            Text("Vision")
-          }
+            leadingIcon = Icons.Default.ImageSearch,
+            modifier = Modifier.height(48.dp).testTag("ai_chart_vision_button"),
+            accentColor = ElectricBlue
+          )
         }
       }
     }
@@ -416,22 +414,27 @@ fun AiCenterScreen(
         item {
           TerminalCard {
             Text("Multimodal Chart Screenshot Reader", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-            OutlinedTextField(
+            PremiumTextField(
+              label = "Optional context (timeframe, LONG/SHORT Perp setup)",
               value = chartNote,
               onValueChange = { chartNote = it },
-              label = { Text("Optional context (timeframe, LONG/SHORT Perp setup)") },
-              singleLine = true,
               modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              Button(
+              PremiumOutlinedButton(
+                text = "Pick Chart Image",
                 onClick = {
                   photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
-                modifier = Modifier.weight(1f)
-              ) { Text("Pick Chart Image") }
+                modifier = Modifier.weight(1f),
+                accentColor = ElectricBlue
+              )
               if (selectedChartBitmap != null) {
-                OutlinedButton(onClick = onClearChartVision) { Text("Clear") }
+                PremiumOutlinedButton(
+                  text = "Clear",
+                  onClick = onClearChartVision,
+                  accentColor = LossCrimson
+                )
               }
             }
             if (selectedChartBitmap != null) {
@@ -511,12 +514,11 @@ fun AiCenterScreen(
 
         item {
           Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
+            PremiumTextField(
+              label = "Ask Quant AI about setups, risk, levels...",
               value = chatInput,
               onValueChange = { chatInput = it },
-              placeholder = { Text("Ask Quant AI about setups, risk, levels...") },
-              modifier = Modifier.weight(1f),
-              singleLine = true
+              modifier = Modifier.weight(1f)
             )
             IconButton(
               onClick = {

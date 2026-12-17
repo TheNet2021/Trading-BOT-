@@ -22,8 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Timeline
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +49,8 @@ import com.example.domain.formatCryptoPrice
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GlowHeroCard
 import com.example.ui.components.MetricKeyValueRow
+import com.example.ui.components.PremiumButton
+import com.example.ui.components.PremiumOutlinedButton
 import com.example.ui.components.SectionHeaderRow
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
@@ -303,16 +303,13 @@ fun AiPerformanceScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Text("Verified Closed Trades (${summary.recentClosedTrades.size})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-          Button(
+          PremiumButton(
+            text = "Full Ledger",
             onClick = onOpenTradeHistory,
-            colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = DeepBlack),
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.height(48.dp).testTag("performance_open_history_button")
-          ) {
-            Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Full Ledger", fontWeight = FontWeight.Bold)
-          }
+            modifier = Modifier.height(48.dp).testTag("performance_open_history_button"),
+            leadingIcon = Icons.Default.Analytics,
+            accentColor = ElectricBlue
+          )
         }
       }
 

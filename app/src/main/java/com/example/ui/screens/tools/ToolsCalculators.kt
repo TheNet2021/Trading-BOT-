@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -20,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.TradingCalculators
 import com.example.domain.formatCryptoPrice
 import com.example.ui.components.MetricKeyValueRow
+import com.example.ui.components.PremiumTextField
 import com.example.ui.components.SegmentedTabRow
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.ElectricBlue
@@ -32,11 +32,10 @@ import com.example.ui.theme.WarningAmber
 
 @Composable
 private fun DecimalField(value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier) {
-  OutlinedTextField(
+  PremiumTextField(
+    label = label,
     value = value,
     onValueChange = { raw -> onChange(raw.filter { it.isDigit() || it == '.' || it == '-' }) },
-    label = { Text(label) },
-    singleLine = true,
     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
     modifier = modifier.fillMaxWidth()
   )

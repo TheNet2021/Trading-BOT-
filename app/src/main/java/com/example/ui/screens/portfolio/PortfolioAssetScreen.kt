@@ -25,11 +25,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -65,6 +62,8 @@ import com.example.domain.formatCryptoPrice
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GlowHeroCard
 import com.example.ui.components.MetricKeyValueRow
+import com.example.ui.components.PremiumButton
+import com.example.ui.components.PremiumOutlinedButton
 import com.example.ui.components.PriceFlashText
 import com.example.ui.components.SectionHeaderRow
 import com.example.ui.components.SegmentedTabRow
@@ -280,37 +279,29 @@ fun PortfolioAssetScreen(
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           if (binanceStatus.connected) {
-            Button(
+            PremiumButton(
+              text = "Sync Binance",
               onClick = onSyncBalances,
               enabled = !isBusy,
               modifier = Modifier.weight(1f).height(48.dp).testTag("portfolio_sync_binance_btn"),
-              colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = DeepBlack),
-              shape = RoundedCornerShape(12.dp)
-            ) {
-              Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(6.dp))
-              Text("Sync Binance", fontWeight = FontWeight.Bold)
-            }
+              leadingIcon = Icons.Default.Sync,
+              accentColor = ElectricBlue
+            )
           } else {
-            OutlinedButton(
+            PremiumOutlinedButton(
+              text = "Link Binance",
               onClick = onOpenBinanceSetup,
               modifier = Modifier.weight(1f).height(48.dp).testTag("portfolio_link_binance_btn"),
-              shape = RoundedCornerShape(12.dp)
-            ) {
-              Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(6.dp))
-              Text("Link Binance")
-            }
+              leadingIcon = Icons.Default.Hub,
+              accentColor = ElectricBlue
+            )
           }
-          Button(
+          PremiumButton(
+            text = "Trade Futures",
             onClick = onOpenTradeTerminal,
             modifier = Modifier.weight(1f).height(48.dp).testTag("portfolio_trade_btn"),
-            colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
-            shape = RoundedCornerShape(12.dp)
-          ) {
-            Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Trade Futures", fontWeight = FontWeight.Bold)
+            leadingIcon = Icons.Default.AccountBalanceWallet,
+            accentColor = ElectricPurple
           }
         }
       }
@@ -466,15 +457,13 @@ fun PortfolioAssetScreen(
               if (fp.liquidationPrice > 0.0) {
                 MetricKeyValueRow("Est. Liquidation Price", formatCryptoPrice(fp.liquidationPrice), LossCrimson)
               }
-              OutlinedButton(
+              PremiumOutlinedButton(
+                text = "Close Futures @ Market",
                 onClick = { onCloseLiveFuturesPosition(fp) },
                 enabled = !isBusy,
                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("close_live_futures_${fp.symbol}"),
-                shape = RoundedCornerShape(12.dp)
-              ) {
-                Icon(Icons.Default.Close, contentDescription = "Close Futures Position", tint = WarningAmber)
-                Spacer(Modifier.width(6.dp))
-                Text("Close Futures @ Market", color = WarningAmber, fontWeight = FontWeight.Bold)
+                leadingIcon = Icons.Default.Close,
+                accentColor = WarningAmber
               }
             }
           }
@@ -512,16 +501,14 @@ fun PortfolioAssetScreen(
               }
               MetricKeyValueRow("Stop-Loss / Take-Profit", "${formatCryptoPrice(pos.stopLoss)} / ${formatCryptoPrice(pos.takeProfit)}", ElectricBlue)
               if (pos.mode == "PAPER") {
-                OutlinedButton(
-                  onClick = { onClosePosition(pos) },
-                  enabled = !isBusy,
-                  modifier = Modifier.fillMaxWidth().height(48.dp).testTag("close_pos_${pos.symbol}"),
-                  shape = RoundedCornerShape(12.dp)
-                ) {
-                  Icon(Icons.Default.Close, contentDescription = "Close", tint = WarningAmber)
-                  Spacer(Modifier.width(6.dp))
-                  Text("Close Position @ Market", color = WarningAmber, fontWeight = FontWeight.Bold)
-                }
+              PremiumOutlinedButton(
+                text = "Close Position @ Market",
+                onClick = { onClosePosition(pos) },
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("close_pos_${pos.symbol}"),
+                leadingIcon = Icons.Default.Close,
+                accentColor = WarningAmber
+              }
               }
             }
           }
@@ -572,14 +559,12 @@ fun PortfolioAssetScreen(
               MetricKeyValueRow("Net Realized PnL", "${if (latest >= 0) "+" else ""}${"%.2f".format(latest)} USDT", lineColor)
             }
             Spacer(Modifier.height(6.dp))
-            OutlinedButton(
+            PremiumOutlinedButton(
+              text = "Open Full AI Performance Center",
               onClick = onOpenPerformance,
               modifier = Modifier.fillMaxWidth().height(48.dp).testTag("portfolio_tab_open_performance_btn"),
-              shape = RoundedCornerShape(12.dp)
-            ) {
-              Icon(Icons.Default.Analytics, contentDescription = null, tint = ProfitEmerald, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(6.dp))
-              Text("Open Full AI Performance Center", color = ProfitEmerald, fontWeight = FontWeight.Bold)
+              leadingIcon = Icons.Default.Analytics,
+              accentColor = ProfitEmerald
             }
           }
         }

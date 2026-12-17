@@ -18,14 +18,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddAlert
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +45,9 @@ import com.example.domain.VolatilitySnapshot
 import com.example.domain.formatCryptoPrice
 import com.example.ui.CorrelationMatrixState
 import com.example.ui.components.MetricKeyValueRow
+import com.example.ui.components.PremiumButton
+import com.example.ui.components.PremiumOutlinedButton
+import com.example.ui.components.PremiumTextField
 import com.example.ui.components.SegmentedTabRow
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
@@ -214,7 +213,7 @@ fun FundingRateMonitorToolCard(
     Text("Read-only Binance USD-M Futures 8h funding rates for macro sentiment gauge.", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
     if (!errorMsg.isNullOrBlank()) {
       Text(errorMsg, style = MaterialTheme.typography.bodyMedium, color = WarningAmber)
-      OutlinedButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth()) { Text("Retry Feed") }
+      PremiumOutlinedButton(text = "Retry Feed", onClick = onRefresh, modifier = Modifier.fillMaxWidth(), accentColor = ElectricBlue)
     } else if (fundingRates.isEmpty()) {
       Text("Fetching live Binance Futures premiumIndex...", style = MaterialTheme.typography.bodyMedium, color = ElectricBlue)
     } else {
@@ -260,35 +259,30 @@ fun PriceAlertManagerToolCard(
       }
     }
     SegmentedTabRow(options = listOf("ABOVE" to "Crosses Above", "BELOW" to "Drops Below"), selectedKey = cond, onSelect = { cond = it })
-    OutlinedTextField(
+    PremiumTextField(
+      label = "Target Trigger Price (USDT)",
       value = target,
       onValueChange = { raw -> target = raw.filter { it.isDigit() || it == '.' } },
-      label = { Text("Target Trigger Price (USDT)") },
       keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-      singleLine = true,
       modifier = Modifier.fillMaxWidth()
     )
-    OutlinedTextField(
+    PremiumTextField(
+      label = "Alert Note (Optional)",
       value = note,
       onValueChange = { note = it },
-      label = { Text("Alert Note (Optional)") },
-      singleLine = true,
       modifier = Modifier.fillMaxWidth()
     )
-    Button(
+    PremiumButton(
+      text = "Arm Cloud Price Alert",
       onClick = {
         val px = target.toDoubleOrNull() ?: 0.0
         onCreateAlert(sym, px, cond, note)
         note = ""
       },
       modifier = Modifier.fillMaxWidth().height(48.dp).testTag("create_alert_btn"),
-      colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = DeepBlack),
-      shape = RoundedCornerShape(12.dp)
-    ) {
-      Icon(Icons.Default.AddAlert, contentDescription = null)
-      Spacer(Modifier.width(6.dp))
-      Text("Arm Cloud Price Alert", fontWeight = FontWeight.Bold)
-    }
+      leadingIcon = Icons.Default.AddAlert,
+      accentColor = ElectricBlue
+    )
     alerts.forEach { a ->
       Row(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ObsidianSurface).padding(10.dp),
@@ -347,12 +341,12 @@ fun TradingJournalToolCard(
 
   TerminalCard {
     Text("15. Trader Execution Journal", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-    OutlinedTextField(value = sym, onValueChange = { sym = it.uppercase() }, label = { Text("Pair") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    PremiumTextField(label = "Pair", value = sym, onValueChange = { sym = it.uppercase() }, modifier = Modifier.fillMaxWidth())
     SegmentedTabRow(options = listOf("BUY" to "LONG Perp", "SELL" to "SHORT Perp"), selectedKey = side, onSelect = { side = it })
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      OutlinedTextField(value = entryPx, onValueChange = { entryPx = it }, label = { Text("Entry") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
-      OutlinedTextField(value = exitPx, onValueChange = { exitPx = it }, label = { Text("Exit") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
-      OutlinedTextField(value = pnl, onValueChange = { pnl = it }, label = { Text("PnL $") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
+      PremiumTextField(label = "Entry", value = entryPx, onValueChange = { entryPx = it }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+      PremiumTextField(label = "Exit", value = exitPx, onValueChange = { exitPx = it }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+      PremiumTextField(label = "PnL $", value = pnl, onValueChange = { pnl = it }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
     }
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       listOf("Breakout", "Pullback", "VWAP Bounce", "Scalp").forEach { tag ->
@@ -364,8 +358,9 @@ fun TradingJournalToolCard(
         FilterChip(selected = emotion == tag, onClick = { emotion = tag }, label = { Text(tag) })
       }
     }
-    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Trade Lesson / Post-Mortem") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-    Button(
+    PremiumTextField(label = "Trade Lesson / Post-Mortem", value = notes, onValueChange = { notes = it }, minLines = 2, modifier = Modifier.fillMaxWidth())
+    PremiumButton(
+      text = "Save Journal Entry",
       onClick = {
         onSaveJournal(
           JournalEntry(
@@ -382,11 +377,8 @@ fun TradingJournalToolCard(
         notes = ""
       },
       modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_journal_btn"),
-      colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
-      shape = RoundedCornerShape(12.dp)
-    ) {
-      Text("Save Journal Entry", fontWeight = FontWeight.Bold)
-    }
+      accentColor = ElectricPurple
+    )
 
     entries.forEach { j ->
       val pos = j.pnlUsdt >= 0

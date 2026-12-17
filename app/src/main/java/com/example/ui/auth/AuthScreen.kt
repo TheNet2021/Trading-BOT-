@@ -30,8 +30,6 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -71,6 +69,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.data.local.LocalPinSession
 import com.example.domain.stringsFor
+import com.example.ui.components.PremiumButton
 import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.DeepBlack
@@ -466,7 +465,8 @@ fun AuthScreen(
           )
         }
 
-        Button(
+        PremiumButton(
+          text = strings.signInGoogle,
           onClick = {
             errorMsg = null
             isLoading = true
@@ -486,28 +486,13 @@ fun AuthScreen(
             )
           },
           enabled = !isLoading,
-          contentPadding = PaddingValues(horizontal = 16.dp),
           modifier = Modifier
             .fillMaxWidth()
             .height(52.dp)
             .testTag("google_sign_in_button"),
-          colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
-          shape = RoundedCornerShape(16.dp)
-        ) {
-          if (isLoading) {
-            CircularProgressIndicator(
-              modifier = Modifier.size(22.dp),
-              strokeWidth = 2.dp,
-              color = MaterialTheme.colorScheme.onPrimary
-            )
-          } else {
-            Text(
-              text = strings.signInGoogle,
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold
-            )
-          }
-        }
+          accentColor = ElectricPurple,
+          isLoading = isLoading
+        )
 
         Column(
           modifier = Modifier

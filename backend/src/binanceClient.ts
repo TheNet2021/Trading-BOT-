@@ -1,7 +1,7 @@
 import { maskApiKey, signBinanceQuery } from "./cryptoWeb";
 import { fetchWithTimeout } from "./rateLimit";
 import { OHLCVCandle } from "./technicalAnalysis";
-import { BinanceEnvironment } from "./types";
+import { BinanceEnvironment, BinanceSpotAccount, BinanceSpotOrderResult } from "./types";
 
 export interface BinanceBalance {
   asset: string;
@@ -216,6 +216,15 @@ export const FUTURES_MAINNET_HOSTS = [
 ];
 
 export const FUTURES_TESTNET_HOSTS = ["https://testnet.binancefuture.com"];
+
+export const SPOT_MAINNET_HOSTS = [
+  "https://api.binance.com",
+  "https://api1.binance.com",
+  "https://api2.binance.com",
+  "https://api3.binance.com",
+];
+
+export const SPOT_TESTNET_HOSTS = ["https://testnet.binance.vision"];
 
 function parseNumeric(val: unknown): number | null {
   const n = Number(val);
@@ -1294,6 +1303,7 @@ export class BinanceFuturesClient {
 
     let withdrawalsDisabled = true;
     let sapiFuturesEnabled: boolean | undefined;
+    let sapiSpotEnabled: boolean | undefined;
 
     if (env === "MAINNET") {
       try {
@@ -1309,12 +1319,16 @@ export class BinanceFuturesClient {
         )) as {
           enableWithdrawals?: boolean;
           enableFutures?: boolean;
+          enableSpot?: boolean;
         };
         if (restrictions.enableWithdrawals === true) {
           withdrawalsDisabled = false;
         }
         if (typeof restrictions.enableFutures === "boolean") {
           sapiFuturesEnabled = restrictions.enableFutures;
+        }
+        if (typeof restrictions.enableSpot === "boolean") {
+          sapiSpotEnabled = restrictions.enableSpot;
         }
       } catch {
         // Non-blocking: SAPI /apiRestrictions may return 403/404 if Spot/SAPI read is disabled or geo-blocked
@@ -1340,15 +1354,20 @@ export class BinanceFuturesClient {
       unrealizedProfit: a.unrealizedProfit,
     }));
 
+    const spotEnabled = sapiSpotEnabled !== undefined ? sapiSpotEnabled : canTrade;
+    const permissions: string[] = [];
+    if (spotEnabled) permissions.push("SPOT");
+    if (futuresEnabled) permissions.push("FUTURES_USD_M");
+
     return {
       canTrade,
       balances,
       futuresAccount,
       restrictions: {
-        spotEnabled: false,
+        spotEnabled,
         futuresEnabled,
         withdrawalsDisabled,
-        permissions: ["FUTURES_USD_M"],
+        permissions,
         futuresRestrictionReason,
       },
     };
@@ -2259,6 +2278,295 @@ export class BinanceFuturesClient {
       stopLoss: roundedSl,
       takeProfit: roundedTp,
       warnings,
+    };
+  }
+
+  // ============================================================================
+  // SPOT API SUPPORT (Binance Spot /api/v3/*)
+  // ============================================================================
+
+  getSpotHosts(env: BinanceEnvironment): string[] {
+    return env === "TESTNET" ? SPOT_TESTNET_HOSTS : SPOT_MAINNET_HOSTS;
+  }
+
+  private async spotSignedRequestAcrossHosts(
+    hosts: string[],
+    path: string,
+    method: "GET" | "POST" | "DELETE",
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment,
+    params: Record<string, string | number> = {},
+    budget: RequestBudgetOptions = {}
+  ): Promise<unknown> {
+    for (let retry = 0; retry < 2; retry++) {
+      const signedPayload = await this.buildSignedParams(params, apiSecret, env, budget);
+      try {
+        if (method === "POST") {
+          return await this.requestAcrossHosts(
+            hosts,
+            path,
+            {
+              method: "POST",
+              headers: {
+                "X-MBX-APIKEY": apiKey,
+                "Content-Type": "application/x-www-form-urlencoded",
+              },
+              body: signedPayload,
+            },
+            budget,
+            env
+          );
+        }
+        const sep = path.includes("?") ? "&" : "?";
+        return await this.requestAcrossHosts(
+          hosts,
+          `${path}${sep}${signedPayload}`,
+          {
+            method,
+            headers: { "X-MBX-APIKEY": apiKey },
+          },
+          budget,
+          env
+        );
+      } catch (err) {
+        if (retry === 0 && !budget.signal?.aborted && this.isTimestampError(err)) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const extraBiasMs = msg.toLowerCase().includes("ahead") ? -800 : 0;
+          await this.syncFuturesServerTime(env, true, extraBiasMs, budget);
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new BinanceApiError({
+      message: "Binance Spot signed request failed after time synchronization.",
+      component: this.classifyComponentFromPath(path),
+      httpStatus: 400,
+      binanceCode: -1021,
+    });
+  }
+
+  async getSpotTicker(symbol: string, env: BinanceEnvironment = "MAINNET"): Promise<{ symbol: string; price: number }> {
+    const cleanSym = symbol.toUpperCase();
+    const hosts = this.getSpotHosts(env);
+    const raw = (await this.requestAcrossHosts(
+      hosts,
+      `/api/v3/ticker/price?symbol=${cleanSym}`,
+      {},
+      { timeoutMs: 5_000, maxRetries: 0, maxHosts: 2 },
+      env
+    )) as { symbol?: string; price?: string | number };
+    return {
+      symbol: String(raw.symbol || cleanSym),
+      price: Number(raw.price || 0),
+    };
+  }
+
+  async getSpotAccount(
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment,
+    budget: RequestBudgetOptions = {}
+  ): Promise<BinanceSpotAccount> {
+    const hosts = this.getSpotHosts(env);
+    const raw = (await this.spotSignedRequestAcrossHosts(
+      hosts,
+      "/api/v3/account",
+      "GET",
+      apiKey,
+      apiSecret,
+      env,
+      {},
+      { timeoutMs: 5_500, maxRetries: 0, maxHosts: 2, ...budget }
+    )) as {
+      makerCommission?: number;
+      takerCommission?: number;
+      buyerCommission?: number;
+      sellerCommission?: number;
+      canTrade?: boolean;
+      canWithdraw?: boolean;
+      canDeposit?: boolean;
+      updateTime?: number;
+      accountType?: string;
+      balances?: Array<{ asset: string; free: string | number; locked: string | number }>;
+    };
+    return {
+      makerCommission: Number(raw.makerCommission || 0),
+      takerCommission: Number(raw.takerCommission || 0),
+      buyerCommission: Number(raw.buyerCommission || 0),
+      sellerCommission: Number(raw.sellerCommission || 0),
+      canTrade: raw.canTrade !== false,
+      canWithdraw: raw.canWithdraw !== false,
+      canDeposit: raw.canDeposit !== false,
+      updateTime: Number(raw.updateTime || 0),
+      accountType: String(raw.accountType || "SPOT"),
+      balances: (raw.balances || []).map((b) => ({
+        asset: String(b.asset),
+        free: Number(b.free || 0),
+        locked: Number(b.locked || 0),
+      })),
+    };
+  }
+
+  async placeSpotOrder(
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment,
+    opts: {
+      symbol: string;
+      side: "BUY" | "SELL";
+      type: "MARKET" | "LIMIT" | "STOP_LOSS_LIMIT" | "TAKE_PROFIT_LIMIT";
+      quantity?: number;
+      quoteOrderQty?: number;
+      price?: number;
+      stopPrice?: number;
+      timeInForce?: "GTC" | "IOC" | "FOK";
+      newClientOrderId?: string;
+    }
+  ): Promise<BinanceSpotOrderResult> {
+    const cleanSym = opts.symbol.toUpperCase();
+    const hosts = this.getSpotHosts(env);
+
+    const params: Record<string, string | number> = {
+      symbol: cleanSym,
+      side: opts.side,
+      type: opts.type,
+    };
+
+    if (opts.type === "LIMIT" || opts.type === "STOP_LOSS_LIMIT" || opts.type === "TAKE_PROFIT_LIMIT") {
+      if (!opts.timeInForce) params.timeInForce = "GTC";
+      else params.timeInForce = opts.timeInForce;
+      if (opts.price !== undefined && opts.price > 0) params.price = opts.price;
+      if (opts.stopPrice !== undefined && opts.stopPrice > 0) params.stopPrice = opts.stopPrice;
+    }
+
+    if (opts.quantity !== undefined && opts.quantity > 0) {
+      params.quantity = opts.quantity;
+    }
+    if (opts.quoteOrderQty !== undefined && opts.quoteOrderQty > 0) {
+      params.quoteOrderQty = opts.quoteOrderQty;
+    }
+    if (opts.newClientOrderId) {
+      params.newClientOrderId = opts.newClientOrderId;
+    }
+
+    const raw = (await this.spotSignedRequestAcrossHosts(
+      hosts,
+      "/api/v3/order",
+      "POST",
+      apiKey,
+      apiSecret,
+      env,
+      params,
+      { timeoutMs: 6_000, maxRetries: 0, maxHosts: 2 }
+    )) as {
+      symbol?: string;
+      orderId?: number | string;
+      orderListId?: number;
+      clientOrderId?: string;
+      price?: string | number;
+      origQty?: string | number;
+      executedQty?: string | number;
+      cummulativeQuoteQty?: string | number;
+      status?: string;
+      timeInForce?: string;
+      type?: string;
+      side?: string;
+      stopPrice?: string | number;
+      icebergQty?: string | number;
+      time?: number;
+      updateTime?: number;
+      isWorking?: boolean;
+      origQuoteOrderQty?: string | number;
+    };
+
+    return {
+      symbol: String(raw.symbol || cleanSym),
+      orderId: String(raw.orderId || ""),
+      orderListId: Number(raw.orderListId || 0),
+      clientOrderId: String(raw.clientOrderId || ""),
+      price: Number(raw.price || 0),
+      origQty: Number(raw.origQty || 0),
+      executedQty: Number(raw.executedQty || 0),
+      cummulativeQuoteQty: Number(raw.cummulativeQuoteQty || 0),
+      status: String(raw.status || "NEW"),
+      timeInForce: String(raw.timeInForce || ""),
+      type: String(raw.type || opts.type),
+      side: String(raw.side || opts.side),
+      stopPrice: Number(raw.stopPrice || 0),
+      icebergQty: Number(raw.icebergQty || 0),
+      time: Number(raw.time || 0),
+      updateTime: Number(raw.updateTime || 0),
+      isWorking: Boolean(raw.isWorking),
+      origQuoteOrderQty: Number(raw.origQuoteOrderQty || 0),
+    };
+  }
+
+  async getSpotOrder(
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment,
+    symbol: string,
+    orderId: string
+  ): Promise<BinanceSpotOrderResult> {
+    const cleanSym = symbol.toUpperCase();
+    const hosts = this.getSpotHosts(env);
+    const raw = (await this.spotSignedRequestAcrossHosts(
+      hosts,
+      "/api/v3/order",
+      "GET",
+      apiKey,
+      apiSecret,
+      env,
+      { symbol: cleanSym, origClientOrderId: orderId },
+      { timeoutMs: 5_500, maxRetries: 0, maxHosts: 2 }
+    )) as BinanceSpotOrderResult & Record<string, unknown>;
+    return {
+      symbol: String(raw.symbol || cleanSym),
+      orderId: String(raw.orderId || orderId),
+      orderListId: Number(raw.orderListId || 0),
+      clientOrderId: String(raw.clientOrderId || ""),
+      price: Number(raw.price || 0),
+      origQty: Number(raw.origQty || 0),
+      executedQty: Number(raw.executedQty || 0),
+      cummulativeQuoteQty: Number(raw.cummulativeQuoteQty || 0),
+      status: String(raw.status || "NEW"),
+      timeInForce: String(raw.timeInForce || ""),
+      type: String(raw.type || ""),
+      side: String(raw.side || ""),
+      stopPrice: Number(raw.stopPrice || 0),
+      icebergQty: Number(raw.icebergQty || 0),
+      time: Number(raw.time || 0),
+      updateTime: Number(raw.updateTime || 0),
+      isWorking: Boolean(raw.isWorking),
+      origQuoteOrderQty: Number(raw.origQuoteOrderQty || 0),
+    };
+  }
+
+  async cancelSpotOrder(
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment,
+    symbol: string,
+    orderId: string
+  ): Promise<{ symbol: string; orderId: string; status: string }> {
+    const cleanSym = symbol.toUpperCase();
+    const hosts = this.getSpotHosts(env);
+    const raw = (await this.spotSignedRequestAcrossHosts(
+      hosts,
+      "/api/v3/order",
+      "DELETE",
+      apiKey,
+      apiSecret,
+      env,
+      { symbol: cleanSym, orderId },
+      { timeoutMs: 5_500, maxRetries: 0, maxHosts: 2 }
+    )) as { symbol?: string; orderId?: number | string; status?: string };
+    return {
+      symbol: String(raw.symbol || cleanSym),
+      orderId: String(raw.orderId || orderId),
+      status: String(raw.status || "CANCELED"),
     };
   }
 

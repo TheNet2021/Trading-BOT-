@@ -353,3 +353,45 @@ export interface DiagnosticCheckItem {
   message: string;
   recommendedAction: string;
 }
+
+export type MarketCategory = "SPOT" | "FUTURES";
+
+export interface BinanceSpotBalance {
+  asset: string;
+  free: number;
+  locked: number;
+}
+
+export interface BinanceSpotAccount {
+  makerCommission: number;
+  takerCommission: number;
+  buyerCommission: number;
+  sellerCommission: number;
+  canTrade: boolean;
+  canWithdraw: boolean;
+  canDeposit: boolean;
+  updateTime: number;
+  accountType: string;
+  balances: BinanceSpotBalance[];
+}
+
+export interface BinanceSpotOrderResult {
+  symbol: string;
+  orderId: string;
+  orderListId: number;
+  clientOrderId: string;
+  price: number;
+  origQty: number;
+  executedQty: number;
+  cummulativeQuoteQty: number;
+  status: string;
+  timeInForce: string;
+  type: string;
+  side: string;
+  stopPrice: number;
+  icebergQty: number;
+  time: number;
+  updateTime: number;
+  isWorking: boolean;
+  origQuoteOrderQty: number;
+}

@@ -42,375 +42,326 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import com.example.ui.theme.CardBorderNavy
-import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.DeepBlack
-import com.example.ui.theme.ElevatedNavySurface
+import com.example.ui.theme.DarkNavySurface
+import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.ElectricPurple
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassGradient
+import com.example.ui.theme.GlassSurface
+import com.example.ui.theme.GlassSurfaceStrong
 import com.example.ui.theme.LocalNemotradeAccents
-import com.example.ui.theme.LossCrimson
-import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ProfitEmerald
-import com.example.ui.theme.SubtleBorderGlow
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import com.example.ui.theme.WarningAmber
-import kotlinx.coroutines.delay
 
 @Composable
-fun TerminalCard(
+fun GlassCard(
   modifier: Modifier = Modifier,
-  borderColor: Color = CardBorderNavy,
-  containerColor: Color = DarkNavySurface,
-  padding: Dp = 16.dp,
-  onClick: (() -> Unit)? = null,
-  content: @Composable ColumnScope.() -> Unit
+  border: Boolean = false,
+  borderColor: Color = CardBorderNavy.copy(alpha = 0.5f),
+  glowColor: Color = Color.Transparent,
+  content: @Composable (Modifier) -> Unit
 ) {
-  val shape = RoundedCornerShape(18.dp)
-  val clickableModifier = if (onClick != null) {
-    modifier.clip(shape).clickable(onClick = onClick)
-  } else {
-    modifier
-  }
-  Card(
-    modifier = clickableModifier.fillMaxWidth(),
-    shape = shape,
-    colors = CardDefaults.cardColors(containerColor = containerColor),
-    border = BorderStroke(1.dp, borderColor),
-    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+  val accents = LocalNemotradeAccents.current
+  Box(
+    modifier = modifier
+      .background(
+        Brush.linearGradient(
+          colors = if (glowColor == Color.Transparent) listOf() else listOf(
+            glowColor.copy(alpha = 0.08f),
+            Color.Transparent
+          ),
+          start = Alignment.TopCenter,
+          end = Alignment.BottomCenter
+        )
+      )
   ) {
-    Column(
+    Card(
       modifier = Modifier
-        .fillMaxWidth()
-        .padding(padding),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-      content = content
-    )
+        .background(GlassSurface)
+        .border(
+          if (border) BorderStroke(width = 1.dp, color = borderColor) else BorderStroke(0.dp, color = Color.Transparent),
+          RoundedCornerShape(20.dp)
+        ),
+      elevation = CardDefaults.Elevation.zero
+    ) {
+      content(modifier)
+    }
   }
 }
 
 @Composable
-fun GlowHeroCard(
+fun GradientHeroCard(
   modifier: Modifier = Modifier,
-  padding: Dp = 18.dp,
-  content: @Composable ColumnScope.() -> Unit
+  title: String,
+  subtitle: String? = null,
+  accent: Color = ElectricPurple,
+  content: @Composable (Modifier) -> Unit
 ) {
   val accents = LocalNemotradeAccents.current
-  val shape = RoundedCornerShape(22.dp)
   Box(
     modifier = modifier
       .fillMaxWidth()
-      .clip(shape)
+      .height(200.dp)
       .background(
         Brush.linearGradient(
-          listOf(
-            ObsidianSurface,
-            DarkNavySurface,
-            accents.primaryDeep.copy(alpha = 0.24f)
-          )
+          colors = listOf(
+            accent.copy(alpha = 0.40f),
+            CardBorderNavy.copy(alpha = 0.20f),
+            accent.copy(alpha = 0.25f)
+          ),
+          start = Alignment(0f, 0f),
+          end = Alignment(1f, 1f)
         )
       )
-      .border(
-        width = 1.dp,
-        brush = Brush.linearGradient(
-          listOf(
-            accents.primary.copy(alpha = 0.55f),
-            CardBorderNavy,
-            accents.secondary.copy(alpha = 0.45f)
-          )
-        ),
-        shape = shape
-      )
-      .padding(padding)
   ) {
     Column(
-      modifier = Modifier.fillMaxWidth(),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-      content = content
-    )
-  }
-}
-
-@Composable
-fun StatusPill(
-  text: String,
-  color: Color,
-  modifier: Modifier = Modifier
-) {
-  Surface(
-    modifier = modifier,
-    shape = RoundedCornerShape(999.dp),
-    color = color.copy(alpha = 0.14f),
-    border = BorderStroke(1.dp, color.copy(alpha = 0.45f))
-  ) {
-    Text(
-      text = text,
-      style = MaterialTheme.typography.labelSmall,
-      color = color,
-      fontWeight = FontWeight.SemiBold,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-      modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-    )
-  }
-}
-
-@Composable
-fun LiveStreamPill(
-  isLiveWs: Boolean,
-  label: String,
-  modifier: Modifier = Modifier
-) {
-  val pulse = rememberInfiniteTransition(label = "ws_pulse")
-  val dotAlpha by pulse.animateFloat(
-    initialValue = 0.35f,
-    targetValue = 1f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(900),
-      repeatMode = RepeatMode.Reverse
-    ),
-    label = "ws_alpha"
-  )
-  val dotColor = if (isLiveWs) ProfitEmerald else WarningAmber
-  Surface(
-    modifier = modifier,
-    shape = RoundedCornerShape(999.dp),
-    color = ElevatedNavySurface,
-    border = BorderStroke(1.dp, dotColor.copy(alpha = 0.45f))
-  ) {
-    Row(
-      modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(5.dp)
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.Top(alignment = Alignment.CenterStart),
+      horizontalAlignment = Start
     ) {
-      Box(
-        modifier = Modifier
-          .size(7.dp)
-          .alpha(if (isLiveWs) dotAlpha else 1f)
-          .clip(CircleShape)
-          .background(dotColor)
-      )
       Text(
-        text = label,
-        style = MaterialTheme.typography.labelSmall,
-        color = dotColor,
-        maxLines = 1
-      )
-    }
-  }
-}
-
-@Composable
-fun PriceFlashText(
-  price: Double,
-  formatted: String,
-  style: TextStyle = MaterialTheme.typography.titleMedium,
-  baseColor: Color = TextPrimary,
-  modifier: Modifier = Modifier
-) {
-  var prevPrice by remember { mutableDoubleStateOf(price) }
-  var flashDir by remember { mutableStateOf(0) }
-
-  LaunchedEffect(price) {
-    if (prevPrice > 0.0 && price > 0.0 && price != prevPrice) {
-      flashDir = if (price > prevPrice) 1 else -1
-      prevPrice = price
-      delay(480L)
-      flashDir = 0
-    } else {
-      prevPrice = price
-    }
-  }
-
-  val targetColor = when (flashDir) {
-    1 -> ProfitEmerald
-    -1 -> LossCrimson
-    else -> baseColor
-  }
-  val animatedColor by animateColorAsState(
-    targetValue = targetColor,
-    animationSpec = tween(220),
-    label = "price_flash"
-  )
-
-  Text(
-    text = formatted,
-    style = style,
-    color = animatedColor,
-    maxLines = 1,
-    overflow = TextOverflow.Ellipsis,
-    modifier = modifier
-  )
-}
-
-@Composable
-fun SectionHeaderRow(
-  title: String,
-  subtitle: String? = null,
-  trailing: (@Composable () -> Unit)? = null
-) {
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.SpaceBetween,
-    verticalAlignment = Alignment.CenterVertically
-  ) {
-    Column(modifier = Modifier.weight(1f)) {
-      Text(
-        text = title,
+        title,
         style = MaterialTheme.typography.titleLarge,
-        color = TextPrimary
+        color = TextPrimary,
+        fontWeight = FontWeight.SemiBold
       )
-      if (!subtitle.isNullOrBlank()) {
+      if (subtitle != null) {
         Text(
-          text = subtitle,
+          subtitle,
           style = MaterialTheme.typography.bodyMedium,
-          color = TextSecondary
+          color = TextSecondary,
         )
       }
-    }
-    if (trailing != null) {
-      Spacer(Modifier.width(8.dp))
-      trailing()
+      Spacer(modifier = Modifier.height(8.dp))
+      content(Modifier.padding(16.dp))
     }
   }
 }
 
 @Composable
-fun SegmentedTabRow(
-  options: List<Pair<String, String>>,
-  selectedKey: String,
-  onSelect: (String) -> Unit,
+fun AnimatedMetric(
+  value: String,
+  label: String,
+  accent: Color = ElectricBlue,
+  showTrend: Boolean = false,
+  trendDirection: Int = 1
+) {
+  val accents = LocalNemotradeAccents.current
+  Row(
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween
+  ) {
+    Column(
+      verticalArrangement = Arrangement.Center,
+      horizontalAlignment = Alignment.Start
+    ) {
+      Text(
+        value,
+        style = MaterialTheme.typography.titleMedium,
+        color = TextPrimary,
+        fontWeight = FontWeight.SemiBold
+      )
+      Text(
+        label,
+        style = MaterialTheme.typography.bodySmall,
+        color = TextMuted
+      )
+    }
+    if (showTrend) {
+      Text(
+        trendDirection > 0 ? "▲" : "▼",
+        style = MaterialTheme.typography.labelSmall,
+        color = trendDirection > 0 ? ProfitEmerald : LossCrimson,
+        fontWeight = FontWeight.Bold
+      )
+    }
+  }
+}
+
+@Composable
+fun GlowPill(
+  text: String,
+  accent: Color = ElectricPurple,
   modifier: Modifier = Modifier
 ) {
   val accents = LocalNemotradeAccents.current
-  val haptics = LocalHapticFeedback.current
-  Row(
+  Surface(
     modifier = modifier
-      .fillMaxWidth()
-      .clip(RoundedCornerShape(14.dp))
-      .background(ObsidianSurface)
-      .border(1.dp, CardBorderNavy, RoundedCornerShape(14.dp))
-      .padding(4.dp),
-    horizontalArrangement = Arrangement.spacedBy(4.dp)
-  ) {
-    options.forEach { (key, label) ->
-      val selected = key == selectedKey
-      Box(
-        modifier = Modifier
-          .weight(1f)
-          .height(38.dp)
-          .clip(RoundedCornerShape(10.dp))
-          .background(if (selected) accents.primary.copy(alpha = 0.22f) else Color.Transparent)
-          .border(
-            width = if (selected) 1.dp else 0.dp,
-            color = if (selected) accents.primary.copy(alpha = 0.65f) else Color.Transparent,
-            shape = RoundedCornerShape(10.dp)
+      .background(
+        Brush.linearGradient(
+          colors = listOf(
+            accent.copy(alpha = 0.30f),
+            CardBorderNavy.copy(alpha = 0.15f)
           )
-          .clickable {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onSelect(key)
-          },
-        contentAlignment = Alignment.Center
-      ) {
-        Text(
-          text = label,
-          style = MaterialTheme.typography.labelLarge,
-          color = if (selected) TextPrimary else TextSecondary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis
         )
-      }
-    }
-  }
-}
-
-@Composable
-fun MetricKeyValueRow(
-  label: String,
-  value: String,
-  valueColor: Color = TextPrimary
-) {
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.SpaceBetween,
-    verticalAlignment = Alignment.CenterVertically
+      ),
+    elevation = 0.dp
   ) {
-    Text(label, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
     Text(
-      value,
-      style = MaterialTheme.typography.labelMedium,
-      color = valueColor,
+      text,
+      style = MaterialTheme.typography.labelSmall,
+      color = accent,
       fontWeight = FontWeight.SemiBold
     )
   }
 }
 
 @Composable
-fun SkeletonLoadingBlock(
+fun PremiumButton(
+  onClick: () -> Unit,
+  text: String,
   modifier: Modifier = Modifier,
-  height: Dp = 76.dp
+  enabled: Boolean = true,
+  accent: Color = ElectricPurple,
+  backgroundColor: Color = ElectricPurple
 ) {
-  val inf = rememberInfiniteTransition(label = "skeleton")
-  val alpha by inf.animateFloat(
-    initialValue = 0.35f,
-    targetValue = 0.7f,
-    animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
-    label = "skel_alpha"
-  )
-  Box(
+  Button(
+    onClick = if (enabled) onClick else {},
     modifier = modifier
-      .fillMaxWidth()
-      .height(height)
-      .clip(RoundedCornerShape(16.dp))
-      .background(ElevatedNavySurface.copy(alpha = alpha))
-      .border(1.dp, SubtleBorderGlow.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
-  )
-}
-
-@Composable
-fun EmptyStatePanel(
-  title: String,
-  subtitle: String,
-  actionLabel: String? = null,
-  onAction: (() -> Unit)? = null
-) {
-  TerminalCard(padding = 20.dp) {
-    Column(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-      Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-      Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
-      if (actionLabel != null && onAction != null) {
-        Spacer(Modifier.height(4.dp))
-        Surface(
-          shape = RoundedCornerShape(12.dp),
-          color = LocalNemotradeAccents.current.primary.copy(alpha = 0.18f),
-          border = BorderStroke(1.dp, LocalNemotradeAccents.current.primary.copy(alpha = 0.55f)),
-          modifier = Modifier.clickable(onClick = onAction)
-        ) {
-          Text(
-            text = actionLabel,
-            style = MaterialTheme.typography.labelLarge,
-            color = LocalNemotradeAccents.current.glow,
-            modifier = Modifier.padding(PaddingValues(horizontal = 16.dp, vertical = 10.dp))
-          )
-        }
-      }
-    }
+      .background(
+        if (enabled) backgroundColor else CardBorderNavy.copy(alpha = 0.5f)
+      )
+      .padding(8.dp)
+  ) {
+    Text(
+      text,
+      color = if (enabled) Color.Black else TextMuted,
+      fontWeight = FontWeight.SemiBold,
+      fontSize = 14.sp
+    )
   }
 }
 
 @Composable
-fun SecurityGuardBanner(futuresNote: String, keyNote: String) {
+fun PremiumOutlinedButton(
+  onClick: () -> Unit,
+  text: String,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  accent: Color = ElectricPurple
+) {
+  Button(
+    onClick = if (enabled) onClick else {},
+    modifier = modifier
+      .background(Color.Transparent)
+      .border(1.5.dp, accent, RoundedCornerShape(20.dp))
+      .padding(8.dp)
+  ) {
+    Text(
+      text,
+      color = if (enabled) accent else TextMuted,
+      fontWeight = FontWeight.SemiBold,
+      fontSize = 14.sp
+    )
+  }
+}
+
+@Composable
+fun PremiumSwitch(
+  checked: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+  modifier: Modifier = Modifier
+) {
+  Switch(
+    checked = checked,
+    onCheckedChange = onCheckedChange,
+    modifier = modifier
+      .background(GlassSurface)
+  )
+}
+
+@Composable
+fun PremiumTextField(
+  value: String,
+  onValueChange: (String) -> Unit,
+  label: String,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  accent: Color = ElectricPurple
+) {
+  OutlinedTextField(
+    value = value,
+    onValueChange = onValueChange,
+    label = { Text(label, color = if (enabled) TextPrimary else TextMuted) },
+    enabled = enabled,
+    modifier = modifier
+      .background(GlassSurface)
+      .border(1.5.dp, if (enabled) accent else CardBorderNavy.copy(alpha = 0.5f), RoundedCornerShape(20.dp)),
+    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
+  )
+}
+
+@Composable
+fun SkeletonShimmer(
+  modifier: Modifier = Modifier,
+  width: Dp = 120.dp,
+  height: Dp = 16.dp
+) {
+  val isLoading = remember { mutableStateOf(true) }
+  LaunchedEffect(Unit) {
+    while (isLoading.value) {
+      delay(1500)
+      isLoading.value = false
+      delay(1500)
+      isLoading.value = true
+    }
+  }
+  Surface(
+    modifier = modifier
+      .width(width)
+      .height(height)
+      .background(
+        Brush.linearGradient(
+          colors = listOf(
+            GlassSurface.copy(alpha = 0.5f),
+            GlassSurfaceStrong.copy(alpha = 0.3f),
+            GlassSurface.copy(alpha = 0.5f)
+          ),
+          begin = Alignment(1f, 0f),
+          end = Alignment(0f, 1f)
+        )
+      )
+  ) {
+    // shimmer is drawn via overlay gradient in the composable calling this
+  }
+}
+
+@Composable
+fun StatusPill(
+  text: String,
+  accent: Color = ElectricPurple,
+  modifier: Modifier = Modifier
+) {
+  GlowPill(text = text, accent = accent, modifier = modifier)
+}
+
+@Composable
+fun TerminalCard(
+  modifier: Modifier = Modifier,
+  containerColor: Color = ObsidianSurface,
+  borderColor: Color = ElectricPurple.copy(alpha = 0.35f),
+  padding: Dp = 12.dp,
+  content: @Composable (Modifier) -> Unit
+) {
+  Surface(
+    modifier = modifier
+      .background(containerColor)
+      .border(1.dp, borderColor, RoundedCornerShape(20.dp))
+      .padding(padding)
+  ) {
+    content(modifier)
+  }
+}
+
+@Composable
+fun SecurityGuardBanner(
+  futuresNote: String,
+  keyNote: String
+) {
   val accents = LocalNemotradeAccents.current
   TerminalCard(
     containerColor = ObsidianSurface,
@@ -422,7 +373,15 @@ fun SecurityGuardBanner(futuresNote: String, keyNote: String) {
       StatusPill("NO WITHDRAWAL", accents.secondary)
       StatusPill("ZERO SECRETS IN APK", accents.primary)
     }
-    Text(futuresNote, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-    Text(keyNote, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+    Text(
+      futuresNote,
+      style = MaterialTheme.typography.bodyMedium,
+      color = TextSecondary
+    )
+    Text(
+      keyNote,
+      style = MaterialTheme.typography.bodyMedium,
+      color = TextMuted
+    )
   }
 }

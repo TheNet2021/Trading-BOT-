@@ -19,7 +19,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -119,15 +119,14 @@ fun OrderEligibilityPanel(
         style = MaterialTheme.typography.bodySmall,
         color = TextMuted
       )
-      OutlinedButton(
+      PremiumOutlinedButton(
+        text = "Check Minimum Order Capital",
         onClick = onRefreshEligibility,
         enabled = !isBusy,
-        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("run_eligibility_check_button")
-      ) {
-        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("Check Minimum Order Capital")
-      }
+        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("run_eligibility_check_button"),
+        leadingIcon = Icons.Default.Refresh,
+        accentColor = ElectricBlue
+      )
       return@TerminalCard
     }
 

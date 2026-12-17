@@ -5,18 +5,28 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ShowChart
@@ -29,10 +39,17 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Divider
+import androidx.compose.material3.DrawerState
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -43,12 +60,14 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -114,10 +134,18 @@ import com.example.ui.screens.trade.TradeTerminalScreen
 import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.DeepBlack
 import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.ElectricPurple
+import com.example.ui.theme.GlassGradient
+import com.example.ui.theme.GlassSurfaceStrong
 import com.example.ui.theme.LossCrimson
+import com.example.ui.theme.NavyGlassBorder
 import com.example.ui.theme.NemotradeTheme
 import com.example.ui.theme.ProfitEmerald
+import com.example.ui.theme.PurpleGlow
+import com.example.ui.theme.SubtleBorderGlow
+import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.ThemeAccentPreset
 import com.example.ui.theme.WarningAmber
 import com.google.firebase.Firebase
@@ -304,6 +332,7 @@ private fun AuthenticatedAppShell(
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentRoute = backStackEntry?.destination?.route ?: "home"
   val snackbarHostState = remember { SnackbarHostState() }
+  val drawerState = rememberDrawerState(DrawerValue.Closed)
 
   LaunchedEffect(actionBanner) {
     val msg = actionBanner
@@ -372,498 +401,778 @@ private fun AuthenticatedAppShell(
     ) {
       BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 680.dp
-        Scaffold(
-          containerColor = DeepBlack,
-          contentWindowInsets = WindowInsets.safeDrawing,
-          snackbarHost = { SnackbarHost(snackbarHostState) },
-          topBar = {
-            TopAppBar(
-              title = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                  Box(
-                    modifier = Modifier
-                      .size(8.dp)
-                      .clip(CircleShape)
-                      .background(if (isWebSocketConnected) ProfitEmerald else WarningAmber)
-                  )
-                  Text(
-                    text = when (currentRoute) {
-                      "home" -> strings.appName
-                      "markets" -> strings.screenLiveMarkets
-                      "coin_detail" -> "$selectedSymbol • ${strings.screenCoinDetail}"
-                      "trade" -> strings.screenTradeTerminal
-                      "agent" -> strings.screenAiAgent
-                      "portfolio" -> strings.screenPortfolio
-                      "performance" -> strings.screenAiPerformance
-                      "strategies" -> strings.screenStrategies
-                      "tools" -> strings.screenTools
-                      "notifications" -> strings.screenNotifications
-                      "hub" -> strings.navMore
-                      "history" -> strings.screenTradingHistory
-                      "decisions" -> strings.screenAiDecisionLogs
-                      "binance" -> strings.screenBinanceConnection
-                      "ai_config" -> strings.screenAiAgentConfig
-                      "capital" -> strings.screenCapitalManagement
-                      "risk" -> strings.screenRiskManagement
-                      "settings" -> strings.screenAppSettings
-                      else -> strings.appName
-                    },
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary
-                  )
+
+        ModalNavigationDrawer(
+          drawerState = drawerState,
+          drawerContent = {
+            PremiumDrawerContent(
+              strings = strings,
+              navController = navController,
+              drawerState = drawerState,
+              onNavigate = { route ->
+                navController.navigate(route) {
+                  popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                  launchSingleTop = true
                 }
-              },
-              navigationIcon = {
-                if (currentRoute !in topLevelRoutes) {
-                  IconButton(onClick = { navController.popBackStack() }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+                scope.launch { drawerState.close() }
+              }
+            )
+          }
+        ) {
+          Scaffold(
+            containerColor = DeepBlack,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+              PremiumTopAppBar(
+                currentRoute = currentRoute,
+                strings = strings,
+                isWebSocketConnected = isWebSocketConnected,
+                unreadCount = unreadCount,
+                selectedSymbol = selectedSymbol,
+                onBack = { navController.popBackStack() },
+                onNotifications = { navController.navigate("notifications") },
+                onHub = {
+                  scope.launch { drawerState.open() }
+                },
+                onSettings = { navController.navigate("settings") }
+              )
+            },
+            bottomBar = {
+              if (!useRail && currentRoute in topLevelRoutes) {
+                PremiumBottomNav(
+                  navItems = navItems,
+                  currentRoute = currentRoute,
+                  navigateSingleTop = ::navigateSingleTop
+                )
+              }
+            }
+          ) { innerPadding ->
+            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+              if (useRail) {
+                PremiumNavRail(
+                  navItems = navItems,
+                  currentRoute = currentRoute,
+                  navigateSingleTop = ::navigateSingleTop
+                )
+              }
+
+              Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                if (isInitialLoading) {
+                  Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                      modifier = Modifier.size(48.dp),
+                      strokeWidth = 3.dp
+                    )
                   }
-                }
-              },
-              actions = {
-                IconButton(
-                  onClick = { navController.navigate("notifications") },
-                  modifier = Modifier.testTag("topbar_notifications_btn")
-                ) {
-                  BadgedBox(
-                    badge = {
-                      if (unreadCount > 0) {
-                        Badge(containerColor = LossCrimson) { Text("$unreadCount") }
+                } else {
+                  Box(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
+                    NavHost(
+                      navController = navController,
+                      startDestination = "home",
+                      enterTransition = { fadeIn(animationSpec = tween(250)) },
+                      exitTransition = { fadeOut(animationSpec = tween(250)) },
+                      popEnterTransition = { fadeIn(animationSpec = tween(250)) },
+                      popExitTransition = { fadeOut(animationSpec = tween(250)) }
+                    ) {
+                      composable("home") {
+                        HomeDashboardScreen(
+                          profile = profile,
+                          tradingConfig = tradingConfig,
+                          aiConfig = aiConfig,
+                          engineState = engine,
+                          binanceStatus = binanceStatus,
+                          positions = positions,
+                          openOrders = openOrders,
+                          trades = trades,
+                          decisions = decisions,
+                          tickers = tickers,
+                          realBinanceFreeUsdt = realBinanceFreeUsdt,
+                          realBinanceEquityUsdt = realBinanceEquityUsdt,
+                          lastMarketSyncMs = lastMarketSyncMs,
+                          isWebSocketConnected = isWebSocketConnected,
+                          workerLatencyMs = workerLatencyMs,
+                          liveFuturesPositions = futuresAccount?.positions.orEmpty(),
+                          currencyDisplay = currencyDisplay,
+                          widgetOrder = widgetOrder,
+                          hiddenWidgets = hiddenWidgets,
+                          isBusy = isBusy,
+                          strings = strings,
+                          keepTrackingEnabled = keepTrackingEnabled,
+                          scanAllMarkets = scanAllMarkets,
+                          scannerCategory = scannerCategory,
+                          selfDiagnosis = selfDiagnosis,
+                          liveEnginePhase = liveEnginePhase,
+                          liveActivityFeed = liveActivityFeed,
+                          lastScannedMarketsCount = lastScannedMarketsCount,
+                          eligibilityReport = eligibilityReport,
+                          rankedSelection = rankedSelection,
+                          onStartAi = {
+                            ensureNotificationPermissionIfNeeded()
+                            vm.startAiEngine()
+                          },
+                          onStopAi = { vm.stopAiEngine(false) },
+                          onEmergencyStop = { vm.stopAiEngine(true) },
+                          onSelectMode = { mode -> vm.updateTradingConfig(tradingConfig.copy(tradingMode = mode)) },
+                          onSelectLeverage = { lev -> vm.setFuturesLeverage(selectedSymbol, lev, tradingConfig.futuresMarginType) },
+                          onToggleNoLeverageMode = { enabled -> vm.setNoLeverageMode(enabled) },
+                          onToggleKeepTracking = { enabled -> vm.setKeepTrackingEnabled(enabled) },
+                          onToggleScanAllMarkets = { enabled -> vm.setScanAllMarkets(enabled) },
+                          onSelectScannerCategory = { cat -> vm.setScannerCategory(cat) },
+                          onFixDiagnosis = ::handleDiagnosisAction,
+                          onAnalyzeNow = { vm.analyzeMarketsNow() },
+                          onCheckEligibility = { vm.checkOrderEligibilityNow() },
+                          onSyncRealCapital = { vm.syncAllocatedCapitalToRealBinance() },
+                          onResetCapital = { vm.resetAllocatedCapitalToZero() },
+                          onOpenCoinDetail = { sym ->
+                            vm.selectSymbolAndInterval(sym)
+                            navController.navigate("coin_detail")
+                          },
+                          onNavigateRoute = { route ->
+                            if (route in topLevelRoutes) navigateSingleTop(route) else navController.navigate(route)
+                          },
+                          onMoveWidget = { id, up -> vm.moveDashboardWidget(id, up) },
+                          onToggleWidget = { id -> vm.toggleDashboardWidget(id) }
+                        )
+                      }
+                      composable("markets") {
+                        MarketsExplorerScreen(
+                          tickers = tickers,
+                          explorerTickers = explorerTickers,
+                          watchlistPairs = tradingConfig.watchlistPairs,
+                          activeFeedHost = activeFeedHost,
+                          lastFeedError = lastFeedError,
+                          lastMarketSyncMs = lastMarketSyncMs,
+                          isWebSocketConnected = isWebSocketConnected,
+                          strings = strings,
+                          scannerCategory = scannerCategory,
+                          onSelectScannerCategory = { cat -> vm.setScannerCategory(cat) },
+                          onToggleFavorite = { sym -> vm.toggleFavoritePair(sym) },
+                          onOpenCoinDetail = { sym ->
+                            vm.selectSymbolAndInterval(sym)
+                            navController.navigate("coin_detail")
+                          },
+                          onRefreshMarkets = { vm.refreshMarketsNow() }
+                        )
+                      }
+                      composable("coin_detail") {
+                        val coinTicker = tickers.find { it.symbol == selectedSymbol } ?: explorerTickers.find { it.symbol == selectedSymbol }
+                        CoinDetailScreen(
+                          symbol = selectedSymbol,
+                          ticker = coinTicker,
+                          isFavorite = selectedSymbol in tradingConfig.watchlistPairs,
+                          selectedInterval = selectedInterval,
+                          candles = candles,
+                          indicatorSnapshot = indicatorSnapshot,
+                          volatility = volatilitySnapshot,
+                          onSelectInterval = { tf -> vm.selectSymbolAndInterval(selectedSymbol, tf) },
+                          onToggleFavorite = { vm.toggleFavoritePair(selectedSymbol) },
+                          onCreateAlert = { px, cond, note -> vm.createPriceAlert(selectedSymbol, px, cond, note) },
+                          onOpenTradeTerminal = { navigateSingleTop("trade") },
+                          onAskAiAboutCoin = {
+                            vm.askAiAgent("Provide a crisp multi-timeframe USD-M Perpetual technical & risk assessment for $selectedSymbol (LONG vs SHORT, key S/R, and R:R).")
+                            navigateSingleTop("agent")
+                          }
+                        )
+                      }
+                      composable("trade") {
+                        TradeTerminalScreen(
+                          selectedSymbol = selectedSymbol,
+                          selectedInterval = selectedInterval,
+                          candles = candles,
+                          indicatorSnapshot = indicatorSnapshot,
+                          tickers = tickers,
+                          explorerTickers = explorerTickers,
+                          orderBook = orderBook,
+                          recentTrades = recentTrades,
+                          fundingRates = fundingRates,
+                          tradingConfig = tradingConfig,
+                          engineState = engine,
+                          positions = positions,
+                          openOrders = openOrders,
+                          trades = trades,
+                          isBusy = isBusy,
+                          onSelectSymbolAndInterval = { sym, tf -> vm.selectSymbolAndInterval(sym, tf) },
+                          onPlaceOrder = { sym, side, type, notional, limit, stop, sl, tp, lev, mgn, red ->
+                            vm.placeManualFuturesOrder(sym, side, type, notional, limit, stop, sl, tp, lev, mgn, red)
+                          },
+                          onSetFuturesLeverage = { sym, lev, mgn -> vm.setFuturesLeverage(sym, lev, mgn) },
+                          onCancelOrder = { id -> vm.cancelOpenOrder(id) },
+                          onCreatePriceAlert = { px, cond, note -> vm.createPriceAlert(selectedSymbol, px, cond, note) }
+                        )
+                      }
+                      composable("agent") {
+                        AiCenterScreen(
+                          aiConfig = aiConfig,
+                          engineState = engine,
+                          indicatorSnapshot = indicatorSnapshot,
+                          volatility = volatilitySnapshot,
+                          fundingRate = fundingRates.firstOrNull { it.symbol.equals(selectedSymbol, ignoreCase = true) },
+                          decisions = decisions,
+                          aiStreamState = aiStreamState,
+                          chatHistory = chatHistory,
+                          chartVisionState = chartVisionState,
+                          selectedChartBitmap = selectedChartBitmap,
+                          isBusy = isBusy,
+                          strings = strings,
+                          lastScannedMarketsCount = lastScannedMarketsCount,
+                          lastStrategyGate = lastStrategyGate,
+                          liveActivityFeed = liveActivityFeed,
+                          keepTrackingEnabled = keepTrackingEnabled,
+                          scanAllMarkets = scanAllMarkets,
+                          scannerCategory = scannerCategory,
+                          selfDiagnosis = selfDiagnosis,
+                          eligibilityReport = eligibilityReport,
+                          rankedSelection = rankedSelection,
+                          preferredProvider = preferredAiProvider,
+                          preferredModel = preferredAiModel,
+                          allowProviderFailover = allowAiFailover,
+                          aiTelemetry = aiTelemetry,
+                          gatewayRuntime = aiGatewayRuntime,
+                          liveEnginePhase = liveEnginePhase,
+                          onAnalyzeNow = { vm.analyzeMarketsNow() },
+                          onCheckEligibility = { vm.checkOrderEligibilityNow() },
+                          onFixDiagnosis = ::handleDiagnosisAction,
+                          onOpenPerformance = { navController.navigate("performance") },
+                          onAskAgent = { q -> vm.askAiAgent(q) },
+                          onClearChat = { vm.clearAiChat() },
+                          onAnalyzeChartUri = { uri, note -> vm.analyzeChartScreenshotUri(context, uri, note) },
+                          onClearChartVision = { vm.clearChartVisionAnalysis() },
+                          onOpenConfig = { navController.navigate("ai_config") }
+                        )
+                      }
+                      composable("portfolio") {
+                        PortfolioAssetScreen(
+                          tradingConfig = tradingConfig,
+                          engineState = engine,
+                          binanceStatus = binanceStatus,
+                          binanceBalances = binanceBalances,
+                          positions = positions,
+                          trades = trades,
+                          tickers = tickers,
+                          realBinanceFreeUsdt = realBinanceFreeUsdt,
+                          realBinanceEquityUsdt = realBinanceEquityUsdt,
+                          currencyDisplay = currencyDisplay,
+                          isBusy = isBusy,
+                          strings = strings,
+                          futuresAccount = futuresAccount,
+                          onSyncBalances = { vm.syncBinanceBalances() },
+                          onOpenBinanceSetup = { navController.navigate("binance") },
+                          onOpenTradeTerminal = { navigateSingleTop("trade") },
+                          onOpenHistory = { navController.navigate("history") },
+                          onOpenPerformance = { navController.navigate("performance") },
+                          onClosePosition = { pos -> vm.closePositionManually(pos) },
+                          onCloseLiveFuturesPosition = { fp -> vm.closeLiveFuturesPosition(fp) }
+                        )
+                      }
+                      composable("performance") {
+                        AiPerformanceScreen(
+                          summary = performanceSummary,
+                          isBusy = isBusy,
+                          strings = strings,
+                          onRefresh = { vm.refreshPerformanceNow() },
+                          onOpenAiCenter = { navigateSingleTop("agent") },
+                          onOpenTradeHistory = { navController.navigate("history") }
+                        )
+                      }
+                      composable("strategies") {
+                        StrategiesScreen(
+                          strategies = strategies,
+                          backtests = backtests,
+                          watchlistPairs = tradingConfig.watchlistPairs,
+                          isBusy = isBusy,
+                          strings = strings,
+                          onRunBacktest = { st -> vm.runStrategyBacktest(st) },
+                          onToggleStrategy = { id, active -> vm.toggleStrategyActive(id, active) },
+                          onDeleteStrategy = { id -> vm.deleteStrategy(id) },
+                          onPromoteBacktest = { id -> vm.promoteBacktest(id) },
+                          onOpenTradeLogs = { navController.navigate("history") },
+                          onOpenAiLogs = { navController.navigate("decisions") }
+                        )
+                      }
+                      composable("tools") {
+                        ToolsHubScreen(
+                          selectedSymbol = selectedSymbol,
+                          selectedInterval = selectedInterval,
+                          tickers = tickers,
+                          candles = candles,
+                          indicatorSnapshot = indicatorSnapshot,
+                          volatilitySnapshot = volatilitySnapshot,
+                          correlationState = correlationState,
+                          fundingRates = fundingRates,
+                          fundingRatesError = fundingRatesError,
+                          alerts = alerts,
+                          journalEntries = journalEntries,
+                          watchlistPairs = tradingConfig.watchlistPairs,
+                          allocatedCapitalUsdt = tradingConfig.allocatedCapitalUsdt,
+                          strings = strings,
+                          onSelectSymbolAndInterval = { sym, tf -> vm.selectSymbolAndInterval(sym, tf) },
+                          onFetchFundingRates = { vm.fetchFundingRates() },
+                          onComputeCorrelation = { syms, tf -> vm.computeCorrelation(syms, tf) },
+                          onCreateAlert = { sym, px, cond, note -> vm.createPriceAlert(sym, px, cond, note) },
+                          onDeleteAlert = { id -> vm.deletePriceAlert(id) },
+                          onSaveJournal = { entry -> vm.saveJournalEntry(entry) },
+                          onDeleteJournal = { id -> vm.deleteJournalEntry(id) }
+                        )
+                      }
+                      composable("notifications") {
+                        NotificationsScreen(
+                          notifications = notifications,
+                          strings = strings,
+                          onMarkAllRead = { vm.markAllNotificationsRead() },
+                          onClearAll = { vm.clearNotifications() },
+                          onOpenSymbol = { sym ->
+                            vm.selectSymbolAndInterval(sym)
+                            navController.navigate("coin_detail")
+                          }
+                        )
+                      }
+                      composable("hub") {
+                        ControlHubScreen(strings = strings, onNavigate = { route -> navController.navigate(route) })
+                      }
+                      composable("history") {
+                        TradingHistoryScreen(trades = trades, strings = strings)
+                      }
+                      composable("decisions") {
+                        AiDecisionLogsScreen(
+                          decisions = decisions,
+                          strings = strings,
+                          selfDiagnosis = selfDiagnosis,
+                          onFixDiagnosis = ::handleDiagnosisAction
+                        )
+                      }
+                      composable("binance") {
+                        val hasWorkerAuth = workerToken.isNotBlank() || (
+                          FirebaseApp.getApps(context.applicationContext).isNotEmpty() &&
+                            try { Firebase.auth.currentUser != null } catch (_: Exception) { false }
+                        )
+                        BinanceConnectionScreen(
+                          binanceStatus = binanceStatus,
+                          backendUrl = backendUrl.ifBlank { profile.backendBaseUrl },
+                          hasWorkerAuth = hasWorkerAuth,
+                          hasLocalFallback = hasLocalBinanceCreds,
+                          workerHealthSummary = workerHealthSummary,
+                          binanceBalances = binanceBalances,
+                          diagnostics = binanceDiagnostics,
+                          isBusy = isBusy,
+                          strings = strings,
+                          onConnectBinance = { key, sec, env -> vm.connectBinanceFutures(key, sec, env) },
+                          onDisconnectBinance = { vm.disconnectBinance() },
+                          onSyncBalances = { vm.syncBinanceBalances() },
+                          onRunDiagnostics = { diagEnv -> vm.runBinanceDiagnostics(diagEnv) },
+                          onAutoVerifyDiagnostics = { vm.autoVerifyCloudflareIfNeeded(force = false) },
+                          onOpenSettings = { navController.navigate("settings") }
+                        )
+                      }
+                      composable("ai_config") {
+                        AiAgentConfigScreen(
+                          aiConfig = aiConfig,
+                          preferredProvider = preferredAiProvider,
+                          preferredModel = preferredAiModel,
+                          allowProviderFailover = allowAiFailover,
+                          providersTestResult = aiProvidersTest,
+                          aiTelemetry = aiTelemetry,
+                          gatewayRuntime = aiGatewayRuntime,
+                          isBusy = isBusy,
+                          strings = strings,
+                          onSaveAiConfig = { updated -> vm.updateAiConfig(updated) },
+                          onSaveAiGatewayConfig = { prov, mod, failover, updated ->
+                            vm.saveAiGatewayConfig(prov, mod, failover, updated)
+                          },
+                          onTestConnection = { vm.testAiAgentConnectivity() },
+                          onTestAllProviders = { vm.testAllAiProvidersIndependently() },
+                          onTestSingleProvider = { prov, mod -> vm.testSingleAiProvider(prov, mod) },
+                          onRefreshTelemetry = { vm.refreshAiTelemetry() }
+                        )
+                      }
+                      composable("capital") {
+                        CapitalManagementScreen(
+                          profile = profile,
+                          tradingConfig = tradingConfig,
+                          strings = strings,
+                          onSaveConfig = { updated -> vm.updateTradingConfig(updated) },
+                          onToggleLiveUnlock = { unlocked -> vm.setLiveModeUnlocked(unlocked) },
+                          binanceConnected = binanceStatus.connected,
+                          realBinanceFreeUsdt = realBinanceFreeUsdt,
+                          realBinanceEquityUsdt = realBinanceEquityUsdt,
+                          onSyncFromBinance = { vm.syncAllocatedCapitalToRealBinance() },
+                          onResetToZero = { vm.resetAllocatedCapitalToZero() },
+                          onOpenBinanceConnection = { navController.navigate("binance") },
+                          onValidationError = { msg -> vm.showBannerMessage(msg) },
+                          eligibilityReport = eligibilityReport,
+                          isBusy = isBusy,
+                          onCheckEligibility = { vm.checkOrderEligibilityNow() },
+                          onToggleNoLeverageMode = { enabled -> vm.setNoLeverageMode(enabled) }
+                        )
+                      }
+                      composable("risk") {
+                        RiskManagementScreen(
+                          tradingConfig = tradingConfig,
+                          strings = strings,
+                          keepTrackingEnabled = keepTrackingEnabled,
+                          scanAllMarkets = scanAllMarkets,
+                          scannerCategory = scannerCategory,
+                          onToggleKeepTracking = { enabled -> vm.setKeepTrackingEnabled(enabled) },
+                          onToggleScanAllMarkets = { enabled -> vm.setScanAllMarkets(enabled) },
+                          onSelectScannerCategory = { cat -> vm.setScannerCategory(cat) },
+                          onSaveConfig = { updated -> vm.updateTradingConfig(updated) }
+                        )
+                      }
+                      composable("settings") {
+                        SettingsScreen(
+                          profile = profile,
+                          language = language,
+                          accentPreset = accentPresetId,
+                          currencyDisplay = currencyDisplay,
+                          notificationsEnabled = notificationsEnabled,
+                          backendUrl = backendUrl.ifBlank { profile.backendBaseUrl },
+                          workerToken = workerToken,
+                          workerHealthSummary = workerHealthSummary,
+                          strings = strings,
+                          onLanguageChanged = { lang -> vm.setLanguage(lang) },
+                          onAccentChanged = { preset -> vm.setAccentPreset(preset) },
+                          onCurrencyChanged = { curr -> vm.setCurrencyDisplay(curr) },
+                          onNotificationsChanged = { enabled ->
+                            vm.setNotificationsEnabled(enabled)
+                            if (enabled) ensureNotificationPermissionIfNeeded()
+                          },
+                          onSaveBackendUrl = { url -> vm.saveBackendUrl(url) },
+                          onSaveWorkerToken = { token -> vm.saveWorkerToken(token) },
+                          onTestWorkerHealth = { vm.testBackendHealth() },
+                          onOpenBinance = { navController.navigate("binance") },
+                          onSignOut = {
+                            signOutUser(credentialManager, scope) {
+                              onSignedOut()
+                            }
+                          }
+                        )
                       }
                     }
-                  ) {
-                    Icon(Icons.Default.Notifications, contentDescription = "Notifications", tint = TextPrimary)
                   }
                 }
-                IconButton(
-                  onClick = { navController.navigate("hub") },
-                  modifier = Modifier.testTag("topbar_hub_btn")
-                ) {
-                  Icon(Icons.Default.Tune, contentDescription = "Control Hub", tint = ElectricBlue)
-                }
-                IconButton(
-                  onClick = { navController.navigate("settings") },
-                  modifier = Modifier.testTag("topbar_settings_btn")
-                ) {
-                  Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextPrimary)
-                }
-              },
-              colors = TopAppBarDefaults.topAppBarColors(containerColor = DeepBlack)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PremiumTopAppBar(
+  currentRoute: String,
+  strings: com.example.domain.Strings,
+  isWebSocketConnected: Boolean,
+  unreadCount: Int,
+  selectedSymbol: String,
+  onBack: () -> Unit,
+  onNotifications: () -> Unit,
+  onHub: () -> Unit,
+  onSettings: () -> Unit
+) {
+  TopAppBar(
+    title = {
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.Start
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          // Status pulse indicator with glow
+          Box(
+            modifier = Modifier
+              .size(10.dp)
+              .clip(CircleShape)
+              .background(
+                if (isWebSocketConnected) ProfitEmerald else WarningAmber,
+                CircleShape
+              )
+              .then(
+                if (isWebSocketConnected)
+                  Modifier.border(1.5.dp, ProfitEmerald.copy(alpha = 0.5f), CircleShape)
+                else
+                  Modifier.border(1.5.dp, WarningAmber.copy(alpha = 0.4f), CircleShape)
+              )
+          )
+          Text(
+            text = when (currentRoute) {
+              "home" -> strings.appName
+              "markets" -> strings.screenLiveMarkets
+              "coin_detail" -> "$selectedSymbol • ${strings.screenCoinDetail}"
+              "trade" -> strings.screenTradeTerminal
+              "agent" -> strings.screenAiAgent
+              "portfolio" -> strings.screenPortfolio
+              "performance" -> strings.screenAiPerformance
+              "strategies" -> strings.screenStrategies
+              "tools" -> strings.screenTools
+              "notifications" -> strings.screenNotifications
+              "hub" -> strings.navMore
+              "history" -> strings.screenTradingHistory
+              "decisions" -> strings.screenAiDecisionLogs
+              "binance" -> strings.screenBinanceConnection
+              "ai_config" -> strings.screenAiAgentConfig
+              "capital" -> strings.screenCapitalManagement
+              "risk" -> strings.screenRiskManagement
+              "settings" -> strings.screenAppSettings
+              else -> strings.appName
+            },
+            fontWeight = FontWeight.Bold,
+            color = TextPrimary
+          )
+        }
+      }
+    },
+    navigationIcon = {
+      if (currentRoute !in setOf("home", "markets", "trade", "agent", "portfolio")) {
+        IconButton(onClick = onBack) {
+          Icon(
+            Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = "Back",
+            tint = TextPrimary
+          )
+        }
+      }
+    },
+    actions = {
+      // Notification badge with crimson accent
+      IconButton(
+        onClick = onNotifications,
+        modifier = Modifier.testTag("topbar_notifications_btn")
+      ) {
+        BadgedBox(
+          badge = {
+            if (unreadCount > 0) {
+              Badge(containerColor = LossCrimson) {
+                Text("$unreadCount", )
+              }
+            }
+          }
+        ) {
+          Icon(Icons.Default.Notifications, contentDescription = "Notifications", tint = TextPrimary)
+        }
+      }
+      // Hub icon with electric blue accent
+      IconButton(
+        onClick = onHub,
+        modifier = Modifier.testTag("topbar_hub_btn")
+      ) {
+        Icon(Icons.Default.Tune, contentDescription = "Control Hub", tint = ElectricBlue)
+      }
+      // Settings icon
+      IconButton(
+        onClick = onSettings,
+        modifier = Modifier.testTag("topbar_settings_btn")
+      ) {
+        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextPrimary)
+      }
+    },
+    colors = TopAppBarDefaults.topAppBarColors(
+      containerColor = DeepBlack.copy(alpha = 0.92f)
+    ),
+    windowInsets = WindowInsets.safeDrawing
+  )
+}
+
+@Composable
+private fun PremiumBottomNav(
+  navItems: List<Triple<String, String, androidx.compose.ui.graphics.vector.ImageVector>>,
+  currentRoute: String,
+  navigateSingleTop: (String) -> Unit
+) {
+  NavigationBar(
+    containerColor = DarkNavySurface.copy(alpha = 0.95f),
+    tonalElevation = 8.dp,
+    modifier = Modifier
+      .fillMaxWidth()
+      .border(
+        width = 0.5.dp,
+        color = SubtleBorderGlow.copy(alpha = 0.3f),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+      )
+  ) {
+    navItems.forEach { (route, label, icon) ->
+      NavigationBarItem(
+        selected = currentRoute == route,
+        onClick = { navigateSingleTop(route) },
+        icon = {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              icon,
+              contentDescription = label,
+              tint = if (currentRoute == route) ElectricPurple else TextMuted,
+              modifier = Modifier.size(24.dp)
+            )
+            if (currentRoute == route) {
+              Box(
+                modifier = Modifier
+                  .align(Alignment.BottomCenter)
+                  .padding(bottom = 2.dp)
+                  .size(4.dp)
+                  .clip(CircleShape)
+                  .background(ElectricPurple)
+              )
+            }
+          }
+        },
+        label = {
+          Text(
+            label,
+            fontWeight = if (currentRoute == route) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (currentRoute == route) ElectricPurple else TextMuted
+          )
+        },
+        modifier = Modifier.testTag("nav_tab_$route"),
+        selectedContentColor = ElectricPurple,
+        unselectedContentColor = TextMuted
+      )
+    }
+  }
+}
+
+@Composable
+private fun PremiumNavRail(
+  navItems: List<Triple<String, String, androidx.compose.ui.graphics.vector.ImageVector>>,
+  currentRoute: String,
+  navigateSingleTop: (String) -> Unit
+) {
+  NavigationRail(
+    containerColor = DarkNavySurface.copy(alpha = 0.95f),
+    modifier = Modifier
+      .widthIn(min = 72.dp)
+      .border(
+        width = 0.5.dp,
+        color = SubtleBorderGlow.copy(alpha = 0.3f),
+        shape = RoundedCornerShape(20.dp)
+      )
+      .padding(12.dp)
+  ) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(20.dp)) {
+      navItems.forEach { (route, label, icon) ->
+        NavigationRailItem(
+          selected = currentRoute == route,
+          onClick = { navigateSingleTop(route) },
+          icon = {
+            Icon(
+              icon,
+              contentDescription = label,
+              tint = if (currentRoute == route) ElectricPurple else TextMuted,
+              modifier = Modifier.size(26.dp)
             )
           },
-          bottomBar = {
-            if (!useRail && currentRoute in topLevelRoutes) {
-              NavigationBar(containerColor = DarkNavySurface) {
-                navItems.forEach { (route, label, icon) ->
-                  NavigationBarItem(
-                    selected = currentRoute == route,
-                    onClick = { navigateSingleTop(route) },
-                    icon = { Icon(icon, contentDescription = label) },
-                    label = { Text(label, maxLines = 1) },
-                    modifier = Modifier.testTag("nav_tab_$route")
-                  )
-                }
-              }
-            }
-          }
-        ) { innerPadding ->
-          Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            if (useRail) {
-              NavigationRail(containerColor = DarkNavySurface) {
-                navItems.forEach { (route, label, icon) ->
-                  NavigationRailItem(
-                    selected = currentRoute == route,
-                    onClick = { navigateSingleTop(route) },
-                    icon = { Icon(icon, contentDescription = label) },
-                    label = { Text(label) }
-                  )
-                }
-              }
-            }
+          label = {
+            Text(
+              label,
+              fontWeight = if (currentRoute == route) FontWeight.SemiBold else FontWeight.Normal,
+              color = if (currentRoute == route) ElectricPurple else TextMuted,
+              maxLines = 1
+            )
+          },
+          selected = currentRoute == route
+        )
+      }
+    }
+  }
+}
 
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-              if (isInitialLoading) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-              } else {
-                Box(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
-                  NavHost(navController = navController, startDestination = "home") {
-                    composable("home") {
-                      HomeDashboardScreen(
-                        profile = profile,
-                        tradingConfig = tradingConfig,
-                        aiConfig = aiConfig,
-                        engineState = engine,
-                        binanceStatus = binanceStatus,
-                        positions = positions,
-                        openOrders = openOrders,
-                        trades = trades,
-                        decisions = decisions,
-                        tickers = tickers,
-                        realBinanceFreeUsdt = realBinanceFreeUsdt,
-                        realBinanceEquityUsdt = realBinanceEquityUsdt,
-                        lastMarketSyncMs = lastMarketSyncMs,
-                        isWebSocketConnected = isWebSocketConnected,
-                        workerLatencyMs = workerLatencyMs,
-                        liveFuturesPositions = futuresAccount?.positions.orEmpty(),
-                        currencyDisplay = currencyDisplay,
-                        widgetOrder = widgetOrder,
-                        hiddenWidgets = hiddenWidgets,
-                        isBusy = isBusy,
-                        strings = strings,
-                        keepTrackingEnabled = keepTrackingEnabled,
-                        scanAllMarkets = scanAllMarkets,
-                        scannerCategory = scannerCategory,
-                        selfDiagnosis = selfDiagnosis,
-                        liveEnginePhase = liveEnginePhase,
-                        liveActivityFeed = liveActivityFeed,
-                        lastScannedMarketsCount = lastScannedMarketsCount,
-                        eligibilityReport = eligibilityReport,
-                        rankedSelection = rankedSelection,
-                        onStartAi = {
-                          ensureNotificationPermissionIfNeeded()
-                          vm.startAiEngine()
-                        },
-                        onStopAi = { vm.stopAiEngine(false) },
-                        onEmergencyStop = { vm.stopAiEngine(true) },
-                        onSelectMode = { mode -> vm.updateTradingConfig(tradingConfig.copy(tradingMode = mode)) },
-                        onSelectLeverage = { lev -> vm.setFuturesLeverage(selectedSymbol, lev, tradingConfig.futuresMarginType) },
-                        onToggleNoLeverageMode = { enabled -> vm.setNoLeverageMode(enabled) },
-                        onToggleKeepTracking = { enabled -> vm.setKeepTrackingEnabled(enabled) },
-                        onToggleScanAllMarkets = { enabled -> vm.setScanAllMarkets(enabled) },
-                        onSelectScannerCategory = { cat -> vm.setScannerCategory(cat) },
-                        onFixDiagnosis = ::handleDiagnosisAction,
-                        onAnalyzeNow = { vm.analyzeMarketsNow() },
-                        onCheckEligibility = { vm.checkOrderEligibilityNow() },
-                        onSyncRealCapital = { vm.syncAllocatedCapitalToRealBinance() },
-                        onResetCapital = { vm.resetAllocatedCapitalToZero() },
-                        onOpenCoinDetail = { sym ->
-                          vm.selectSymbolAndInterval(sym)
-                          navController.navigate("coin_detail")
-                        },
-                        onNavigateRoute = { route ->
-                          if (route in topLevelRoutes) navigateSingleTop(route) else navController.navigate(route)
-                        },
-                        onMoveWidget = { id, up -> vm.moveDashboardWidget(id, up) },
-                        onToggleWidget = { id -> vm.toggleDashboardWidget(id) }
-                      )
-                    }
-                    composable("markets") {
-                      MarketsExplorerScreen(
-                        tickers = tickers,
-                        explorerTickers = explorerTickers,
-                        watchlistPairs = tradingConfig.watchlistPairs,
-                        activeFeedHost = activeFeedHost,
-                        lastFeedError = lastFeedError,
-                        lastMarketSyncMs = lastMarketSyncMs,
-                        isWebSocketConnected = isWebSocketConnected,
-                        strings = strings,
-                        scannerCategory = scannerCategory,
-                        onSelectScannerCategory = { cat -> vm.setScannerCategory(cat) },
-                        onToggleFavorite = { sym -> vm.toggleFavoritePair(sym) },
-                        onOpenCoinDetail = { sym ->
-                          vm.selectSymbolAndInterval(sym)
-                          navController.navigate("coin_detail")
-                        },
-                        onRefreshMarkets = { vm.refreshMarketsNow() }
-                      )
-                    }
-                    composable("coin_detail") {
-                      val coinTicker = tickers.find { it.symbol == selectedSymbol } ?: explorerTickers.find { it.symbol == selectedSymbol }
-                      CoinDetailScreen(
-                        symbol = selectedSymbol,
-                        ticker = coinTicker,
-                        isFavorite = selectedSymbol in tradingConfig.watchlistPairs,
-                        selectedInterval = selectedInterval,
-                        candles = candles,
-                        indicatorSnapshot = indicatorSnapshot,
-                        volatility = volatilitySnapshot,
-                        onSelectInterval = { tf -> vm.selectSymbolAndInterval(selectedSymbol, tf) },
-                        onToggleFavorite = { vm.toggleFavoritePair(selectedSymbol) },
-                        onCreateAlert = { px, cond, note -> vm.createPriceAlert(selectedSymbol, px, cond, note) },
-                        onOpenTradeTerminal = { navigateSingleTop("trade") },
-                        onAskAiAboutCoin = {
-                          vm.askAiAgent("Provide a crisp multi-timeframe USD-M Perpetual technical & risk assessment for $selectedSymbol (LONG vs SHORT, key S/R, and R:R).")
-                          navigateSingleTop("agent")
-                        }
-                      )
-                    }
-                    composable("trade") {
-                      TradeTerminalScreen(
-                        selectedSymbol = selectedSymbol,
-                        selectedInterval = selectedInterval,
-                        candles = candles,
-                        indicatorSnapshot = indicatorSnapshot,
-                        tickers = tickers,
-                        explorerTickers = explorerTickers,
-                        orderBook = orderBook,
-                        recentTrades = recentTrades,
-                        fundingRates = fundingRates,
-                        tradingConfig = tradingConfig,
-                        engineState = engine,
-                        positions = positions,
-                        openOrders = openOrders,
-                        trades = trades,
-                        isBusy = isBusy,
-                        onSelectSymbolAndInterval = { sym, tf -> vm.selectSymbolAndInterval(sym, tf) },
-                        onPlaceOrder = { sym, side, type, notional, limit, stop, sl, tp, lev, mgn, red ->
-                          vm.placeManualFuturesOrder(sym, side, type, notional, limit, stop, sl, tp, lev, mgn, red)
-                        },
-                        onSetFuturesLeverage = { sym, lev, mgn -> vm.setFuturesLeverage(sym, lev, mgn) },
-                        onCancelOrder = { id -> vm.cancelOpenOrder(id) },
-                        onCreatePriceAlert = { px, cond, note -> vm.createPriceAlert(selectedSymbol, px, cond, note) }
-                      )
-                    }
-                    composable("agent") {
-                      AiCenterScreen(
-                        aiConfig = aiConfig,
-                        engineState = engine,
-                        indicatorSnapshot = indicatorSnapshot,
-                        volatility = volatilitySnapshot,
-                        fundingRate = fundingRates.firstOrNull { it.symbol.equals(selectedSymbol, ignoreCase = true) },
-                        decisions = decisions,
-                        aiStreamState = aiStreamState,
-                        chatHistory = chatHistory,
-                        chartVisionState = chartVisionState,
-                        selectedChartBitmap = selectedChartBitmap,
-                        isBusy = isBusy,
-                        strings = strings,
-                        lastScannedMarketsCount = lastScannedMarketsCount,
-                        lastStrategyGate = lastStrategyGate,
-                        liveActivityFeed = liveActivityFeed,
-                        keepTrackingEnabled = keepTrackingEnabled,
-                        scanAllMarkets = scanAllMarkets,
-                        scannerCategory = scannerCategory,
-                        selfDiagnosis = selfDiagnosis,
-                        eligibilityReport = eligibilityReport,
-                        rankedSelection = rankedSelection,
-                        preferredProvider = preferredAiProvider,
-                        preferredModel = preferredAiModel,
-                        allowProviderFailover = allowAiFailover,
-                        aiTelemetry = aiTelemetry,
-                        gatewayRuntime = aiGatewayRuntime,
-                        liveEnginePhase = liveEnginePhase,
-                        onAnalyzeNow = { vm.analyzeMarketsNow() },
-                        onCheckEligibility = { vm.checkOrderEligibilityNow() },
-                        onFixDiagnosis = ::handleDiagnosisAction,
-                        onOpenPerformance = { navController.navigate("performance") },
-                        onAskAgent = { q -> vm.askAiAgent(q) },
-                        onClearChat = { vm.clearAiChat() },
-                        onAnalyzeChartUri = { uri, note -> vm.analyzeChartScreenshotUri(context, uri, note) },
-                        onClearChartVision = { vm.clearChartVisionAnalysis() },
-                        onOpenConfig = { navController.navigate("ai_config") }
-                      )
-                    }
-                    composable("portfolio") {
-                      PortfolioAssetScreen(
-                        tradingConfig = tradingConfig,
-                        engineState = engine,
-                        binanceStatus = binanceStatus,
-                        binanceBalances = binanceBalances,
-                        positions = positions,
-                        trades = trades,
-                        tickers = tickers,
-                        realBinanceFreeUsdt = realBinanceFreeUsdt,
-                        realBinanceEquityUsdt = realBinanceEquityUsdt,
-                        currencyDisplay = currencyDisplay,
-                        isBusy = isBusy,
-                        strings = strings,
-                        futuresAccount = futuresAccount,
-                        onSyncBalances = { vm.syncBinanceBalances() },
-                        onOpenBinanceSetup = { navController.navigate("binance") },
-                        onOpenTradeTerminal = { navigateSingleTop("trade") },
-                        onOpenHistory = { navController.navigate("history") },
-                        onOpenPerformance = { navController.navigate("performance") },
-                        onClosePosition = { pos -> vm.closePositionManually(pos) },
-                        onCloseLiveFuturesPosition = { fp -> vm.closeLiveFuturesPosition(fp) }
-                      )
-                    }
-                    composable("performance") {
-                      AiPerformanceScreen(
-                        summary = performanceSummary,
-                        isBusy = isBusy,
-                        strings = strings,
-                        onRefresh = { vm.refreshPerformanceNow() },
-                        onOpenAiCenter = { navigateSingleTop("agent") },
-                        onOpenTradeHistory = { navController.navigate("history") }
-                      )
-                    }
-                    composable("strategies") {
-                      StrategiesScreen(
-                        strategies = strategies,
-                        backtests = backtests,
-                        watchlistPairs = tradingConfig.watchlistPairs,
-                        isBusy = isBusy,
-                        strings = strings,
-                        onRunBacktest = { st -> vm.runStrategyBacktest(st) },
-                        onToggleStrategy = { id, active -> vm.toggleStrategyActive(id, active) },
-                        onDeleteStrategy = { id -> vm.deleteStrategy(id) },
-                        onPromoteBacktest = { id -> vm.promoteBacktest(id) },
-                        onOpenTradeLogs = { navController.navigate("history") },
-                        onOpenAiLogs = { navController.navigate("decisions") }
-                      )
-                    }
-                    composable("tools") {
-                      ToolsHubScreen(
-                        selectedSymbol = selectedSymbol,
-                        selectedInterval = selectedInterval,
-                        tickers = tickers,
-                        candles = candles,
-                        indicatorSnapshot = indicatorSnapshot,
-                        volatilitySnapshot = volatilitySnapshot,
-                        correlationState = correlationState,
-                        fundingRates = fundingRates,
-                        fundingRatesError = fundingRatesError,
-                        alerts = alerts,
-                        journalEntries = journalEntries,
-                        watchlistPairs = tradingConfig.watchlistPairs,
-                        allocatedCapitalUsdt = tradingConfig.allocatedCapitalUsdt,
-                        strings = strings,
-                        onSelectSymbolAndInterval = { sym, tf -> vm.selectSymbolAndInterval(sym, tf) },
-                        onFetchFundingRates = { vm.fetchFundingRates() },
-                        onComputeCorrelation = { syms, tf -> vm.computeCorrelation(syms, tf) },
-                        onCreateAlert = { sym, px, cond, note -> vm.createPriceAlert(sym, px, cond, note) },
-                        onDeleteAlert = { id -> vm.deletePriceAlert(id) },
-                        onSaveJournal = { entry -> vm.saveJournalEntry(entry) },
-                        onDeleteJournal = { id -> vm.deleteJournalEntry(id) }
-                      )
-                    }
-                    composable("notifications") {
-                      NotificationsScreen(
-                        notifications = notifications,
-                        strings = strings,
-                        onMarkAllRead = { vm.markAllNotificationsRead() },
-                        onClearAll = { vm.clearNotifications() },
-                        onOpenSymbol = { sym ->
-                          vm.selectSymbolAndInterval(sym)
-                          navController.navigate("coin_detail")
-                        }
-                      )
-                    }
-                    composable("hub") {
-                      ControlHubScreen(strings = strings, onNavigate = { route -> navController.navigate(route) })
-                    }
-                    composable("history") {
-                      TradingHistoryScreen(trades = trades, strings = strings)
-                    }
-                    composable("decisions") {
-                      AiDecisionLogsScreen(
-                        decisions = decisions,
-                        strings = strings,
-                        selfDiagnosis = selfDiagnosis,
-                        onFixDiagnosis = ::handleDiagnosisAction
-                      )
-                    }
-                    composable("binance") {
-                      val hasWorkerAuth = workerToken.isNotBlank() || (
-                        FirebaseApp.getApps(context.applicationContext).isNotEmpty() &&
-                          try { Firebase.auth.currentUser != null } catch (_: Exception) { false }
-                      )
-                      BinanceConnectionScreen(
-                        binanceStatus = binanceStatus,
-                        backendUrl = backendUrl.ifBlank { profile.backendBaseUrl },
-                        hasWorkerAuth = hasWorkerAuth,
-                        hasLocalFallback = hasLocalBinanceCreds,
-                        workerHealthSummary = workerHealthSummary,
-                        binanceBalances = binanceBalances,
-                        diagnostics = binanceDiagnostics,
-                        isBusy = isBusy,
-                        strings = strings,
-                        onConnectBinance = { key, sec, env -> vm.connectBinanceFutures(key, sec, env) },
-                        onDisconnectBinance = { vm.disconnectBinance() },
-                        onSyncBalances = { vm.syncBinanceBalances() },
-                        onRunDiagnostics = { diagEnv -> vm.runBinanceDiagnostics(diagEnv) },
-                        onAutoVerifyDiagnostics = { vm.autoVerifyCloudflareIfNeeded(force = false) },
-                        onOpenSettings = { navController.navigate("settings") }
-                      )
-                    }
-                    composable("ai_config") {
-                      AiAgentConfigScreen(
-                        aiConfig = aiConfig,
-                        preferredProvider = preferredAiProvider,
-                        preferredModel = preferredAiModel,
-                        allowProviderFailover = allowAiFailover,
-                        providersTestResult = aiProvidersTest,
-                        aiTelemetry = aiTelemetry,
-                        gatewayRuntime = aiGatewayRuntime,
-                        isBusy = isBusy,
-                        strings = strings,
-                        onSaveAiConfig = { updated -> vm.updateAiConfig(updated) },
-                        onSaveAiGatewayConfig = { prov, mod, failover, updated ->
-                          vm.saveAiGatewayConfig(prov, mod, failover, updated)
-                        },
-                        onTestConnection = { vm.testAiAgentConnectivity() },
-                        onTestAllProviders = { vm.testAllAiProvidersIndependently() },
-                        onTestSingleProvider = { prov, mod -> vm.testSingleAiProvider(prov, mod) },
-                        onRefreshTelemetry = { vm.refreshAiTelemetry() }
-                      )
-                    }
-                    composable("capital") {
-                      CapitalManagementScreen(
-                        profile = profile,
-                        tradingConfig = tradingConfig,
-                        strings = strings,
-                        onSaveConfig = { updated -> vm.updateTradingConfig(updated) },
-                        onToggleLiveUnlock = { unlocked -> vm.setLiveModeUnlocked(unlocked) },
-                        binanceConnected = binanceStatus.connected,
-                        realBinanceFreeUsdt = realBinanceFreeUsdt,
-                        realBinanceEquityUsdt = realBinanceEquityUsdt,
-                        onSyncFromBinance = { vm.syncAllocatedCapitalToRealBinance() },
-                        onResetToZero = { vm.resetAllocatedCapitalToZero() },
-                        onOpenBinanceConnection = { navController.navigate("binance") },
-                        onValidationError = { msg -> vm.showBannerMessage(msg) },
-                        eligibilityReport = eligibilityReport,
-                        isBusy = isBusy,
-                        onCheckEligibility = { vm.checkOrderEligibilityNow() },
-                        onToggleNoLeverageMode = { enabled -> vm.setNoLeverageMode(enabled) }
-                      )
-                    }
-                    composable("risk") {
-                      RiskManagementScreen(
-                        tradingConfig = tradingConfig,
-                        strings = strings,
-                        keepTrackingEnabled = keepTrackingEnabled,
-                        scanAllMarkets = scanAllMarkets,
-                        scannerCategory = scannerCategory,
-                        onToggleKeepTracking = { enabled -> vm.setKeepTrackingEnabled(enabled) },
-                        onToggleScanAllMarkets = { enabled -> vm.setScanAllMarkets(enabled) },
-                        onSelectScannerCategory = { cat -> vm.setScannerCategory(cat) },
-                        onSaveConfig = { updated -> vm.updateTradingConfig(updated) }
-                      )
-                    }
-                    composable("settings") {
-                      SettingsScreen(
-                        profile = profile,
-                        language = language,
-                        accentPreset = accentPresetId,
-                        currencyDisplay = currencyDisplay,
-                        notificationsEnabled = notificationsEnabled,
-                        backendUrl = backendUrl.ifBlank { profile.backendBaseUrl },
-                        workerToken = workerToken,
-                        workerHealthSummary = workerHealthSummary,
-                        strings = strings,
-                        onLanguageChanged = { lang -> vm.setLanguage(lang) },
-                        onAccentChanged = { preset -> vm.setAccentPreset(preset) },
-                        onCurrencyChanged = { curr -> vm.setCurrencyDisplay(curr) },
-                        onNotificationsChanged = { enabled ->
-                          vm.setNotificationsEnabled(enabled)
-                          if (enabled) ensureNotificationPermissionIfNeeded()
-                        },
-                        onSaveBackendUrl = { url -> vm.saveBackendUrl(url) },
-                        onSaveWorkerToken = { token -> vm.saveWorkerToken(token) },
-                        onTestWorkerHealth = { vm.testBackendHealth() },
-                        onOpenBinance = { navController.navigate("binance") },
-                        onSignOut = {
-                          signOutUser(credentialManager, scope) {
-                            onSignedOut()
-                          }
-                        }
-                      )
-                    }
-                  }
-                }
-              }
-            }
+@Composable
+private fun PremiumDrawerContent(
+  strings: com.example.domain.Strings,
+  navController: androidx.navigation.NavController,
+  drawerState: DrawerState,
+  onNavigate: (String) -> Unit
+) {
+  ModalDrawerSheet(
+    drawerContainerColor = GlassSurfaceStrong.copy(alpha = 0.97f),
+    modifier = Modifier
+      .fillMaxWidth(0.8f)
+      .border(
+        width = 1.dp,
+        brush = NavyGlassBorder,
+        shape = RoundedCornerShape(0, 24, 24, 0)
+      )
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(24.dp),
+      horizontalAlignment = Alignment.Start
+    ) {
+      // Header with gradient accent
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(bottom = 20.dp)
+          .clip(RoundedCornerShape(16.dp))
+          .background(GlassGradient)
+          .border(1.dp, SubtleBorderGlow.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+          .padding(16.dp)
+      ) {
+        Column {
+          Text(
+            strings.navMore,
+            fontWeight = FontWeight.Bold,
+            ,
+            color = TextPrimary
+          )
+          Spacer(modifier = Modifier.height(4.dp))
+          Text(
+            "Advanced controls & configuration",
+            ,
+            color = TextSecondary
+          )
+        }
+      }
+
+      Divider(color = SubtleBorderGlow.copy(alpha = 0.2f), modifier = Modifier.padding(vertical = 8.dp))
+
+      // Navigation items
+      val drawerItems = listOf(
+        Triple(strings.screenBinanceConnection, "binance"),
+        Triple(strings.screenAiAgentConfig, "ai_config"),
+        Triple(strings.screenCapitalManagement, "capital"),
+        Triple(strings.screenRiskManagement, "risk"),
+        Triple(strings.screenAppSettings, "settings"),
+        Triple(strings.screenTradingHistory, "history"),
+        Triple(strings.screenAiDecisionLogs, "decisions"),
+        Triple(strings.screenTools, "tools"),
+        Triple(strings.screenNotifications, "notifications"),
+        Triple(strings.screenAiPerformance, "performance"),
+        Triple(strings.screenStrategies, "strategies")
+      )
+
+      drawerItems.forEachIndexed { index, (title, route) ->
+        Card(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(GlassSurfaceStrong.copy(alpha = 0.6f))
+            .border(
+              width = 0.5.dp,
+              color = SubtleBorderGlow.copy(alpha = 0.2f),
+              shape = RoundedCornerShape(12.dp)
+            )
+            .clickable { onNavigate(route) },
+          colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+          elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              title,
+              fontWeight = FontWeight.Medium,
+              ,
+              color = TextPrimary
+            )
           }
+        }
+        if (index < drawerItems.lastIndex) {
+          Spacer(modifier = Modifier.height(2.dp))
         }
       }
     }

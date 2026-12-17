@@ -7,6 +7,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
@@ -25,7 +26,9 @@ data class NemotradeAccentTokens(
   val primary: Color = ElectricPurple,
   val primaryDeep: Color = DeepViolet,
   val secondary: Color = ElectricBlue,
-  val glow: Color = SoftVioletGlow
+  val glow: Color = SoftVioletGlow,
+  val heroGradient: Brush = HeroGradient,
+  val accentBorder: Brush = NavyGlassBorder
 )
 
 val LocalNemotradeAccents = staticCompositionLocalOf { NemotradeAccentTokens() }
@@ -35,10 +38,10 @@ object ColorTokens {
 }
 
 private val NemotradeShapes = Shapes(
-  small = RoundedCornerShape(10.dp),
-  medium = RoundedCornerShape(16.dp),
-  large = RoundedCornerShape(22.dp),
-  extraLarge = RoundedCornerShape(28.dp)
+  small = RoundedCornerShape(12.dp),
+  medium = RoundedCornerShape(20.dp),
+  large = RoundedCornerShape(32.dp),
+  extraLarge = RoundedCornerShape(40.dp)
 )
 
 @Composable
@@ -52,19 +55,51 @@ fun NemotradeTheme(
       primary = ElectricPurple,
       primaryDeep = DeepViolet,
       secondary = ElectricBlue,
-      glow = SoftVioletGlow
+      glow = SoftVioletGlow,
+      heroGradient = HeroGradient,
+      accentBorder = NavyGlassBorder
     )
     ThemeAccentPreset.ELECTRIC_BLUE -> NemotradeAccentTokens(
       primary = ElectricBlue,
       primaryDeep = DeepElectricBlue,
       secondary = CyanGlow,
-      glow = ElectricBlue
+      glow = ElectricBlue,
+      heroGradient = Brush.linearGradient(
+        colors = listOf(
+          DeepBlack,
+          ObsidianSurface,
+          DeepElectricBlue.copy(alpha = 0.15f),
+          DeepBlack
+        )
+      ),
+      accentBorder = Brush.linearGradient(
+        colors = listOf(
+          ElectricBlue.copy(alpha = 0.55f),
+          CardBorderNavy.copy(alpha = 0.4f),
+          CyanGlow.copy(alpha = 0.45f)
+        )
+      )
     )
     ThemeAccentPreset.INSTITUTIONAL -> NemotradeAccentTokens(
       primary = InstitutionalIndigo,
       primaryDeep = DeepViolet,
       secondary = CyanGlow,
-      glow = ElectricBlue
+      glow = ElectricBlue,
+      heroGradient = Brush.linearGradient(
+        colors = listOf(
+          DeepBlack,
+          ObsidianSurface,
+          InstitutionalIndigo.copy(alpha = 0.15f),
+          DeepBlack
+        )
+      ),
+      accentBorder = Brush.linearGradient(
+        colors = listOf(
+          InstitutionalIndigo.copy(alpha = 0.55f),
+          CardBorderNavy.copy(alpha = 0.4f),
+          CyanGlow.copy(alpha = 0.45f)
+        )
+      )
     )
   }
 

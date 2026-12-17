@@ -1221,6 +1221,29 @@ interface NemotradeBackendApi {
     @Body body: BinanceSpotOrderRequest
   ): PlaceBinanceOrderResponse
 
+  @POST("api/binance/spot/order")
+  suspend fun placeBinanceSpotOrder(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: BinanceSpotOrderRequest
+  ): PlaceBinanceOrderResponse
+
+  @GET("api/binance/spot/order")
+  suspend fun getBinanceSpotOrder(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("symbol") symbol: String,
+    @Query("orderId") orderId: String
+  ): PlaceBinanceOrderResponse
+
+  @DELETE("api/binance/spot/order")
+  suspend fun cancelBinanceSpotOrder(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("symbol") symbol: String,
+    @Query("orderId") orderId: String
+  ): CancelBinanceOrderResponse
+
   @DELETE("api/binance/order")
   suspend fun cancelBinanceOrder(
     @Header("Authorization") bearer: String,
@@ -1594,3 +1617,4 @@ object NetworkFactory {
       .create(NemotradeBackendApi::class.java)
   }
 }
+

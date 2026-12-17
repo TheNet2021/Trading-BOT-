@@ -17,10 +17,8 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -128,27 +126,16 @@ fun SelfDiagnosisCard(
 
     if (diagnosis.actionLabel.isNotBlank()) {
       if (onFixAction != null) {
-        OutlinedButton(
+        PremiumOutlinedButton(
+          text = diagnosis.actionLabel,
           onClick = { onFixAction(diagnosis) },
           modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .testTag("self_diagnosis_action_button"),
-          shape = RoundedCornerShape(12.dp),
-          colors = ButtonDefaults.outlinedButtonColors(contentColor = accent)
-        ) {
-          Icon(
-            imageVector = Icons.Default.Build,
-            contentDescription = "Apply Recommended Fix",
-            modifier = Modifier.size(16.dp)
-          )
-          Spacer(Modifier.width(8.dp))
-          Text(
-            text = diagnosis.actionLabel,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold
-          )
-        }
+          leadingIcon = Icons.Default.Build,
+          accentColor = accent
+        )
       } else {
         Text(
           text = "Recommended Action: ${diagnosis.actionLabel}",

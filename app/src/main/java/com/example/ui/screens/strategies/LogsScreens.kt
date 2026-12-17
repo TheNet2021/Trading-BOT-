@@ -16,7 +16,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,6 +34,7 @@ import com.example.domain.SelfDiagnosisUiModel
 import com.example.domain.formatCryptoPrice
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.MetricKeyValueRow
+import com.example.ui.components.PremiumTextField
 import com.example.ui.components.SelfDiagnosisCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
@@ -94,13 +94,11 @@ fun TradingHistoryScreen(
             )
           }
         }
-        OutlinedTextField(
+        PremiumTextField(
+          label = "Filter by Futures pair (e.g. BTCUSDT)",
           value = symbolQuery,
           onValueChange = { symbolQuery = it },
-          label = { Text("Filter by Futures pair (e.g. BTCUSDT)") },
-          leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-          singleLine = true,
-          shape = RoundedCornerShape(14.dp),
+          leadingIcon = Icons.Default.Search,
           modifier = Modifier.fillMaxWidth().testTag("history_symbol_filter")
         )
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

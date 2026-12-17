@@ -2372,6 +2372,114 @@ export default {
         return jsonResponse(request, env, 200, canceled);
       }
 
+      // --- Binance Spot Order Routes ---
+      if (method === "POST" && path === "/api/binance/spot/order") {
+        const creds = await vault.getCredentials(uid);
+        if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });
+        const body = await readJsonBody(request);
+        const symbol = validateSymbol(body.symbol);
+        const side = body.side === "SELL" ? "SELL" : body.side === "BUY" ? "BUY" : null;
+        if (!side) return jsonResponse(request, env, 400, { error: "side must be BUY or SELL." });
+
+        const rawType = String(body.type || "MARKET").toUpperCase();
+        const type =
+          rawType === "MARKET" || rawType === "LIMIT" || rawType === "STOP_LOSS_LIMIT" || rawType === "TAKE_PROFIT_LIMIT"
+            ? rawType
+            : "MARKET";
+
+        const quantity = body.quantity !== undefined && Number(body.quantity) > 0 ? Number(body.quantity) : undefined;
+        const quoteOrderQty =
+          body.quoteOrderQty !== undefined && Number(body.quoteOrderQty) > 0 ? Number(body.quoteOrderQty) : undefined;
+        const price = body.price !== undefined && Number(body.price) > 0 ? Number(body.price) : undefined;
+        const stopPrice = body.stopPrice !== undefined && Number(body.stopPrice) > 0 ? Number(body.stopPrice) : undefined;
+        const timeInForce = body.timeInForce === "IOC" || body.timeInForce === "FOK" ? body.timeInForce : "GTC";
+
+        if (!quantity && !quoteOrderQty) {
+          return jsonResponse(request, env, 400, {
+            error: "Spot order requires quantity or quoteOrderQty.",
+            component: "BINANCE_SPOT_ORDER_ENGINE",
+          });
+        }
+
+        try {
+          const result = await binanceClient.placeSpotOrder(creds.apiKey, creds.apiSecret, creds.environment, {
+            symbol,
+            side,
+            type,
+            quantity,
+            quoteOrderQty,
+            price,
+            stopPrice,
+            timeInForce,
+          });
+          await vault.saveDiagnosticExecutionState({
+            userId: uid,
+            orderExecutionReady: true,
+            stopLossVerified: false,
+            takeProfitVerified: false,
+            lastOrderId: result.orderId,
+            lastOrderSymbol: symbol,
+            lastOrderCheckAtMs: Date.now(),
+          });
+          return jsonResponse(request, env, 200, {
+            environment: creds.environment,
+            marketCategory: "SPOT",
+            order: result,
+          });
+        } catch (orderErr) {
+          const info = extractBinanceErrorDetails(orderErr);
+          await vault.saveDiagnosticExecutionState({
+            userId: uid,
+            orderExecutionReady: false,
+            stopLossVerified: false,
+            takeProfitVerified: false,
+            lastOrderSymbol: symbol,
+            lastOrderCheckAtMs: Date.now(),
+            lastFailureComponent: info.component,
+            lastHttpStatus: info.httpStatus,
+            lastBinanceCode: info.binanceCode,
+            lastErrorMessage: info.message,
+          });
+          throw orderErr;
+        }
+      }
+
+      if (method === "GET" && path === "/api/binance/spot/order") {
+        const creds = await vault.getCredentials(uid);
+        if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });
+        const symbol = validateSymbol(url.searchParams.get("symbol"));
+        const orderId = String(url.searchParams.get("orderId") || "").trim();
+        if (!orderId) {
+          return jsonResponse(request, env, 400, { error: "orderId query param required." });
+        }
+        const order = await binanceClient.getSpotOrder(
+          creds.apiKey,
+          creds.apiSecret,
+          creds.environment,
+          symbol,
+          orderId
+        );
+        return jsonResponse(request, env, 200, { environment: creds.environment, marketCategory: "SPOT", order });
+      }
+
+      if (method === "DELETE" && path === "/api/binance/spot/order") {
+        const creds = await vault.getCredentials(uid);
+        if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });
+        const symbol = validateSymbol(url.searchParams.get("symbol"));
+        const orderId = String(url.searchParams.get("orderId") || "").trim();
+        if (!orderId) {
+          return jsonResponse(request, env, 400, { error: "orderId query param required." });
+        }
+        const canceled = await binanceClient.cancelSpotOrder(
+          creds.apiKey,
+          creds.apiSecret,
+          creds.environment,
+          symbol,
+          orderId
+        );
+        return jsonResponse(request, env, 200, { environment: creds.environment, marketCategory: "SPOT", ...canceled });
+      }
+
       if (method === "GET" && path === "/api/binance/trades") {
         const creds = await vault.getCredentials(uid);
         if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });

@@ -69,10 +69,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.NotificationDeepLink
 import com.example.data.local.AppPreferencesStore
 import com.example.data.local.LocalPinSession
 import com.example.data.local.NemotradeDatabase
@@ -100,6 +103,7 @@ import com.example.ui.screens.markets.MarketsExplorerScreen
 import com.example.ui.screens.notifications.NotificationsScreen
 import com.example.ui.screens.portfolio.AiPerformanceScreen
 import com.example.ui.screens.portfolio.PortfolioAssetScreen
+import com.example.ui.screens.portfolio.TradeDetailScreen
 import com.example.ui.screens.settings.AiAgentConfigScreen
 import com.example.ui.screens.settings.BinanceConnectionScreen
 import com.example.ui.screens.settings.CapitalManagementScreen
@@ -125,9 +129,14 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
+import java.net.URLDecoder
+import java.net.URLEncoder
 
 @Composable
-fun AppRoot() {
+fun AppRoot(
+  pendingDeepLink: NotificationDeepLink? = null,
+  onDeepLinkConsumed: () -> Unit = {}
+) {
   val context = LocalContext.current
   val prefsStore = remember(context) { AppPreferencesStore(context.applicationContext) }
   val savedLang by prefsStore.languageFlow.collectAsStateWithLifecycle(initialValue = "en")
@@ -183,13 +192,17 @@ fun AppRoot() {
               prefsStore = AppPreferencesStore(app),
               currentUserId = activeUid,
               notificationDispatcher = TradeNotificationDispatcher(app),
-              secureBinanceVault = SecureBinanceVault(app)
+              secureBinanceVault = SecureBinanceVault(app),
+              unifiedTradeDao = db.unifiedTradeDao(),
+              appContext = app.applicationContext
             )
           }
         }
       )
       AuthenticatedAppShell(
         vm = vm,
+        pendingDeepLink = pendingDeepLink,
+        onDeepLinkConsumed = onDeepLinkConsumed,
         onSignedOut = {
           isPinUnlocked = false
           currentUser = null
@@ -203,6 +216,8 @@ fun AppRoot() {
 @Composable
 private fun AuthenticatedAppShell(
   vm: TradingViewModel,
+  pendingDeepLink: NotificationDeepLink? = null,
+  onDeepLinkConsumed: () -> Unit = {},
   onSignedOut: () -> Unit
 ) {
   val context = LocalContext.current
@@ -298,6 +313,10 @@ private fun AuthenticatedAppShell(
   val indicatorSnapshot by vm.indicatorSnapshot.collectAsStateWithLifecycle()
   val actionBanner by vm.actionBanner.collectAsStateWithLifecycle()
   val isBusy by vm.isBusy.collectAsStateWithLifecycle()
+  val unifiedPositions by vm.unifiedPositionsState.collectAsStateWithLifecycle()
+  val closedReports by vm.closedReportsState.collectAsStateWithLifecycle()
+  val userDataStreamState by vm.userDataStreamState.collectAsStateWithLifecycle()
+  val tradeOrderHistory by vm.tradeOrderHistoryState.collectAsStateWithLifecycle()
 
   val strings = stringsFor(language)
   val navController = rememberNavController()
@@ -311,6 +330,21 @@ private fun AuthenticatedAppShell(
       snackbarHostState.showSnackbar(msg)
       vm.clearBanner()
     }
+  }
+
+  LaunchedEffect(pendingDeepLink?.nonce) {
+    val link = pendingDeepLink ?: return@LaunchedEffect
+    if (link.positionKey.isNotBlank()) {
+      val encoded = URLEncoder.encode(link.positionKey, "UTF-8")
+      navController.navigate("trade_detail/$encoded") {
+        launchSingleTop = true
+      }
+    } else if (link.route.isNotBlank()) {
+      navController.navigate(link.route) {
+        launchSingleTop = true
+      }
+    }
+    onDeepLinkConsumed()
   }
 
   val topLevelRoutes = setOf("home", "markets", "trade", "agent", "portfolio")
@@ -394,6 +428,7 @@ private fun AuthenticatedAppShell(
                       "trade" -> strings.screenTradeTerminal
                       "agent" -> strings.screenAiAgent
                       "portfolio" -> strings.screenPortfolio
+                      "trade_detail/{positionKey}" -> "Trade Detail"
                       "performance" -> strings.screenAiPerformance
                       "strategies" -> strings.screenStrategies
                       "tools" -> strings.screenTools
@@ -668,13 +703,46 @@ private fun AuthenticatedAppShell(
                         isBusy = isBusy,
                         strings = strings,
                         futuresAccount = futuresAccount,
+                        unifiedPositions = unifiedPositions,
+                        closedReports = closedReports,
+                        userDataStreamState = userDataStreamState,
                         onSyncBalances = { vm.syncBinanceBalances() },
                         onOpenBinanceSetup = { navController.navigate("binance") },
                         onOpenTradeTerminal = { navigateSingleTop("trade") },
                         onOpenHistory = { navController.navigate("history") },
                         onOpenPerformance = { navController.navigate("performance") },
                         onClosePosition = { pos -> vm.closePositionManually(pos) },
-                        onCloseLiveFuturesPosition = { fp -> vm.closeLiveFuturesPosition(fp) }
+                        onCloseLiveFuturesPosition = { fp -> vm.closeLiveFuturesPosition(fp) },
+                        onOpenTradeDetail = { posKey ->
+                          val encoded = URLEncoder.encode(posKey, "UTF-8")
+                          navController.navigate("trade_detail/$encoded")
+                        },
+                        onCloseUnifiedPosition = { pos -> vm.closeUnifiedPosition(pos) }
+                      )
+                    }
+                    composable(
+                      route = "trade_detail/{positionKey}",
+                      arguments = listOf(navArgument("positionKey") { type = NavType.StringType })
+                    ) { entry ->
+                      val rawKey = entry.arguments?.getString("positionKey").orEmpty()
+                      val decodedKey = remember(rawKey) {
+                        runCatching { URLDecoder.decode(rawKey, "UTF-8") }.getOrDefault(rawKey)
+                      }
+                      val pos by vm.observeUnifiedPosition(decodedKey).collectAsStateWithLifecycle(initialValue = null)
+                      val report by vm.observeLatestClosedReport(decodedKey).collectAsStateWithLifecycle(initialValue = null)
+                      val events by vm.observeUnifiedEvents(decodedKey).collectAsStateWithLifecycle(initialValue = emptyList())
+                      TradeDetailScreen(
+                        positionKey = decodedKey,
+                        position = pos,
+                        closedReport = report,
+                        events = events,
+                        orderHistory = tradeOrderHistory,
+                        streamState = userDataStreamState,
+                        isBusy = isBusy,
+                        onLoadOrderHistory = { sym, env -> vm.loadOrderHistoryForSymbol(sym, env) },
+                        onModifyProtection = { target, newSl, newTp -> vm.modifyUnifiedProtection(target, newSl, newTp) },
+                        onToggleTrailing = { target, enabled -> vm.toggleUnifiedTrailing(target, enabled) },
+                        onClosePosition = { target -> vm.closeUnifiedPosition(target) }
                       )
                     }
                     composable("performance") {
@@ -736,6 +804,15 @@ private fun AuthenticatedAppShell(
                         onOpenSymbol = { sym ->
                           vm.selectSymbolAndInterval(sym)
                           navController.navigate("coin_detail")
+                        },
+                        onOpenNotification = { n ->
+                          if (n.positionKey.isNotBlank()) {
+                            val encoded = URLEncoder.encode(n.positionKey, "UTF-8")
+                            navController.navigate("trade_detail/$encoded")
+                          } else if (n.symbol.isNotBlank()) {
+                            vm.selectSymbolAndInterval(n.symbol)
+                            navController.navigate("coin_detail")
+                          }
                         }
                       )
                     }

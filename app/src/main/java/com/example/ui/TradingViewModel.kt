@@ -11,11 +11,15 @@ import com.example.data.local.AppNotificationDao
 import com.example.data.local.AppNotificationEntity
 import com.example.data.local.AppPreferencesStore
 import com.example.data.local.CachedTickerEntity
+import com.example.data.local.ClosedTradeReportEntity
 import com.example.data.local.DashboardWidgetIds
 import com.example.data.local.LocalPinSession
 import com.example.data.local.LocalPinTradingStore
 import com.example.data.local.LocalBinanceCredentials
 import com.example.data.local.SecureBinanceVault
+import com.example.data.local.TradeExecutionEventEntity
+import com.example.data.local.UnifiedPositionEntity
+import com.example.data.local.UnifiedTradeDao
 import com.example.data.model.AiConfig
 import com.example.data.model.AiDecisionLog
 import com.example.data.model.BacktestReport
@@ -44,7 +48,9 @@ import com.example.data.remote.BinanceDiagnosticHostDto
 import com.example.data.remote.BinanceDiagnosticsResponse
 import com.example.data.remote.BinanceFuturesAccountResponse
 import com.example.data.remote.BinanceFuturesPositionDto
+import com.example.data.remote.BinanceOpenOrderDto
 import com.example.data.remote.BinanceSpotOrderRequest
+import com.example.data.remote.BinanceUserDataStreamManager
 import com.example.data.remote.ConnectBinanceRequest
 import com.example.data.remote.DiagnosticCheckDto
 import com.example.data.remote.DirectBinanceFuturesClient
@@ -71,6 +77,8 @@ import com.example.data.repository.BinanceStreamParser
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingFeaturesRepository
 import com.example.data.repository.TradingRepository
+import com.example.data.repository.UnifiedTradeRepository
+import com.example.data.repository.toUnifiedPayload
 import com.example.domain.AgentChatMessage
 import com.example.domain.AiGatewayExecutionSnapshot
 import com.example.domain.AiGatewayHealthResolver
@@ -79,6 +87,7 @@ import com.example.domain.AiMarketCandidate
 import com.example.domain.AiProviderCatalog
 import com.example.domain.AutonomousAiAgent
 import com.example.domain.CandleBar
+import com.example.domain.ClosingReasonCode
 import com.example.domain.DeterministicRiskValidator
 import com.example.domain.EligibilityAccountConfig
 import com.example.domain.IndicatorSnapshot
@@ -87,17 +96,22 @@ import com.example.domain.LiveEngineEvent
 import com.example.domain.MinimumOrderEligibilityChecker
 import com.example.domain.PerformanceAnalyticsCalculator
 import com.example.domain.PerformanceSummary
+import com.example.domain.ProtectionStatus
 import com.example.domain.RiskEvaluationInput
 import com.example.domain.ScannerCategory
 import com.example.domain.SelfDiagnosisBuilder
 import com.example.domain.SelfDiagnosisUiModel
 import com.example.domain.StrategyGateEvaluator
 import com.example.domain.StrategyGateResult
+import com.example.domain.StreamConnectionState
 import com.example.domain.SymbolEligibilityInput
 import com.example.domain.TechnicalIndicators
+import com.example.domain.TradeOrigin
+import com.example.domain.UnifiedTradeMath
 import com.example.domain.formatCryptoPrice
 import com.example.ui.notifications.TradeCloseSummary
 import com.example.ui.notifications.TradeNotificationDispatcher
+import com.example.workers.TradeSyncScheduler
 import com.google.firebase.Firebase
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.auth.auth
@@ -144,8 +158,27 @@ class TradingViewModel(
   private val aiAgent: AutonomousAiAgent = AutonomousAiAgent(),
   private val notificationDispatcher: TradeNotificationDispatcher? = null,
   private val secureBinanceVault: SecureBinanceVault? = null,
-  private val directBinanceClient: DirectBinanceFuturesClient = DirectBinanceFuturesClient()
+  private val directBinanceClient: DirectBinanceFuturesClient = DirectBinanceFuturesClient(),
+  unifiedTradeDao: UnifiedTradeDao? = null,
+  private val appContext: Context? = null
 ) : ViewModel() {
+
+  private val userDataStreamManager = BinanceUserDataStreamManager(
+    okHttpClient = NetworkFactory.okHttpClient,
+    directBinanceClient = directBinanceClient
+  )
+
+  private val unifiedCoordinator: UnifiedTradeCoordinator? = unifiedTradeDao?.let { dao ->
+    UnifiedTradeCoordinator(
+      repo = UnifiedTradeRepository(dao, notificationDao),
+      streamManager = userDataStreamManager,
+      dispatcher = notificationDispatcher,
+      directClient = directBinanceClient,
+      notificationsEnabled = { notificationsEnabledState.value },
+      onRestGapSyncNeeded = { _ -> fetchBalancesInternal(false) },
+      onLiveActivity = { phase, title, detail, sym, pos -> emitLiveEvent(phase, title, detail, sym, pos) }
+    )
+  }
 
   private data class TrackedLivePositionMeta(
     val key: String,
@@ -183,6 +216,12 @@ class TradingViewModel(
     },
     onLiveEvent = { phase, title, detail, sym, pos ->
       emitLiveEvent(phase, title, detail, sym, pos)
+    },
+    onPaperPositionOpened = { paperPos, origin, orderId ->
+      unifiedCoordinator?.upsertPaperPosition(paperPos, origin, orderId, keepTrackingEnabledState.value)
+    },
+    onPaperPositionClosed = { paperPos, exitPx, reason, code ->
+      unifiedCoordinator?.closePaperPositionUnified(paperPos, exitPx, reason, code)
     }
   )
 
@@ -220,6 +259,34 @@ class TradingViewModel(
 
   val notificationsState: StateFlow<List<AppNotificationEntity>> = notificationDao.observeAll()
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+  val activeEnvironmentState: StateFlow<String> = combine(tradingConfigState, binanceStatusState) { cfgSt, binSt ->
+    val mode = (cfgSt as? UiState.Success)?.data?.tradingMode ?: "TESTNET"
+    val binEnv = (binSt as? UiState.Success)?.data?.environment.orEmpty()
+    when (mode.uppercase()) {
+      "PAPER" -> "PAPER"
+      "LIVE" -> "MAINNET"
+      else -> if (binEnv.equals("MAINNET", true) && mode.equals("LIVE", true)) "MAINNET" else "TESTNET"
+    }
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "TESTNET")
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  val unifiedPositionsState: StateFlow<List<UnifiedPositionEntity>> =
+    activeEnvironmentState.flatMapLatest { env ->
+      unifiedCoordinator?.observeOpenPositions(env) ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  val closedReportsState: StateFlow<List<ClosedTradeReportEntity>> =
+    activeEnvironmentState.flatMapLatest { env ->
+      unifiedCoordinator?.observeClosedReports(env) ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+  val userDataStreamState: StateFlow<StreamConnectionState> =
+    unifiedCoordinator?.streamConnectionState ?: MutableStateFlow(StreamConnectionState.DISCONNECTED).asStateFlow()
+
+  private val _tradeOrderHistory = MutableStateFlow<List<BinanceOpenOrderDto>>(emptyList())
+  val tradeOrderHistoryState = _tradeOrderHistory.asStateFlow()
 
   val tickersState: StateFlow<List<CachedTickerEntity>> = marketRepo.liveTickers
   val explorerTickersState: StateFlow<List<CachedTickerEntity>> = marketRepo.explorerTickers
@@ -478,6 +545,55 @@ class TradingViewModel(
     observeBinanceWalletSync()
     observeAutonomousEngineLoop()
     observeKeepTrackingLoop()
+    observeUnifiedStreamAndPaperSync()
+  }
+
+  private fun observeUnifiedStreamAndPaperSync() {
+    val uc = unifiedCoordinator ?: return
+    appContext?.let { ctx ->
+      runCatching { TradeSyncScheduler.schedulePeriodic(ctx) }
+    }
+    viewModelScope.launch {
+      uc.streamEvents.collect { ev ->
+        uc.handleUserDataStreamEvent(ev)
+      }
+    }
+    viewModelScope.launch {
+      combine(tradingConfigState, binanceStatusState, hasLocalBinanceCredsState) { cfgSt, binSt, hasLocal ->
+        val cfg = (cfgSt as? UiState.Success)?.data
+        val bin = (binSt as? UiState.Success)?.data
+        val mode = cfg?.tradingMode ?: "PAPER"
+        val connected = (bin?.connected == true) || hasLocal
+        val env = when {
+          mode.equals("LIVE", true) -> "MAINNET"
+          mode.equals("TESTNET", true) -> bin?.environment?.ifBlank { "TESTNET" } ?: localCredsOrNull()?.environment ?: "TESTNET"
+          else -> "PAPER"
+        }
+        Triple(mode, connected, env)
+      }.distinctUntilChanged().collect { (mode, connected, env) ->
+        uc.startStreamIfNeeded(
+          tradingMode = mode,
+          binanceConnected = connected,
+          binanceEnv = env,
+          workerPairProvider = { backendFallbackPair() },
+          directCredsProvider = {
+            localCredsOrNull()?.let { Triple(it.apiKey, it.apiSecret, it.environment) }
+          }
+        )
+      }
+    }
+    viewModelScope.launch {
+      livePositionsState.collect { posSt ->
+        if (posSt is UiState.Success) {
+          uc.syncPaperMarks(posSt.data)
+        }
+      }
+    }
+  }
+
+  override fun onCleared() {
+    unifiedCoordinator?.stopStream("ViewModel cleared")
+    super.onCleared()
   }
 
   private fun migrateLegacyConfigs() {
@@ -934,6 +1050,7 @@ class TradingViewModel(
       }
     }
     var closedTradeReceived = false
+    val activeEnv = activeEnvironmentState.value
     val newIds = mutableListOf<String>()
     for (notif in statusRes.pendingNotifications) {
       if (notif.id.isBlank() || !ackedWorkerNotificationIds.add(notif.id)) continue
@@ -966,6 +1083,7 @@ class TradingViewModel(
             status = "FILLED"
           )
         )
+        unifiedCoordinator?.emitAndPersistNotification(notif.toUnifiedPayload(activeEnv))
         orderCoordinator.notifyTradeCloseSummary(
           TradeCloseSummary(
             symbol = tc.symbol,
@@ -984,12 +1102,16 @@ class TradingViewModel(
         )
         emitLiveEvent("CLOSED", notif.title.ifBlank { "Closed ${tc.symbol}" }, notif.body, tc.symbol, tc.netPnlUsdt >= 0.0)
       } else {
-        orderCoordinator.recordNotification(notif.category, notif.title, notif.body, notif.symbol)
+        if (unifiedCoordinator != null) {
+          unifiedCoordinator.emitAndPersistNotification(notif.toUnifiedPayload(activeEnv))
+        } else {
+          orderCoordinator.recordNotification(notif.category, notif.title, notif.body, notif.symbol)
+        }
         emitLiveEvent(notif.category, notif.title, notif.body, notif.symbol, !notif.title.contains("SKIPPED", true))
       }
     }
     if (newIds.isNotEmpty()) {
-      runCatching { api.ackNotifications(tokens.first, tokens.second, AckNotificationsRequest(newIds)) }
+      runCatching { api.ackNotifications(tokens.first, tokens.second, AckNotificationsRequest(newIds, activeEnv)) }
     }
     if (closedTradeReceived || _workerPerformance.value == null) {
       refreshPerformanceInternal()
@@ -2173,9 +2295,24 @@ class TradingViewModel(
                 leverage = effLev,
                 marginType = mgn,
                 reduceOnly = red,
-                noLeverageMode = cfg.noLeverageMode
+                noLeverageMode = cfg.noLeverageMode,
+                origin = TradeOrigin.MANUAL.name,
+                emergencyCloseOnSlFailure = false
               )
               val res = executeFuturesOrderWithFallback(api, req)
+              if (!red) {
+                unifiedCoordinator?.recordPlacedOrder(
+                  env = res.environment.ifBlank { cfg.tradingMode },
+                  mode = cfg.tradingMode,
+                  origin = TradeOrigin.MANUAL,
+                  placed = res.order,
+                  requestedSl = slIn,
+                  requestedTp = tpIn,
+                  leverage = effLev,
+                  marginType = mgn,
+                  trailingEnabled = keepTrackingEnabledState.value
+                )
+              }
               fetchBalancesInternal(false)
               val ord = res.order
               val bracketNote = buildString {
@@ -2308,6 +2445,14 @@ class TradingViewModel(
           closingReason = "Manual Live Futures Close"
         )
       )
+      unifiedTradeDaoOrNull()?.let { dao ->
+        val pk = UnifiedTradeMath.positionKey(res.environment.ifBlank { cfg.tradingMode }, pos.symbol, pos.positionSide)
+        UnifiedTradeRepository(dao, notificationDao).let { repo ->
+          repo.getPosition(pk)?.let { uPos ->
+            repo.finalizeClosedPosition(uPos, exitPx, "Manual Live Futures Close", ClosingReasonCode.MANUAL, res.order.orderId)
+          }
+        }
+      }
       fetchBalancesInternal(false)
       refreshPerformanceInternal()
       _actionBanner.value = "Closed Binance Futures ${pos.symbol} ${pos.positionSide} (${res.order.status})"
@@ -2915,6 +3060,47 @@ class TradingViewModel(
     val activePositions = futAcc.positions.filter { abs(it.positionAmt) > 0.0 }
     val activeKeys = mutableSetOf<String>()
 
+    val localCreds = localCredsOrNull()
+    val openOrdersAll = runCatching {
+      if (api != null && bearer != null) {
+        api.getBinanceOpenOrders(bearer, appCheck, symbol = null, market = "FUTURES").orders
+      } else if (localCreds != null) {
+        directBinanceClient.getOpenOrders(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, null)
+      } else emptyList()
+    }.getOrDefault(emptyList())
+
+    val fundingMap = runCatching {
+      val list = if (api != null && bearer != null) {
+        api.getFuturesIncome(bearer, appCheck, incomeType = "FUNDING_FEE", limit = 40).income
+      } else if (localCreds != null) {
+        directBinanceClient.getIncomeHistory(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, null, "FUNDING_FEE", 40)
+      } else emptyList()
+      list.groupBy { it.symbol.uppercase() }.mapValues { (_, rows) -> rows.sumOf { it.income } }
+    }.getOrDefault(emptyMap())
+
+    val cfgMode = (tradingConfigState.value as? UiState.Success)?.data?.tradingMode ?: "TESTNET"
+    val resolvedEnv = UnifiedTradeMath.normalizeEnv(futAcc.environment.ifBlank { localCreds?.environment ?: cfgMode })
+    unifiedCoordinator?.syncExchangeSnapshot(
+      env = resolvedEnv,
+      mode = if (resolvedEnv == "MAINNET") "LIVE" else "TESTNET",
+      api = api,
+      bearer = bearer,
+      appCheck = appCheck,
+      exchangePositions = activePositions,
+      openOrders = openOrdersAll,
+      fundingBySymbol = fundingMap,
+      exitOrderLookup = { closedPos ->
+        val recTrades = runCatching {
+          if (api != null && bearer != null) {
+            api.getBinanceTrades(bearer, appCheck, symbol = closedPos.symbol, limit = 15, market = "FUTURES").trades
+          } else if (localCreds != null) {
+            directBinanceClient.getAccountTrades(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, closedPos.symbol, 15)
+          } else emptyList()
+        }.getOrDefault(emptyList())
+        recTrades.lastOrNull { it.time >= closedPos.openedAtMs - 10_000L }?.let { t -> t.price to t.orderId }
+      }
+    )
+
     for (pos in activePositions) {
       val key = "${pos.symbol}_${pos.positionSide}"
       activeKeys += key
@@ -2940,7 +3126,6 @@ class TradingViewModel(
       )
     }
 
-    val localCreds = localCredsOrNull()
     val closedMetas = trackedLivePositions.keys.filter { it !in activeKeys }
     for (closedKey in closedMetas) {
       val meta = trackedLivePositions.remove(closedKey) ?: continue
@@ -3897,25 +4082,27 @@ class TradingViewModel(
             val orderSide = if (isShort) "SELL" else "BUY"
             val fee = risk.notionalUsdt * 0.0004
             val marginUsed = risk.notionalUsdt / lev.toDouble()
+            val paperPos = SpotPosition(
+              userId = currentUserId,
+              symbol = candItem.symbol,
+              mode = "PAPER",
+              marketCategory = "FUTURES",
+              positionSide = posSide,
+              leverage = lev.toLong(),
+              marginUsdt = marginUsed,
+              entryPrice = entry,
+              currentPrice = entry,
+              quantity = risk.quantity,
+              notionalUsdt = risk.notionalUsdt,
+              stopLoss = sl,
+              takeProfit = tp,
+              unrealizedPnlUsdt = -fee,
+              status = "OPEN"
+            )
+            val paperOrdId = "PAPER-FUT-${System.currentTimeMillis()}"
             tradingRepo.openPositionAndTrade(
               currentUserId,
-              SpotPosition(
-                userId = currentUserId,
-                symbol = candItem.symbol,
-                mode = "PAPER",
-                marketCategory = "FUTURES",
-                positionSide = posSide,
-                leverage = lev.toLong(),
-                marginUsdt = marginUsed,
-                entryPrice = entry,
-                currentPrice = entry,
-                quantity = risk.quantity,
-                notionalUsdt = risk.notionalUsdt,
-                stopLoss = sl,
-                takeProfit = tp,
-                unrealizedPnlUsdt = -fee,
-                status = "OPEN"
-              ),
+              paperPos,
               TradeRecord(
                 userId = currentUserId,
                 symbol = candItem.symbol,
@@ -3930,11 +4117,12 @@ class TradingViewModel(
                 notionalUsdt = risk.notionalUsdt,
                 feeUsdt = fee,
                 realizedPnlUsdt = 0.0,
-                binanceOrderId = "PAPER-FUT-${System.currentTimeMillis()}",
+                binanceOrderId = paperOrdId,
                 decisionId = decId,
                 status = "SIMULATED"
               )
             )
+            unifiedCoordinator?.upsertPaperPosition(paperPos, TradeOrigin.AI, paperOrdId, keepTrackingEnabledState.value)
             nextUsed += marginUsed
             nextOpen += 1L
             executedNow = true
@@ -3966,7 +4154,9 @@ class TradingViewModel(
                   leverage = lev,
                   marginType = cfg.futuresMarginType,
                   reduceOnly = false,
-                  noLeverageMode = cfg.noLeverageMode
+                  noLeverageMode = cfg.noLeverageMode,
+                  origin = TradeOrigin.AI.name,
+                  emergencyCloseOnSlFailure = true
                 )
               )
             }
@@ -3993,6 +4183,25 @@ class TradingViewModel(
             }
 
             val placed = orderAttempt.getOrThrow()
+            unifiedCoordinator?.recordPlacedOrder(
+              env = placed.environment.ifBlank { cfg.tradingMode },
+              mode = cfg.tradingMode,
+              origin = TradeOrigin.AI,
+              placed = placed.order,
+              requestedSl = sl,
+              requestedTp = tp,
+              leverage = lev,
+              marginType = cfg.futuresMarginType,
+              trailingEnabled = keepTrackingEnabledState.value
+            )
+            if (placed.order.emergencyClosed) {
+              executionReason = placed.order.emergencyReason ?: "Stop Loss rejected; emergency closed ${candItem.symbol}."
+              updateWorkingCandidate(candItem.symbol) {
+                it.copy(status = "EMERGENCY_CLOSED", riskApproved = false, riskReason = executionReason, rejectionReason = executionReason)
+              }
+              _actionBanner.value = executionReason
+              break
+            }
             executedNow = true
             winningCand = candItem
             winningEntry = placed.order.avgFillPrice.takeIf { it > 0.0 } ?: entry
@@ -4633,11 +4842,14 @@ class TradingViewModel(
           val orderSide = if (isShort) "SELL" else "BUY"
           val fee = risk.notionalUsdt * 0.0004
           val marginUsed = risk.notionalUsdt / lev.toDouble()
+          val fbPaperPos = SpotPosition(userId = currentUserId, symbol = cItem.symbol, mode = "PAPER", marketCategory = "FUTURES", positionSide = posSide, leverage = lev.toLong(), marginUsdt = marginUsed, entryPrice = entry, currentPrice = entry, quantity = risk.quantity, notionalUsdt = risk.notionalUsdt, stopLoss = sl, takeProfit = tp, unrealizedPnlUsdt = -fee, status = "OPEN")
+          val fbOrderId = "PAPER-FUT-${System.currentTimeMillis()}"
           tradingRepo.openPositionAndTrade(
             currentUserId,
-            SpotPosition(userId = currentUserId, symbol = cItem.symbol, mode = "PAPER", marketCategory = "FUTURES", positionSide = posSide, leverage = lev.toLong(), marginUsdt = marginUsed, entryPrice = entry, currentPrice = entry, quantity = risk.quantity, notionalUsdt = risk.notionalUsdt, stopLoss = sl, takeProfit = tp, unrealizedPnlUsdt = -fee, status = "OPEN"),
-            TradeRecord(userId = currentUserId, symbol = cItem.symbol, side = orderSide, mode = "PAPER", marketCategory = "FUTURES", positionSide = posSide, leverage = lev.toLong(), orderType = "MARKET", quantity = risk.quantity, price = entry, notionalUsdt = risk.notionalUsdt, feeUsdt = fee, realizedPnlUsdt = 0.0, binanceOrderId = "PAPER-FUT-${System.currentTimeMillis()}", decisionId = decId, status = "SIMULATED")
+            fbPaperPos,
+            TradeRecord(userId = currentUserId, symbol = cItem.symbol, side = orderSide, mode = "PAPER", marketCategory = "FUTURES", positionSide = posSide, leverage = lev.toLong(), orderType = "MARKET", quantity = risk.quantity, price = entry, notionalUsdt = risk.notionalUsdt, feeUsdt = fee, realizedPnlUsdt = 0.0, binanceOrderId = fbOrderId, decisionId = decId, status = "SIMULATED")
           )
+          unifiedCoordinator?.upsertPaperPosition(fbPaperPos, TradeOrigin.AI, fbOrderId, keepTrackingEnabledState.value)
           fallbackWinner = dtoBase.copy(status = "EXECUTED", rejectionReason = "")
           evaluatedMap[cItem.symbol.uppercase()] = fallbackWinner
           fallbackWinnerCand = cItem
@@ -4670,7 +4882,9 @@ class TradingViewModel(
                 leverage = lev,
                 marginType = cfg.futuresMarginType,
                 reduceOnly = false,
-                noLeverageMode = cfg.noLeverageMode
+                noLeverageMode = cfg.noLeverageMode,
+                origin = TradeOrigin.AI.name,
+                emergencyCloseOnSlFailure = true
               )
             )
           }
@@ -4689,6 +4903,23 @@ class TradingViewModel(
             continue
           }
           val placed = orderAttempt.getOrThrow()
+          unifiedCoordinator?.recordPlacedOrder(
+            env = placed.environment.ifBlank { cfg.tradingMode },
+            mode = cfg.tradingMode,
+            origin = TradeOrigin.AI,
+            placed = placed.order,
+            requestedSl = sl,
+            requestedTp = tp,
+            leverage = lev,
+            marginType = cfg.futuresMarginType,
+            trailingEnabled = keepTrackingEnabledState.value
+          )
+          if (placed.order.emergencyClosed) {
+            lastFallbackReason = placed.order.emergencyReason ?: "Stop Loss rejected; emergency closed ${cItem.symbol}."
+            evaluatedMap[cItem.symbol.uppercase()] = dtoBase.copy(status = "EMERGENCY_CLOSED", riskApproved = false, riskReason = lastFallbackReason, rejectionReason = lastFallbackReason)
+            _actionBanner.value = lastFallbackReason
+            break
+          }
           val fillPx = placed.order.avgFillPrice.takeIf { it > 0.0 } ?: entry
           tradingRepo.recordDecision(
             currentUserId,
@@ -5122,4 +5353,146 @@ class TradingViewModel(
   fun clearNotifications() = viewModelScope.launch { toolsCoordinator.clearAllNotifications() }
   fun moveDashboardWidget(id: String, up: Boolean) = viewModelScope.launch { toolsCoordinator.moveDashboardWidget(widgetOrderState.value, id, up) }
   fun toggleDashboardWidget(id: String) = viewModelScope.launch { toolsCoordinator.toggleWidgetVisibility(hiddenWidgetsState.value, id) }
+
+  fun observeUnifiedPosition(positionKey: String) =
+    unifiedCoordinator?.observePosition(positionKey) ?: kotlinx.coroutines.flow.flowOf(null)
+
+  fun observeLatestClosedReport(positionKey: String) =
+    unifiedCoordinator?.observeLatestClosedReport(positionKey) ?: kotlinx.coroutines.flow.flowOf(null)
+
+  fun observeUnifiedEvents(positionKey: String) =
+    unifiedCoordinator?.observeEvents(positionKey) ?: kotlinx.coroutines.flow.flowOf(emptyList())
+
+  fun loadOrderHistoryForSymbol(symbol: String, env: String) = viewModelScope.launch {
+    val uc = unifiedCoordinator ?: return@launch
+    val api = NetworkFactory.createBackendApi(currentBackendUrl())
+    val pair = if (api != null) runCatching { authTokens() }.getOrNull() else null
+    val creds = localCredsOrNull()?.let { Triple(it.apiKey, it.apiSecret, it.environment) }
+    _tradeOrderHistory.value = uc.fetchBinanceOrderHistory(env, symbol, api, pair?.first, pair?.second, creds)
+  }
+
+  fun toggleUnifiedTrailing(pos: UnifiedPositionEntity, enabled: Boolean) = viewModelScope.launch {
+    val uc = unifiedCoordinator ?: return@launch
+    val api = NetworkFactory.createBackendApi(currentBackendUrl())
+    val pair = if (api != null) runCatching { authTokens() }.getOrNull() else null
+    uc.toggleTrailingStop(pos, enabled, api, pair?.first, pair?.second)
+    _actionBanner.value = "Trailing Protection ${if (enabled) "enabled" else "paused"} for ${pos.symbol}."
+  }
+
+  fun modifyUnifiedProtection(pos: UnifiedPositionEntity, newStopLoss: Double?, newTakeProfit: Double?) = viewModelScope.launch {
+    _isBusy.value = true
+    try {
+      if (pos.mode == "PAPER") {
+        val spotPos = ((positionsState.value as? UiState.Success)?.data ?: emptyList())
+          .firstOrNull { it.status == "OPEN" && it.symbol.equals(pos.symbol, true) && it.positionSide.equals(pos.positionSide, true) }
+        if (spotPos != null) {
+          val sl = newStopLoss?.takeIf { it > 0.0 } ?: pos.stopLoss
+          val tp = newTakeProfit?.takeIf { it > 0.0 } ?: pos.takeProfit
+          tradingRepo.updatePositionStopLoss(currentUserId, spotPos.id, sl, tp)
+          unifiedCoordinator?.upsertPaperPosition(
+            spotPos.copy(stopLoss = sl, takeProfit = tp),
+            TradeOrigin.parse(pos.origin),
+            pos.entryOrderId,
+            pos.trailingStopEnabled
+          )
+        }
+        _actionBanner.value = "Updated Paper protection for ${pos.symbol}."
+      } else {
+        val api = NetworkFactory.createBackendApi(currentBackendUrl())
+        val localCreds = localCredsOrNull()
+        val req = UpdateFuturesProtectionRequest(
+          symbol = pos.symbol,
+          positionSide = pos.positionSide,
+          stopLoss = newStopLoss,
+          takeProfit = newTakeProfit
+        )
+        val res = if (api != null) {
+          try {
+            val (b, ac) = authTokens()
+            api.updateFuturesProtection(b, ac, req)
+          } catch (e: Exception) {
+            if (localCreds != null && DirectBinanceFuturesClient.isWorkerEdgeBlocked(e)) {
+              directBinanceClient.updateFuturesProtection(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, req)
+            } else throw e
+          }
+        } else if (localCreds != null) {
+          directBinanceClient.updateFuturesProtection(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, req)
+        } else {
+          throw IllegalStateException("Binance credentials or Worker URL required.")
+        }
+        val p = res.protection
+        unifiedCoordinator?.let { uc ->
+          val updated = pos.copy(
+            stopLoss = p.stopLoss ?: newStopLoss ?: pos.stopLoss,
+            takeProfit = p.takeProfit ?: newTakeProfit ?: pos.takeProfit,
+            stopLossOrderId = p.stopLossOrderId ?: pos.stopLossOrderId,
+            takeProfitOrderId = p.takeProfitOrderId ?: pos.takeProfitOrderId,
+            stopLossVerified = if (newStopLoss != null) p.stopLossVerified else pos.stopLossVerified,
+            takeProfitVerified = if (newTakeProfit != null) p.takeProfitVerified else pos.takeProfitVerified,
+            stopLossStatus = if (newStopLoss != null && p.stopLossVerified) ProtectionStatus.VERIFIED.name else pos.stopLossStatus,
+            takeProfitStatus = if (newTakeProfit != null && p.takeProfitVerified) ProtectionStatus.VERIFIED.name else pos.takeProfitStatus,
+            lastSyncAtMs = System.currentTimeMillis()
+          )
+          uc.persistProtectionUpdate(
+            updated,
+            "SL=${formatCryptoPrice(updated.stopLoss)} • TP=${formatCryptoPrice(updated.takeProfit)}"
+          )
+          notificationDispatcher?.postProtectionAdjustedNotification(
+            symbol = pos.symbol,
+            positionSide = pos.positionSide,
+            newStopLoss = updated.stopLoss,
+            newTakeProfit = updated.takeProfit,
+            reason = "Manual protection modification",
+            notificationsEnabled = notificationsEnabledState.value,
+            positionKey = pos.positionKey
+          )
+          fetchBalancesInternal(false)
+        }
+        _actionBanner.value = "Updated ${pos.symbol} SL/TP brackets."
+      }
+    } catch (e: Exception) {
+      _actionBanner.value = formatNetworkThrowable(e)
+    } finally {
+      _isBusy.value = false
+    }
+  }
+
+  fun closeUnifiedPosition(pos: UnifiedPositionEntity) {
+    if (pos.mode == "PAPER") {
+      val spotPos = ((positionsState.value as? UiState.Success)?.data ?: emptyList())
+        .firstOrNull { it.status == "OPEN" && it.symbol.equals(pos.symbol, true) && it.positionSide.equals(pos.positionSide, true) }
+      if (spotPos != null) {
+        closePositionManually(spotPos)
+      } else {
+        viewModelScope.launch {
+          val exitPx = tickersState.value.find { it.symbol == pos.symbol }?.lastPrice ?: pos.markPrice
+          val uc = unifiedCoordinator ?: return@launch
+          val rep = UnifiedTradeRepository(unifiedTradeDaoOrNull() ?: return@launch, notificationDao)
+            .finalizeClosedPosition(pos, exitPx, "Manual Position Close", ClosingReasonCode.MANUAL)
+          _actionBanner.value = "Closed ${pos.symbol} (${if (rep.netPnlUsdt >= 0) "+" else ""}${"%.2f".format(rep.netPnlUsdt)} USDT)"
+        }
+      }
+    } else {
+      val signedAmt = if (pos.positionSide == "SHORT") -pos.quantity else pos.quantity
+      closeLiveFuturesPosition(
+        BinanceFuturesPositionDto(
+          symbol = pos.symbol,
+          positionSide = pos.positionSide,
+          positionAmt = signedAmt,
+          entryPrice = pos.entryPrice,
+          markPrice = pos.markPrice,
+          liquidationPrice = pos.liquidationPrice,
+          unrealizedProfit = pos.unrealizedPnlUsdt,
+          leverage = pos.leverage,
+          marginType = pos.marginType,
+          isolatedMargin = pos.initialMarginUsdt,
+          maintMargin = pos.maintenanceMarginUsdt,
+          notional = pos.notionalUsdt
+        )
+      )
+    }
+  }
+
+  private val unifiedDaoRef: UnifiedTradeDao? = unifiedTradeDao
+  private fun unifiedTradeDaoOrNull(): UnifiedTradeDao? = unifiedDaoRef
 }

@@ -225,21 +225,84 @@ export interface SelfDiagnosisReport {
   timestampMs: number;
 }
 
+export type TradeOrigin = "AI" | "MANUAL";
+export type TradeExecutionMode = "PAPER" | "TESTNET" | "LIVE";
+export type ProtectionStatus =
+  | "VERIFIED"
+  | "PENDING"
+  | "PARTIAL"
+  | "REJECTED"
+  | "CANCELED"
+  | "TRIGGERED"
+  | "NONE"
+  | "EMERGENCY_CLOSED";
+
+export type ClosingReasonCode =
+  | "STOP_LOSS"
+  | "TAKE_PROFIT"
+  | "MANUAL"
+  | "AI_EXIT"
+  | "EMERGENCY"
+  | "LIQUIDATION";
+
+export type NotificationEventType =
+  | "AI_TRADE_OPENED"
+  | "MANUAL_TRADE_DETECTED"
+  | "ENTRY_PARTIAL_FILL"
+  | "ENTRY_FULL_FILL"
+  | "SL_PLACED"
+  | "TP_PLACED"
+  | "SL_TRIGGERED"
+  | "TP_TRIGGERED"
+  | "POSITION_CLOSED"
+  | "POSITION_CLOSED_MANUAL"
+  | "EMERGENCY_CLOSURE"
+  | "PROTECTIVE_ORDER_REJECTED"
+  | "PROTECTIVE_ORDER_CANCELED"
+  | "TRACKING_CONNECTION_LOST"
+  | "LIQUIDATION_WARNING"
+  | "KEEP_TRACKING_UPDATE"
+  | "SYSTEM_ALERT";
+
+export interface UnifiedTradeEvent {
+  id: string;
+  positionKey: string;
+  symbol: string;
+  eventType: string;
+  title: string;
+  detail: string;
+  price?: number;
+  quantity?: number;
+  orderId?: string;
+  createdAtMs: number;
+}
+
 export interface StoredClosedTradeRecord {
   id: string;
+  positionKey?: string;
   symbol: string;
   positionSide: "LONG" | "SHORT";
-  mode: "PAPER" | "TESTNET" | "LIVE";
+  mode: TradeExecutionMode;
+  environment?: BinanceEnvironment | "PAPER";
+  origin?: TradeOrigin;
   leverage: number;
   quantity: number;
   entryPrice: number;
   exitPrice: number;
   grossPnlUsdt: number;
   feeUsdt: number;
+  entryFeeUsdt?: number;
+  exitFeeUsdt?: number;
+  fundingFeeUsdt?: number;
   netPnlUsdt: number;
   roePct: number;
   durationMs: number;
   closingReason: string;
+  closingReasonCode?: ClosingReasonCode;
+  entryOrderId?: string;
+  exitOrderId?: string;
+  stopLoss?: number;
+  takeProfit?: number;
   openedAtMs: number;
   closedAtMs: number;
 }
@@ -275,44 +338,81 @@ export interface StoredTrackedPosition {
   symbol: string;
   positionSide: "LONG" | "SHORT";
   leverage: number;
-  mode: "PAPER" | "TESTNET" | "LIVE";
+  mode: TradeExecutionMode;
+  environment?: BinanceEnvironment | "PAPER";
+  origin?: TradeOrigin;
+  marginType?: "ISOLATED" | "CROSSED";
   openedAtMs: number;
   entryPrice: number;
   lastMarkPrice: number;
   quantity: number;
+  origQty?: number;
+  executedQty?: number;
   notionalUsdt: number;
   initialMarginUsdt: number;
+  maintenanceMarginUsdt?: number;
   lastUnrealizedPnlUsdt: number;
+  realizedPnlUsdt?: number;
+  entryFeeUsdt?: number;
+  exitFeeUsdt?: number;
+  fundingFeeUsdt?: number;
   liquidationPrice: number;
   stopLoss: number;
   takeProfit: number;
+  entryOrderId?: string;
+  entryOrderStatus?: string;
   stopLossOrderId?: string;
   takeProfitOrderId?: string;
   stopLossVerified: boolean;
   takeProfitVerified: boolean;
+  stopLossStatus?: ProtectionStatus;
+  takeProfitStatus?: ProtectionStatus;
+  trailingStopEnabled?: boolean;
   lastAdjustmentAtMs: number;
+  lastSyncAtMs?: number;
+  liquidationWarnedAtMs?: number;
+  protectionAlertedAtMs?: number;
+  events?: UnifiedTradeEvent[];
 }
 
 export interface StoredNotificationEvent {
   id: string;
+  eventId?: string;
+  eventType?: NotificationEventType;
   category: "AI" | "ORDER" | "KEEP_TRACKING" | "TRADE_CLOSE" | "SYSTEM";
   title: string;
   body: string;
   symbol: string;
+  environment?: BinanceEnvironment | "PAPER";
+  positionKey?: string;
+  origin?: TradeOrigin;
+  positionSide?: "LONG" | "SHORT";
+  entryPrice?: number;
+  quantity?: number;
+  leverage?: number;
+  stopLoss?: number;
+  takeProfit?: number;
+  currentPnlUsdt?: number;
+  tradeStatus?: string;
+  urgent?: boolean;
   createdAtMs: number;
   tradeClose?: {
     symbol: string;
     positionSide: string;
     leverage: number;
     mode: string;
+    origin?: TradeOrigin;
     entryPrice: number;
     exitPrice: number;
     quantity: number;
+    grossPnlUsdt?: number;
     netPnlUsdt: number;
     roePct: number;
     totalFeesUsdt: number;
+    fundingFeeUsdt?: number;
     durationMs: number;
     closingReason: string;
+    closingReasonCode?: ClosingReasonCode;
   };
 }
 

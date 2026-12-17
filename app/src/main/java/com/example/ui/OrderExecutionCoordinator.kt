@@ -12,7 +12,9 @@ import com.example.data.model.TradingConfig
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingFeaturesRepository
 import com.example.data.repository.TradingRepository
+import com.example.domain.ClosingReasonCode
 import com.example.domain.DeterministicRiskValidator
+import com.example.domain.TradeOrigin
 import com.example.domain.formatCryptoPrice
 import com.example.ui.notifications.TradeCloseSummary
 import kotlin.math.abs
@@ -26,7 +28,9 @@ class OrderExecutionCoordinator(
   private val userId: String,
   private val onBanner: (String) -> Unit,
   private val onTradeClosed: (TradeCloseSummary) -> Unit = {},
-  private val onLiveEvent: (phase: String, title: String, detail: String, symbol: String, isPositive: Boolean) -> Unit = { _, _, _, _, _ -> }
+  private val onLiveEvent: (phase: String, title: String, detail: String, symbol: String, isPositive: Boolean) -> Unit = { _, _, _, _, _ -> },
+  private val onPaperPositionOpened: suspend (SpotPosition, TradeOrigin, String) -> Unit = { _, _, _ -> },
+  private val onPaperPositionClosed: suspend (SpotPosition, Double, String, ClosingReasonCode) -> Unit = { _, _, _, _ -> }
 ) {
   suspend fun placeManualFuturesOrder(
     symbol: String,
@@ -145,6 +149,7 @@ class OrderExecutionCoordinator(
               cycleCount = engine.cycleCount,
               lastActionSummary = "Closed Futures ${targetPos.positionSide} $symbol @ ${formatCryptoPrice(exitPrice)}"
             )
+            onPaperPositionClosed(targetPos, exitPrice, "Manual Futures Exit", ClosingReasonCode.MANUAL)
             notifyTradeClosed(
               position = targetPos,
               exitPrice = exitPrice,
@@ -203,25 +208,27 @@ class OrderExecutionCoordinator(
     val qty = notionalUsdt / execPrice
     if (cleanType == "MARKET") {
       val fee = notionalUsdt * 0.0004
+      val paperOrderId = "PAPER-FUT-${System.currentTimeMillis()}"
+      val paperPos = SpotPosition(
+        userId = userId,
+        symbol = symbol,
+        mode = "PAPER",
+        marketCategory = "FUTURES",
+        positionSide = positionSide,
+        leverage = cleanLev.toLong(),
+        marginUsdt = marginRequired,
+        entryPrice = execPrice,
+        currentPrice = execPrice,
+        quantity = qty,
+        notionalUsdt = notionalUsdt,
+        stopLoss = sl,
+        takeProfit = tp,
+        unrealizedPnlUsdt = -fee,
+        status = "OPEN"
+      )
       tradingRepo.openPositionAndTrade(
         userId,
-        SpotPosition(
-          userId = userId,
-          symbol = symbol,
-          mode = "PAPER",
-          marketCategory = "FUTURES",
-          positionSide = positionSide,
-          leverage = cleanLev.toLong(),
-          marginUsdt = marginRequired,
-          entryPrice = execPrice,
-          currentPrice = execPrice,
-          quantity = qty,
-          notionalUsdt = notionalUsdt,
-          stopLoss = sl,
-          takeProfit = tp,
-          unrealizedPnlUsdt = -fee,
-          status = "OPEN"
-        ),
+        paperPos,
         TradeRecord(
           userId = userId,
           symbol = symbol,
@@ -236,11 +243,12 @@ class OrderExecutionCoordinator(
           notionalUsdt = notionalUsdt,
           feeUsdt = fee,
           realizedPnlUsdt = 0.0,
-          binanceOrderId = "PAPER-FUT-${System.currentTimeMillis()}",
+          binanceOrderId = paperOrderId,
           decisionId = "manual_futures",
           status = "SIMULATED"
         )
       )
+      onPaperPositionOpened(paperPos, TradeOrigin.MANUAL, paperOrderId)
       tradingRepo.updateEngineState(
         userId = userId,
         status = engine.status,
@@ -337,6 +345,12 @@ class OrderExecutionCoordinator(
           releasedMargin += pos.effectiveMarginUsdt()
           closedCount += 1L
           closedMessages.add("$label ${pos.symbol} @ ${formatCryptoPrice(livePrice)}")
+          val closeCode = when {
+            hitLiq -> ClosingReasonCode.LIQUIDATION
+            hitTp -> ClosingReasonCode.TAKE_PROFIT
+            else -> ClosingReasonCode.STOP_LOSS
+          }
+          onPaperPositionClosed(pos, livePrice, reason, closeCode)
           notifyTradeClosed(
             position = pos,
             exitPrice = livePrice,
@@ -400,25 +414,27 @@ class OrderExecutionCoordinator(
             val fee = ord.notionalUsdt * 0.0004
             val sl = if (ord.stopLoss > 0.0) ord.stopLoss else if (isLong) livePrice * (1.0 - cfg.stopLossDefaultPct / 100.0) else livePrice * (1.0 + cfg.stopLossDefaultPct / 100.0)
             val tp = if (ord.takeProfit > 0.0) ord.takeProfit else if (isLong) livePrice * (1.0 + cfg.takeProfitDefaultPct / 100.0) else livePrice * (1.0 - cfg.takeProfitDefaultPct / 100.0)
+            val paperPos = SpotPosition(
+              userId = userId,
+              symbol = ord.symbol,
+              mode = "PAPER",
+              marketCategory = "FUTURES",
+              positionSide = posSide,
+              leverage = lev,
+              marginUsdt = ord.notionalUsdt / lev.toDouble(),
+              entryPrice = livePrice,
+              currentPrice = livePrice,
+              quantity = ord.notionalUsdt / livePrice,
+              notionalUsdt = ord.notionalUsdt,
+              stopLoss = sl,
+              takeProfit = tp,
+              unrealizedPnlUsdt = -fee,
+              status = "OPEN"
+            )
+            val lmtOrderId = "PAPER-FUT-LMT-${System.currentTimeMillis()}"
             tradingRepo.openPositionAndTrade(
               userId,
-              SpotPosition(
-                userId = userId,
-                symbol = ord.symbol,
-                mode = "PAPER",
-                marketCategory = "FUTURES",
-                positionSide = posSide,
-                leverage = lev,
-                marginUsdt = ord.notionalUsdt / lev.toDouble(),
-                entryPrice = livePrice,
-                currentPrice = livePrice,
-                quantity = ord.notionalUsdt / livePrice,
-                notionalUsdt = ord.notionalUsdt,
-                stopLoss = sl,
-                takeProfit = tp,
-                unrealizedPnlUsdt = -fee,
-                status = "OPEN"
-              ),
+              paperPos,
               TradeRecord(
                 userId = userId,
                 symbol = ord.symbol,
@@ -433,17 +449,19 @@ class OrderExecutionCoordinator(
                 notionalUsdt = ord.notionalUsdt,
                 feeUsdt = fee,
                 realizedPnlUsdt = 0.0,
-                binanceOrderId = "PAPER-FUT-LMT-${System.currentTimeMillis()}",
+                binanceOrderId = lmtOrderId,
                 decisionId = "limit_fill",
                 status = "SIMULATED"
               )
             )
+            onPaperPositionOpened(paperPos, TradeOrigin.MANUAL, lmtOrderId)
             recordNotification("ORDER", "Futures ${ord.orderType} $posSide Filled", "${ord.symbol} @ ${formatCryptoPrice(livePrice)}", ord.symbol)
             onBanner("Futures ${ord.orderType} $posSide filled: ${ord.symbol} @ ${formatCryptoPrice(livePrice)}")
           } else {
             val pos = openPos.firstOrNull { it.symbol == ord.symbol }
             if (pos != null) {
               tradingRepo.closePositionAndRecordTrade(userId, pos, livePrice, "CLOSED").onSuccess { pnl ->
+                onPaperPositionClosed(pos, livePrice, "Futures ${ord.orderType} Reduce-Only Filled", ClosingReasonCode.MANUAL)
                 notifyTradeClosed(
                   position = pos,
                   exitPrice = livePrice,

@@ -28,13 +28,19 @@ import {
 } from "./geminiAgent";
 import { IsolateRateLimiter, linkAbortSignals, mapWithConcurrency } from "./rateLimit";
 import { DeterministicRiskEngine } from "./riskEngine";
-import { FreePlanStorageVault } from "./storageVault";
+import { FreePlanStorageVault, normalizeVaultEnv } from "./storageVault";
 import {
   buildTechnicalSnapshot,
-  evaluateKeepTrackingAdjustment,
   OHLCVCandle,
   TechnicalSnapshot,
 } from "./technicalAnalysis";
+import {
+  appendPositionEvent,
+  buildPositionKey,
+  buildTradeNotification,
+  finalizeClosedPosition,
+  reconcileExchangePositions,
+} from "./unifiedTradeSync";
 import {
   BinanceEnvironment,
   DiagnosticCheckItem,
@@ -48,6 +54,7 @@ import {
   StoredNotificationEvent,
   StoredStrategyRule,
   StoredTrackedPosition,
+  TradeOrigin,
   WorkerEnv,
 } from "./types";
 
@@ -546,253 +553,19 @@ export async function runScheduledUserCycle(
   const now = Date.now();
   const mode = config.tradingMode || runtime.activeMode || "PAPER";
 
-  // --- PASS 1: KEEP TRACKING (Real TESTNET/LIVE positions + closure detection + SL/TP guard) ---
+  // --- PASS 1: KEEP TRACKING (Unified TESTNET/LIVE reconciliation, manual trade detection, SL/TP & liquidation guard) ---
   if (config.keepTrackingEnabled && creds && mode !== "PAPER" && creds.environment === (mode === "LIVE" ? "MAINNET" : "TESTNET")) {
     const ktDeadline = linkAbortSignals(8_000);
     try {
-      const acct = await binanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, creds.environment, {
-        timeoutMs: 4_500,
-        maxRetries: 0,
-        maxHosts: 2,
-        signal: ktDeadline.signal,
+      const nextTracked = await reconcileExchangePositions({
+        uid,
+        binanceClient,
+        vault,
+        creds,
+        mode,
+        keepTrackingAdjustments: true,
+        deadlineSignal: ktDeadline.signal,
       });
-      await vault.updateStatusSnapshot(uid, {
-        connected: true,
-        environment: creds.environment,
-        futuresPermissionVerified: acct.canTrade,
-        walletBalanceUsdt: Number(acct.totalWalletBalance.toFixed(4)),
-        availableMarginUsdt: Number(acct.availableBalance.toFixed(4)),
-      });
-
-      const prevTracked = await vault.getTrackedPositions(uid);
-      const prevByKey = new Map(prevTracked.map((p) => [p.key, p]));
-      const activeKeys = new Set<string>(acct.positions.map((p) => `${p.symbol}_${p.positionSide}`));
-
-      const trackedResults = await mapWithConcurrency(
-        acct.positions.slice(0, 6),
-        3,
-        async (pos): Promise<StoredTrackedPosition> => {
-          const key = `${pos.symbol}_${pos.positionSide}`;
-          const existing = prevByKey.get(key);
-          let sl = existing?.stopLoss || 0;
-          let tp = existing?.takeProfit || 0;
-          let slId = existing?.stopLossOrderId;
-          let tpId = existing?.takeProfitOrderId;
-          let slVerified = false;
-          let tpVerified = false;
-          let lastAdjAt = existing?.lastAdjustmentAtMs || 0;
-
-          try {
-            const openOrders = await binanceClient.getFuturesOpenOrders(
-              creds.apiKey,
-              creds.apiSecret,
-              creds.environment,
-              pos.symbol
-            );
-            const slOrder = openOrders.find((o) => {
-              const t = o.type.toUpperCase();
-              return (
-                t.includes("STOP") &&
-                !t.includes("TAKE_PROFIT") &&
-                (!o.positionSide || o.positionSide === "BOTH" || o.positionSide.toUpperCase() === pos.positionSide.toUpperCase())
-              );
-            });
-            const tpOrder = openOrders.find((o) => {
-              const t = o.type.toUpperCase();
-              return (
-                t.includes("TAKE_PROFIT") &&
-                (!o.positionSide || o.positionSide === "BOTH" || o.positionSide.toUpperCase() === pos.positionSide.toUpperCase())
-              );
-            });
-            if (slOrder) {
-              slVerified = true;
-              slId = slOrder.orderId;
-              if (slOrder.stopPrice > 0) sl = slOrder.stopPrice;
-            }
-            if (tpOrder) {
-              tpVerified = true;
-              tpId = tpOrder.orderId;
-              if (tpOrder.stopPrice > 0) tp = tpOrder.stopPrice;
-            }
-
-            const repairSl = !slVerified && sl > 0 ? sl : undefined;
-            const repairTp = !tpVerified && tp > 0 ? tp : undefined;
-            if (repairSl || repairTp) {
-              const repaired = await binanceClient.updateFuturesProtection(creds.apiKey, creds.apiSecret, creds.environment, {
-                symbol: pos.symbol,
-                positionSide: pos.positionSide === "SHORT" ? "SHORT" : "LONG",
-                stopLoss: repairSl,
-                takeProfit: repairTp,
-              });
-              slVerified = slVerified || repaired.stopLossVerified;
-              tpVerified = tpVerified || repaired.takeProfitVerified;
-              if (repaired.stopLossOrderId) slId = repaired.stopLossOrderId;
-              if (repaired.takeProfitOrderId) tpId = repaired.takeProfitOrderId;
-            }
-
-            if (now - lastAdjAt >= 90_000 && !ktDeadline.signal.aborted) {
-              const bars = await binanceClient
-                .getFuturesKlines(pos.symbol, "1h", 75, creds.environment, {
-                  timeoutMs: 3_500,
-                  maxRetries: 0,
-                  signal: ktDeadline.signal,
-                })
-                .catch(() => []);
-              if (bars.length >= 25) {
-                const snap = buildTechnicalSnapshot(pos.symbol, bars, 0, pos.notional);
-                const adj = evaluateKeepTrackingAdjustment({
-                  positionSide: pos.positionSide === "SHORT" ? "SHORT" : "LONG",
-                  entryPrice: pos.entryPrice,
-                  currentPrice: pos.markPrice || snap.lastPrice,
-                  currentStopLoss: sl,
-                  currentTakeProfit: tp,
-                  snap,
-                });
-                if (adj.action !== "HOLD" && adj.newStopLoss) {
-                  const updated = await binanceClient.updateFuturesProtection(creds.apiKey, creds.apiSecret, creds.environment, {
-                    symbol: pos.symbol,
-                    positionSide: pos.positionSide === "SHORT" ? "SHORT" : "LONG",
-                    stopLoss: adj.newStopLoss,
-                    takeProfit: adj.action === "ADJUST_SL_AND_TP" ? adj.newTakeProfit : undefined,
-                  });
-                  lastAdjAt = now;
-                  if (updated.stopLoss) sl = updated.stopLoss;
-                  if (updated.stopLossOrderId) slId = updated.stopLossOrderId;
-                  slVerified = updated.stopLossVerified || slVerified;
-                  await vault.pushNotification(uid, {
-                    id: `kt-${pos.symbol}-${now}`,
-                    category: "KEEP_TRACKING",
-                    title: `KEEP TRACKING ${pos.symbol} (${pos.positionSide})`,
-                    body: `${adj.ruleTag}: ${adj.reason}`,
-                    symbol: pos.symbol,
-                    createdAtMs: now,
-                  });
-                }
-              }
-            }
-          } catch {
-            // Continue monitoring remaining positions on transient error
-          }
-
-          const absQty = Math.abs(pos.positionAmt);
-          const margin = pos.isolatedMargin > 0 ? pos.isolatedMargin : pos.notional / Math.max(1, pos.leverage);
-          return {
-            key,
-            symbol: pos.symbol,
-            positionSide: pos.positionSide === "SHORT" ? "SHORT" : "LONG",
-            leverage: pos.leverage,
-            mode,
-            openedAtMs: existing?.openedAtMs || now,
-            entryPrice: pos.entryPrice || existing?.entryPrice || 0,
-            lastMarkPrice: pos.markPrice || pos.entryPrice,
-            quantity: absQty,
-            notionalUsdt: pos.notional,
-            initialMarginUsdt: margin,
-            lastUnrealizedPnlUsdt: pos.unrealizedProfit,
-            liquidationPrice: pos.liquidationPrice,
-            stopLoss: sl,
-            takeProfit: tp,
-            stopLossOrderId: slId,
-            takeProfitOrderId: tpId,
-            stopLossVerified: slVerified,
-            takeProfitVerified: tpVerified,
-            lastAdjustmentAtMs: lastAdjAt,
-          };
-        },
-        ktDeadline.signal
-      );
-
-      const nextTracked: StoredTrackedPosition[] = [];
-      for (const r of trackedResults) {
-        if (r.status === "fulfilled") nextTracked.push(r.value);
-      }
-
-      for (const prev of prevTracked) {
-        if (activeKeys.has(prev.key)) continue;
-        const trades = await binanceClient
-          .getFuturesTrades(creds.apiKey, creds.apiSecret, creds.environment, prev.symbol, 15)
-          .catch(() => []);
-        const recent = trades.filter((t) => t.time >= prev.openedAtMs - 10_000);
-        const latest = recent[recent.length - 1];
-        const exitPx = latest?.price || prev.lastMarkPrice || prev.entryPrice;
-        const isShort = prev.positionSide === "SHORT";
-        const gross =
-          prev.entryPrice > 0 && exitPx > 0
-            ? isShort
-              ? (prev.entryPrice - exitPx) * prev.quantity
-              : (exitPx - prev.entryPrice) * prev.quantity
-            : prev.lastUnrealizedPnlUsdt;
-        const fees =
-          recent.reduce((sum, t) => sum + (t.commission || 0), 0) ||
-          (prev.entryPrice + exitPx) * prev.quantity * 0.0004;
-        const netPnl = gross - fees;
-        const roePct = (netPnl / Math.max(0.01, prev.initialMarginUsdt)) * 100;
-        const closingReason =
-          prev.liquidationPrice > 0 &&
-          ((isShort && exitPx >= prev.liquidationPrice) || (!isShort && exitPx <= prev.liquidationPrice))
-            ? "Exchange Liquidation Triggered"
-            : prev.stopLoss > 0 &&
-              ((isShort && exitPx >= prev.stopLoss * 0.999) || (!isShort && exitPx <= prev.stopLoss * 1.001))
-            ? "Exchange Stop-Loss Triggered"
-            : prev.takeProfit > 0 &&
-              ((isShort && exitPx <= prev.takeProfit * 1.001) || (!isShort && exitPx >= prev.takeProfit * 0.999))
-            ? "Exchange Take-Profit Reached"
-            : "Exchange Position Closed";
-
-        const sign = netPnl >= 0 ? "+" : "";
-        const durationMs = Math.max(1000, now - prev.openedAtMs);
-        const totalSecs = Math.floor(durationMs / 1000);
-        const durMins = Math.floor(totalSecs / 60);
-        const durSecs = totalSecs % 60;
-        const durationLabel = durMins >= 60
-          ? `${Math.floor(durMins / 60)}h ${durMins % 60}m`
-          : durMins > 0
-          ? `${durMins}m ${durSecs}s`
-          : `${durSecs}s`;
-        const notif: StoredNotificationEvent = {
-          id: `close-${prev.key}-${now}`,
-          category: "TRADE_CLOSE",
-          title: `Closed ${prev.symbol} ${prev.positionSide} (${sign}${netPnl.toFixed(2)} USDT)`,
-          body: `${closingReason} | Entry ${prev.entryPrice.toFixed(4)} -> Exit ${exitPx.toFixed(4)} | Fees ${fees.toFixed(4)} USDT | Net ${sign}${netPnl.toFixed(4)} (${sign}${roePct.toFixed(2)}%) | Duration ${durationLabel}`,
-          symbol: prev.symbol,
-          createdAtMs: now,
-          tradeClose: {
-            symbol: prev.symbol,
-            positionSide: prev.positionSide,
-            leverage: prev.leverage,
-            mode: prev.mode,
-            entryPrice: prev.entryPrice,
-            exitPrice: exitPx,
-            quantity: prev.quantity,
-            netPnlUsdt: Number(netPnl.toFixed(4)),
-            roePct: Number(roePct.toFixed(2)),
-            totalFeesUsdt: Number(fees.toFixed(4)),
-            durationMs,
-            closingReason,
-          },
-        };
-        await vault.pushNotification(uid, notif);
-        await vault.saveClosedTrade(uid, {
-          id: notif.id,
-          symbol: prev.symbol,
-          positionSide: prev.positionSide,
-          mode: prev.mode,
-          leverage: prev.leverage,
-          quantity: prev.quantity,
-          entryPrice: prev.entryPrice,
-          exitPrice: exitPx,
-          grossPnlUsdt: Number(gross.toFixed(4)),
-          feeUsdt: Number(fees.toFixed(4)),
-          netPnlUsdt: Number(netPnl.toFixed(4)),
-          roePct: Number(roePct.toFixed(2)),
-          durationMs,
-          closingReason,
-          openedAtMs: prev.openedAtMs,
-          closedAtMs: now,
-        });
-      }
-
-      await vault.saveTrackedPositions(uid, nextTracked);
       runtime.openPositionsCount = nextTracked.length;
     } catch {
       // Non-fatal in cron Keep Tracking
@@ -876,7 +649,7 @@ export async function runScheduledUserCycle(
             })
             .catch(() => null)
         : Promise.resolve(null),
-      vault.getTrackedPositions(uid),
+      vault.getTrackedPositions(uid, mode === "PAPER" ? "PAPER" : envMode),
     ]);
 
     const reqSet = new Set(requestedSymbols);
@@ -1237,12 +1010,14 @@ export async function runScheduledUserCycle(
             noLeverageMode: cronNoLeverage,
             marginType: config.futuresMarginType,
             positionSide: posSide,
+            origin: "AI",
+            emergencyCloseOnSlFailure: true,
           });
           await vault.saveDiagnosticExecutionState({
             userId: uid,
-            orderExecutionReady: placed.executedQty > 0,
-            stopLossVerified: Boolean(placed.stopLossVerified || placed.stopLossOrderId),
-            takeProfitVerified: Boolean(placed.takeProfitVerified || placed.takeProfitOrderId),
+            orderExecutionReady: placed.executedQty > 0 && !placed.emergencyClosed,
+            stopLossVerified: Boolean(placed.stopLossVerified || placed.stopLossOrderId) && !placed.emergencyClosed,
+            takeProfitVerified: Boolean(placed.takeProfitVerified || placed.takeProfitOrderId) && !placed.emergencyClosed,
             lastOrderId: placed.orderId,
             lastOrderSymbol: cand.symbol,
             lastOrderCheckAtMs: now,
@@ -1250,45 +1025,170 @@ export async function runScheduledUserCycle(
             lastErrorMessage: placed.bracketWarning,
           });
 
+          const posKey = buildPositionKey(creds.environment, cand.symbol, posSide);
+          const legacyKey = `${cand.symbol}_${posSide}`;
+          const entryPx = placed.avgFillPrice || cand.entryPrice;
+          const entryNotional = placed.cummulativeQuoteQty || candValidation.computedOrderNotionalUsdt;
+          const marginUsed = entryNotional / candValidation.effectiveLeverage;
+
+          if (placed.emergencyClosed) {
+            const emergencyPos: StoredTrackedPosition = {
+              key: legacyKey,
+              symbol: cand.symbol,
+              positionSide: posSide,
+              leverage: candValidation.effectiveLeverage,
+              mode,
+              environment: creds.environment,
+              origin: "AI",
+              marginType: config.futuresMarginType,
+              openedAtMs: now,
+              entryPrice: entryPx,
+              lastMarkPrice: placed.emergencyClosePrice || entryPx,
+              quantity: placed.executedQty,
+              origQty: placed.origQty,
+              executedQty: placed.executedQty,
+              notionalUsdt: entryNotional,
+              initialMarginUsdt: marginUsed,
+              lastUnrealizedPnlUsdt: 0,
+              entryFeeUsdt: placed.commissionTotal,
+              liquidationPrice: 0,
+              stopLoss: cand.stopLoss,
+              takeProfit: cand.takeProfit,
+              entryOrderId: placed.orderId,
+              entryOrderStatus: placed.status,
+              stopLossVerified: false,
+              takeProfitVerified: false,
+              stopLossStatus: "EMERGENCY_CLOSED",
+              takeProfitStatus: "CANCELED",
+              lastAdjustmentAtMs: now,
+            };
+            await finalizeClosedPosition({
+              uid,
+              prev: emergencyPos,
+              binanceClient,
+              creds,
+              vault,
+              explicitExitPrice: placed.emergencyClosePrice || entryPx,
+              explicitOrderId: placed.emergencyCloseOrderId,
+              explicitReasonCode: "EMERGENCY",
+              nowMs: now,
+            });
+            cand.status = "REJECTED_RISK";
+            cand.rejectionReason = `Emergency Closed (${cand.symbol}): ${placed.emergencyReason || placed.bracketWarning}`;
+            runtime.lastActionSummary = cand.rejectionReason.slice(0, 260);
+            continue;
+          }
+
+          let initEvents = appendPositionEvent([], {
+            id: `ai-open-${placed.orderId}`,
+            positionKey: posKey,
+            symbol: cand.symbol,
+            eventType: "AI_TRADE_OPENED",
+            title: `AI ${posSide} Position Opened`,
+            detail: `Order ${placed.orderId} filled ${placed.executedQty} @ ${entryPx.toFixed(4)} (${candValidation.effectiveLeverage}x)`,
+            price: entryPx,
+            quantity: placed.executedQty,
+            orderId: placed.orderId,
+            createdAtMs: now,
+          });
+          if (placed.stopLossVerified && placed.stopLossOrderId) {
+            initEvents = appendPositionEvent(initEvents, {
+              id: `sl-placed-${placed.stopLossOrderId}`,
+              positionKey: posKey,
+              symbol: cand.symbol,
+              eventType: "SL_PLACED",
+              title: "Stop-Loss Verified",
+              detail: `STOP_MARKET ${placed.stopLossOrderId} @ ${cand.stopLoss.toFixed(4)}`,
+              price: cand.stopLoss,
+              orderId: placed.stopLossOrderId,
+              createdAtMs: now + 1,
+            });
+          }
+          if (placed.takeProfitVerified && placed.takeProfitOrderId) {
+            initEvents = appendPositionEvent(initEvents, {
+              id: `tp-placed-${placed.takeProfitOrderId}`,
+              positionKey: posKey,
+              symbol: cand.symbol,
+              eventType: "TP_PLACED",
+              title: "Take-Profit Verified",
+              detail: `TAKE_PROFIT_MARKET ${placed.takeProfitOrderId} @ ${cand.takeProfit.toFixed(4)}`,
+              price: cand.takeProfit,
+              orderId: placed.takeProfitOrderId,
+              createdAtMs: now + 2,
+            });
+          }
+
           const trackedPos: StoredTrackedPosition = {
-            key: `${cand.symbol}_${posSide}`,
+            key: legacyKey,
             symbol: cand.symbol,
             positionSide: posSide,
             leverage: candValidation.effectiveLeverage,
             mode,
+            environment: creds.environment,
+            origin: "AI",
+            marginType: (placed.effectiveMarginType === "CROSSED" ? "CROSSED" : "ISOLATED"),
             openedAtMs: now,
-            entryPrice: placed.avgFillPrice || cand.entryPrice,
-            lastMarkPrice: placed.avgFillPrice || cand.entryPrice,
+            entryPrice: entryPx,
+            lastMarkPrice: entryPx,
             quantity: placed.executedQty,
-            notionalUsdt: placed.cummulativeQuoteQty || candValidation.computedOrderNotionalUsdt,
-            initialMarginUsdt:
-              (placed.cummulativeQuoteQty || candValidation.computedOrderNotionalUsdt) /
-              candValidation.effectiveLeverage,
+            origQty: placed.origQty,
+            executedQty: placed.executedQty,
+            notionalUsdt: entryNotional,
+            initialMarginUsdt: marginUsed,
+            maintenanceMarginUsdt: Number((entryNotional * 0.005).toFixed(4)),
             lastUnrealizedPnlUsdt: 0,
+            entryFeeUsdt: placed.commissionTotal,
+            fundingFeeUsdt: 0,
             liquidationPrice: 0,
             stopLoss: cand.stopLoss,
             takeProfit: cand.takeProfit,
+            entryOrderId: placed.orderId,
+            entryOrderStatus: placed.status,
             stopLossOrderId: placed.stopLossOrderId,
             takeProfitOrderId: placed.takeProfitOrderId,
             stopLossVerified: Boolean(placed.stopLossVerified),
             takeProfitVerified: Boolean(placed.takeProfitVerified),
+            stopLossStatus: placed.stopLossStatus || (placed.stopLossVerified ? "VERIFIED" : "PENDING"),
+            takeProfitStatus: placed.takeProfitStatus || (placed.takeProfitVerified ? "VERIFIED" : "PENDING"),
+            trailingStopEnabled: config.keepTrackingEnabled,
             lastAdjustmentAtMs: now,
+            lastSyncAtMs: now,
+            events: initEvents,
           };
-          await vault.saveTrackedPositions(uid, [trackedPos, ...tracked.filter((t) => t.key !== trackedPos.key)]);
+          await vault.saveTrackedPositions(
+            uid,
+            [trackedPos, ...tracked.filter((t) => t.key !== trackedPos.key)],
+            creds.environment
+          );
           runtime.recentOrderTimestampsMs = {
             ...(runtime.recentOrderTimestampsMs || {}),
             [cand.symbol]: now,
           };
           runtime.openPositionsCount = openSymbols.length + 1;
           runtime.lastActionSummary = `Cron ${mode} #${cand.rank} ${posSide} ${candValidation.effectiveLeverage}x ${cand.symbol} (ID ${placed.orderId}) via ${modelUsed}`;
-          await vault.pushNotification(uid, {
-            id: `cron-ord-${placed.orderId}-${now}`,
-            category: "ORDER",
-            title: `Autonomous ${mode} ${posSide} ${candValidation.effectiveLeverage}x: ${cand.symbol}`,
-            body: `Rank #${cand.rank} | Fill ${(placed.avgFillPrice || cand.entryPrice).toFixed(4)} | Qty ${placed.executedQty} | SL=${placed.stopLossVerified ? "YES" : "NO"} TP=${placed.takeProfitVerified ? "YES" : "NO"}`,
-            symbol: cand.symbol,
-            createdAtMs: now,
-          });
+          await vault.pushNotification(
+            uid,
+            buildTradeNotification({
+              eventId: `ai-open-${placed.orderId}`,
+              eventType: "AI_TRADE_OPENED",
+              category: "ORDER",
+              title: `AI Trade Opened: ${cand.symbol} ${posSide} (${candValidation.effectiveLeverage}x)`,
+              summaryNote: `Rank #${cand.rank} | SL=${placed.stopLossVerified ? "VERIFIED" : "PENDING"} TP=${placed.takeProfitVerified ? "VERIFIED" : "PENDING"}`,
+              symbol: cand.symbol,
+              environment: creds.environment,
+              positionKey: posKey,
+              origin: "AI",
+              positionSide: posSide,
+              entryPrice: entryPx,
+              quantity: placed.executedQty,
+              leverage: candValidation.effectiveLeverage,
+              stopLoss: cand.stopLoss,
+              takeProfit: cand.takeProfit,
+              currentPnlUsdt: 0,
+              tradeStatus: placed.stopLossVerified ? "OPEN_PROTECTED" : placed.status,
+              createdAtMs: now,
+            })
+          );
           cand.status = "EXECUTED";
           executedCandidate = cand;
           break;
@@ -2111,29 +2011,87 @@ export default {
           takeProfit,
         });
 
-        const tracked = await vault.getTrackedPositions(uid);
+        const tracked = await vault.getTrackedPositions(uid, creds.environment);
         const key = `${symbol}_${positionSide}`;
-        const nextTracked = tracked.map((p) =>
-          p.key === key
-            ? {
-                ...p,
-                stopLoss: protection.stopLoss ?? p.stopLoss,
-                takeProfit: protection.takeProfit ?? p.takeProfit,
-                stopLossOrderId: protection.stopLossOrderId ?? p.stopLossOrderId,
-                takeProfitOrderId: protection.takeProfitOrderId ?? p.takeProfitOrderId,
-                stopLossVerified: protection.stopLossVerified || p.stopLossVerified,
-                takeProfitVerified: protection.takeProfitVerified || p.takeProfitVerified,
-                lastAdjustmentAtMs: Date.now(),
-              }
-            : p
-        );
-        await vault.saveTrackedPositions(uid, nextTracked);
+        const positionKey = buildPositionKey(creds.environment, symbol, positionSide);
+        const updNow = Date.now();
+        const nextTracked = tracked.map((p) => {
+          if (p.key !== key) return p;
+          let events = p.events || [];
+          if (protection.stopLossVerified && protection.stopLossOrderId) {
+            events = appendPositionEvent(events, {
+              id: `sl-upd-${protection.stopLossOrderId}`,
+              positionKey,
+              symbol,
+              eventType: "SL_PLACED",
+              title: "Stop-Loss Updated",
+              detail: `STOP_MARKET ${protection.stopLossOrderId} @ ${(protection.stopLoss ?? p.stopLoss).toFixed(4)}`,
+              price: protection.stopLoss ?? p.stopLoss,
+              orderId: protection.stopLossOrderId,
+              createdAtMs: updNow,
+            });
+          }
+          if (protection.takeProfitVerified && protection.takeProfitOrderId) {
+            events = appendPositionEvent(events, {
+              id: `tp-upd-${protection.takeProfitOrderId}`,
+              positionKey,
+              symbol,
+              eventType: "TP_PLACED",
+              title: "Take-Profit Updated",
+              detail: `TAKE_PROFIT_MARKET ${protection.takeProfitOrderId} @ ${(protection.takeProfit ?? p.takeProfit).toFixed(4)}`,
+              price: protection.takeProfit ?? p.takeProfit,
+              orderId: protection.takeProfitOrderId,
+              createdAtMs: updNow + 1,
+            });
+          }
+          return {
+            ...p,
+            stopLoss: protection.stopLoss ?? p.stopLoss,
+            takeProfit: protection.takeProfit ?? p.takeProfit,
+            stopLossOrderId: protection.stopLossOrderId ?? p.stopLossOrderId,
+            takeProfitOrderId: protection.takeProfitOrderId ?? p.takeProfitOrderId,
+            stopLossVerified: protection.stopLossVerified || p.stopLossVerified,
+            takeProfitVerified: protection.takeProfitVerified || p.takeProfitVerified,
+            stopLossStatus: protection.stopLossVerified ? "VERIFIED" : p.stopLossStatus,
+            takeProfitStatus: protection.takeProfitVerified ? "VERIFIED" : p.takeProfitStatus,
+            lastAdjustmentAtMs: updNow,
+            lastSyncAtMs: updNow,
+            events,
+          };
+        });
+        await vault.saveTrackedPositions(uid, nextTracked, creds.environment);
+        const updatedPos = nextTracked.find((p) => p.key === key);
+        if (updatedPos && (protection.stopLossVerified || protection.takeProfitVerified)) {
+          await vault.pushNotification(
+            uid,
+            buildTradeNotification({
+              eventId: `prot-upd-${positionKey}-${protection.stopLossOrderId || protection.takeProfitOrderId || updNow}`,
+              eventType: protection.stopLossVerified ? "SL_PLACED" : "TP_PLACED",
+              category: "ORDER",
+              title: `Protection Updated: ${symbol} ${positionSide}`,
+              summaryNote: "Exchange SL/TP brackets verified in openOrders",
+              symbol,
+              environment: creds.environment,
+              positionKey,
+              origin: updatedPos.origin || "MANUAL",
+              positionSide,
+              entryPrice: updatedPos.entryPrice,
+              quantity: updatedPos.quantity,
+              leverage: updatedPos.leverage,
+              stopLoss: updatedPos.stopLoss,
+              takeProfit: updatedPos.takeProfit,
+              currentPnlUsdt: updatedPos.lastUnrealizedPnlUsdt,
+              tradeStatus: "OPEN_PROTECTED",
+              createdAtMs: updNow,
+            })
+          );
+        }
         const diag = await vault.getDiagnosticExecutionState(uid);
         await vault.saveDiagnosticExecutionState({
           ...diag,
           stopLossVerified: protection.stopLossVerified || diag.stopLossVerified,
           takeProfitVerified: protection.takeProfitVerified || diag.takeProfitVerified,
-          lastOrderCheckAtMs: Date.now(),
+          lastOrderCheckAtMs: updNow,
         });
 
         return jsonResponse(request, env, 200, {
@@ -2234,6 +2192,13 @@ export default {
           return jsonResponse(request, env, 403, { error: "Binance key does not have USD-M Futures enabled." });
         }
 
+        const orderOrigin: TradeOrigin =
+          String(body.origin || "").toUpperCase() === "AI" ? "AI" : "MANUAL";
+        const emergencyCloseOnSlFailure =
+          body.emergencyCloseOnSlFailure !== undefined
+            ? body.emergencyCloseOnSlFailure !== false
+            : orderOrigin === "AI";
+
         try {
           const result = await binanceClient.placeFuturesOrder(creds.apiKey, creds.apiSecret, creds.environment, {
             symbol,
@@ -2249,6 +2214,8 @@ export default {
             marginType,
             reduceOnly,
             positionSide,
+            origin: orderOrigin,
+            emergencyCloseOnSlFailure,
           });
 
           const resolvedPosSide: "LONG" | "SHORT" =
@@ -2257,9 +2224,9 @@ export default {
               : "LONG";
           await vault.saveDiagnosticExecutionState({
             userId: uid,
-            orderExecutionReady: true,
-            stopLossVerified: Boolean(result.stopLossVerified || result.stopLossOrderId),
-            takeProfitVerified: Boolean(result.takeProfitVerified || result.takeProfitOrderId),
+            orderExecutionReady: !result.emergencyClosed,
+            stopLossVerified: Boolean(result.stopLossVerified || result.stopLossOrderId) && !result.emergencyClosed,
+            takeProfitVerified: Boolean(result.takeProfitVerified || result.takeProfitOrderId) && !result.emergencyClosed,
             lastOrderId: result.orderId,
             lastOrderSymbol: symbol,
             lastOrderCheckAtMs: Date.now(),
@@ -2267,68 +2234,191 @@ export default {
             lastErrorMessage: result.bracketWarning,
           });
 
-          const existingTracked = await vault.getTrackedPositions(uid);
+          const existingTracked = await vault.getTrackedPositions(uid, creds.environment);
           const posKey = `${symbol}_${resolvedPosSide}`;
-          if (reduceOnly) {
+          const unifiedPosKey = buildPositionKey(creds.environment, symbol, resolvedPosSide);
+          const ordNow = Date.now();
+          const execMode = creds.environment === "MAINNET" ? "LIVE" : "TESTNET";
+
+          if (result.emergencyClosed) {
+            const emergencyTracked: StoredTrackedPosition = {
+              key: posKey,
+              symbol,
+              positionSide: resolvedPosSide,
+              leverage,
+              mode: execMode,
+              environment: creds.environment,
+              origin: orderOrigin,
+              marginType,
+              openedAtMs: ordNow,
+              entryPrice: result.avgFillPrice || result.price || price || 0,
+              lastMarkPrice: result.emergencyClosePrice || result.avgFillPrice || price || 0,
+              quantity: result.executedQty,
+              origQty: result.origQty,
+              executedQty: result.executedQty,
+              notionalUsdt: result.cummulativeQuoteQty || notionalUsdt,
+              initialMarginUsdt: (result.cummulativeQuoteQty || notionalUsdt) / leverage,
+              lastUnrealizedPnlUsdt: 0,
+              entryFeeUsdt: result.commissionTotal,
+              liquidationPrice: 0,
+              stopLoss: stopLoss || 0,
+              takeProfit: takeProfit || 0,
+              entryOrderId: result.orderId,
+              entryOrderStatus: result.status,
+              stopLossVerified: false,
+              takeProfitVerified: false,
+              stopLossStatus: "EMERGENCY_CLOSED",
+              takeProfitStatus: "CANCELED",
+              lastAdjustmentAtMs: ordNow,
+            };
+            await finalizeClosedPosition({
+              uid,
+              prev: emergencyTracked,
+              binanceClient,
+              creds,
+              vault,
+              explicitExitPrice: result.emergencyClosePrice || result.avgFillPrice || price || 0,
+              explicitOrderId: result.emergencyCloseOrderId,
+              explicitReasonCode: "EMERGENCY",
+              nowMs: ordNow,
+            });
+            await vault.saveTrackedPositions(
+              uid,
+              existingTracked.filter((t) => t.key !== posKey),
+              creds.environment
+            );
+          } else if (reduceOnly) {
             const closingPos = existingTracked.find((t) => t.key === posKey || t.symbol === symbol);
             if (closingPos && result.executedQty > 0) {
-              const exitPx = result.avgFillPrice || result.price || closingPos.lastMarkPrice || closingPos.entryPrice;
-              const qty = Math.min(closingPos.quantity, result.executedQty);
-              const isShortClose = closingPos.positionSide === "SHORT";
-              const gross = closingPos.entryPrice > 0 && exitPx > 0
-                ? isShortClose
-                  ? (closingPos.entryPrice - exitPx) * qty
-                  : (exitPx - closingPos.entryPrice) * qty
-                : closingPos.lastUnrealizedPnlUsdt;
-              const fee = (closingPos.entryPrice + exitPx) * qty * 0.0004;
-              const netPnl = gross - fee;
-              const marginUsed = Math.max(0.01, closingPos.initialMarginUsdt);
-              const roePct = (netPnl / marginUsed) * 100;
-              const closedAt = Date.now();
-              await vault.saveClosedTrade(uid, {
-                id: `close-${result.orderId || symbol}-${closedAt}`,
-                symbol: closingPos.symbol,
-                positionSide: closingPos.positionSide,
-                mode: closingPos.mode,
-                leverage: closingPos.leverage,
-                quantity: qty,
-                entryPrice: closingPos.entryPrice,
-                exitPrice: exitPx,
-                grossPnlUsdt: Number(gross.toFixed(4)),
-                feeUsdt: Number(fee.toFixed(4)),
-                netPnlUsdt: Number(netPnl.toFixed(4)),
-                roePct: Number(roePct.toFixed(2)),
-                durationMs: Math.max(1000, closedAt - closingPos.openedAtMs),
-                closingReason: "Manual Futures Close",
-                openedAtMs: closingPos.openedAtMs,
-                closedAtMs: closedAt,
+              await finalizeClosedPosition({
+                uid,
+                prev: closingPos,
+                binanceClient,
+                creds,
+                vault,
+                explicitExitPrice: result.avgFillPrice || result.price || closingPos.lastMarkPrice || closingPos.entryPrice,
+                explicitOrderId: result.orderId,
+                explicitReasonCode: orderOrigin === "AI" ? "AI_EXIT" : "MANUAL",
+                nowMs: ordNow,
               });
             }
-            await vault.saveTrackedPositions(uid, existingTracked.filter((t) => t.key !== posKey));
+            await vault.saveTrackedPositions(
+              uid,
+              existingTracked.filter((t) => t.key !== posKey),
+              creds.environment
+            );
           } else if (result.executedQty > 0) {
+            const entryPx = result.avgFillPrice || result.price || price || 0;
+            const entryNotional = result.cummulativeQuoteQty || notionalUsdt;
+            let ordEvents = appendPositionEvent([], {
+              id: `open-${result.orderId}`,
+              positionKey: unifiedPosKey,
+              symbol,
+              eventType: orderOrigin === "AI" ? "AI_TRADE_OPENED" : "MANUAL_TRADE_DETECTED",
+              title: `${orderOrigin === "AI" ? "AI" : "Manual"} ${resolvedPosSide} Opened`,
+              detail: `Order ${result.orderId} (${result.status}) ${result.executedQty} @ ${entryPx.toFixed(4)} (${leverage}x)`,
+              price: entryPx,
+              quantity: result.executedQty,
+              orderId: result.orderId,
+              createdAtMs: ordNow,
+            });
+            if (result.stopLossVerified && result.stopLossOrderId) {
+              ordEvents = appendPositionEvent(ordEvents, {
+                id: `sl-ord-${result.stopLossOrderId}`,
+                positionKey: unifiedPosKey,
+                symbol,
+                eventType: "SL_PLACED",
+                title: "Stop-Loss Verified",
+                detail: `STOP_MARKET ${result.stopLossOrderId} @ ${(stopLoss || 0).toFixed(4)}`,
+                price: stopLoss,
+                orderId: result.stopLossOrderId,
+                createdAtMs: ordNow + 1,
+              });
+            }
+            if (result.takeProfitVerified && result.takeProfitOrderId) {
+              ordEvents = appendPositionEvent(ordEvents, {
+                id: `tp-ord-${result.takeProfitOrderId}`,
+                positionKey: unifiedPosKey,
+                symbol,
+                eventType: "TP_PLACED",
+                title: "Take-Profit Verified",
+                detail: `TAKE_PROFIT_MARKET ${result.takeProfitOrderId} @ ${(takeProfit || 0).toFixed(4)}`,
+                price: takeProfit,
+                orderId: result.takeProfitOrderId,
+                createdAtMs: ordNow + 2,
+              });
+            }
+
             const newTracked: StoredTrackedPosition = {
               key: posKey,
               symbol,
               positionSide: resolvedPosSide,
               leverage,
-              mode: creds.environment === "MAINNET" ? "LIVE" : "TESTNET",
-              openedAtMs: Date.now(),
-              entryPrice: result.avgFillPrice || result.price || price || 0,
-              lastMarkPrice: result.avgFillPrice || result.price || price || 0,
+              mode: execMode,
+              environment: creds.environment,
+              origin: orderOrigin,
+              marginType: result.effectiveMarginType === "CROSSED" ? "CROSSED" : "ISOLATED",
+              openedAtMs: ordNow,
+              entryPrice: entryPx,
+              lastMarkPrice: entryPx,
               quantity: result.executedQty,
-              notionalUsdt: result.cummulativeQuoteQty || notionalUsdt,
-              initialMarginUsdt: (result.cummulativeQuoteQty || notionalUsdt) / leverage,
+              origQty: result.origQty,
+              executedQty: result.executedQty,
+              notionalUsdt: entryNotional,
+              initialMarginUsdt: entryNotional / leverage,
+              maintenanceMarginUsdt: Number((entryNotional * 0.005).toFixed(4)),
               lastUnrealizedPnlUsdt: 0,
+              entryFeeUsdt: result.commissionTotal,
+              fundingFeeUsdt: 0,
               liquidationPrice: 0,
               stopLoss: stopLoss || 0,
               takeProfit: takeProfit || 0,
+              entryOrderId: result.orderId,
+              entryOrderStatus: result.status,
               stopLossOrderId: result.stopLossOrderId,
               takeProfitOrderId: result.takeProfitOrderId,
               stopLossVerified: Boolean(result.stopLossVerified),
               takeProfitVerified: Boolean(result.takeProfitVerified),
-              lastAdjustmentAtMs: Date.now(),
+              stopLossStatus: result.stopLossStatus || (result.stopLossVerified ? "VERIFIED" : stopLoss ? "PENDING" : "NONE"),
+              takeProfitStatus: result.takeProfitStatus || (result.takeProfitVerified ? "VERIFIED" : takeProfit ? "PENDING" : "NONE"),
+              trailingStopEnabled: orderOrigin === "AI",
+              lastAdjustmentAtMs: ordNow,
+              lastSyncAtMs: ordNow,
+              events: ordEvents,
             };
-            await vault.saveTrackedPositions(uid, [newTracked, ...existingTracked.filter((t) => t.key !== posKey)]);
+            await vault.saveTrackedPositions(
+              uid,
+              [newTracked, ...existingTracked.filter((t) => t.key !== posKey)],
+              creds.environment
+            );
+            await vault.pushNotification(
+              uid,
+              buildTradeNotification({
+                eventId: `open-${result.orderId}`,
+                eventType:
+                  result.status === "PARTIALLY_FILLED"
+                    ? "ENTRY_PARTIAL_FILL"
+                    : orderOrigin === "AI"
+                    ? "AI_TRADE_OPENED"
+                    : "MANUAL_TRADE_DETECTED",
+                category: "ORDER",
+                title: `${orderOrigin === "AI" ? "AI Trade Opened" : "Manual Trade Opened"}: ${symbol} ${resolvedPosSide}`,
+                summaryNote: `Order ${result.orderId} (${result.status}) | SL=${result.stopLossVerified ? "VERIFIED" : stopLoss ? "PENDING" : "NONE"}`,
+                symbol,
+                environment: creds.environment,
+                positionKey: unifiedPosKey,
+                origin: orderOrigin,
+                positionSide: resolvedPosSide,
+                entryPrice: entryPx,
+                quantity: result.executedQty,
+                leverage,
+                stopLoss: stopLoss || 0,
+                takeProfit: takeProfit || 0,
+                currentPnlUsdt: 0,
+                tradeStatus: result.status,
+                createdAtMs: ordNow,
+              })
+            );
           }
 
           return jsonResponse(request, env, 200, {
@@ -3595,6 +3685,129 @@ export default {
         });
       }
 
+      if (method === "GET" && path === "/api/binance/futures/all-orders") {
+        const creds = await vault.getCredentials(uid);
+        if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });
+        const symbol = validateSymbol(url.searchParams.get("symbol") || "BTCUSDT");
+        const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 40)));
+        const orders = await binanceClient.getFuturesAllOrders(
+          creds.apiKey,
+          creds.apiSecret,
+          creds.environment,
+          symbol,
+          limit
+        );
+        return jsonResponse(request, env, 200, { environment: creds.environment, orders });
+      }
+
+      if (method === "GET" && path === "/api/binance/futures/income") {
+        const creds = await vault.getCredentials(uid);
+        if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });
+        const symParam = url.searchParams.get("symbol");
+        const symbol = symParam ? validateSymbol(symParam) : undefined;
+        const incomeType = url.searchParams.get("incomeType") || undefined;
+        const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 50)));
+        const income = await binanceClient.getFuturesIncome(creds.apiKey, creds.apiSecret, creds.environment, {
+          symbol,
+          incomeType,
+          limit,
+        });
+        return jsonResponse(request, env, 200, { environment: creds.environment, income });
+      }
+
+      if (method === "POST" && path === "/api/binance/futures/listen-key") {
+        const creds = await vault.getCredentials(uid);
+        if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });
+        const listenKey = await binanceClient.createFuturesListenKey(creds.apiKey, creds.environment);
+        const wsBaseUrl =
+          creds.environment === "MAINNET"
+            ? "wss://fstream.binance.com/ws"
+            : "wss://stream.binancefuture.com/ws";
+        return jsonResponse(request, env, 200, {
+          environment: creds.environment,
+          listenKey,
+          wsUrl: `${wsBaseUrl}/${listenKey}`,
+        });
+      }
+
+      if (method === "PUT" && path === "/api/binance/futures/listen-key") {
+        const creds = await vault.getCredentials(uid);
+        if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });
+        const body = await readJsonBody(request);
+        const listenKey = typeof body.listenKey === "string" ? body.listenKey : undefined;
+        await binanceClient.keepAliveFuturesListenKey(creds.apiKey, creds.environment, listenKey);
+        return jsonResponse(request, env, 200, { ok: true, environment: creds.environment });
+      }
+
+      if (method === "DELETE" && path === "/api/binance/futures/listen-key") {
+        const creds = await vault.getCredentials(uid);
+        if (!creds) return jsonResponse(request, env, 404, { error: "No Binance credentials configured." });
+        const listenKey = url.searchParams.get("listenKey") || undefined;
+        await binanceClient.closeFuturesListenKey(creds.apiKey, creds.environment, listenKey);
+        return jsonResponse(request, env, 200, { ok: true, environment: creds.environment });
+      }
+
+      if (method === "GET" && path === "/api/v1/positions/unified") {
+        const envFilter = normalizeVaultEnv(url.searchParams.get("env"));
+        const syncNow = url.searchParams.get("sync") === "1" || url.searchParams.get("refresh") === "1";
+        const [cfg, creds] = await Promise.all([vault.getEngineConfig(uid), vault.getCredentials(uid)]);
+        const activeEnv = envFilter || normalizeVaultEnv(creds?.environment || cfg.tradingMode) || "TESTNET";
+        if (syncNow && creds && activeEnv !== "PAPER" && creds.environment === activeEnv) {
+          const mode: "LIVE" | "TESTNET" = activeEnv === "MAINNET" ? "LIVE" : "TESTNET";
+          await reconcileExchangePositions({
+            uid,
+            binanceClient,
+            vault,
+            creds,
+            mode,
+            keepTrackingAdjustments: false,
+          }).catch(() => []);
+        }
+        const [trackedPositions, closedTrades, pendingNotifications] = await Promise.all([
+          vault.getTrackedPositions(uid, activeEnv),
+          vault.getClosedTrades(uid, activeEnv),
+          vault.getNotifications(uid, activeEnv),
+        ]);
+        return jsonResponse(request, env, 200, {
+          environment: activeEnv,
+          trackedPositions,
+          closedTrades,
+          pendingNotifications,
+          serverTimestampMs: Date.now(),
+        });
+      }
+
+      if (method === "POST" && path === "/api/v1/positions/trailing") {
+        const body = await readJsonBody(request);
+        const symbol = validateSymbol(body.symbol);
+        const side: "LONG" | "SHORT" = String(body.positionSide || "").toUpperCase() === "SHORT" ? "SHORT" : "LONG";
+        const enabled = body.enabled !== false;
+        const envFilter = normalizeVaultEnv(String(body.environment || "")) || "TESTNET";
+        const tracked = await vault.getTrackedPositions(uid, envFilter);
+        const key = `${symbol}_${side}`;
+        const positionKey = buildPositionKey(envFilter, symbol, side);
+        const now = Date.now();
+        const next = tracked.map((p) =>
+          p.key === key
+            ? {
+                ...p,
+                trailingStopEnabled: enabled,
+                events: appendPositionEvent(p.events, {
+                  id: `trail-${positionKey}-${now}`,
+                  positionKey,
+                  symbol,
+                  eventType: "KEEP_TRACKING_UPDATE",
+                  title: enabled ? "Trailing Protection Enabled" : "Trailing Protection Paused",
+                  detail: `User set trailing protection=${enabled ? "ON" : "OFF"}`,
+                  createdAtMs: now,
+                }),
+              }
+            : p
+        );
+        await vault.saveTrackedPositions(uid, next, envFilter);
+        return jsonResponse(request, env, 200, { ok: true, key, trailingStopEnabled: enabled });
+      }
+
       if (method === "POST" && path === "/api/v1/engine/config") {
         const body = await readJsonBody(request);
         const existingCfg = await vault.getEngineConfig(uid);
@@ -3608,11 +3821,12 @@ export default {
       }
 
       if (method === "GET" && path === "/api/v1/engine/status") {
+        const envFilter = normalizeVaultEnv(url.searchParams.get("env"));
         const [runtime, config, trackedPositions, pendingNotifications, lastDiagnosticState] = await Promise.all([
           vault.getEngineRuntime(uid),
           vault.getEngineConfig(uid),
-          vault.getTrackedPositions(uid),
-          vault.getNotifications(uid),
+          vault.getTrackedPositions(uid, envFilter),
+          vault.getNotifications(uid, envFilter),
           vault.getDiagnosticExecutionState(uid),
         ]);
         return jsonResponse(request, env, 200, {
@@ -3628,7 +3842,8 @@ export default {
       if (method === "POST" && path === "/api/v1/notifications/ack") {
         const body = await readJsonBody(request);
         const ids = Array.isArray(body.ids) ? body.ids.map((i) => String(i)) : [];
-        const remaining = await vault.acknowledgeNotifications(uid, ids);
+        const envFilter = normalizeVaultEnv(typeof body.environment === "string" ? body.environment : undefined);
+        const remaining = await vault.acknowledgeNotifications(uid, ids, envFilter);
         return jsonResponse(request, env, 200, { acknowledged: ids.length, remainingCount: remaining.length });
       }
 

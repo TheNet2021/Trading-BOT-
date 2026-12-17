@@ -42,6 +42,21 @@ export interface DecryptedCredentials {
   source: "KV_ENCRYPTED" | "WORKER_SECRETS" | "MEMORY_EPHEMERAL";
 }
 
+export type VaultEnvPartition = BinanceEnvironment | "PAPER";
+
+export function normalizeVaultEnv(raw?: string | null): VaultEnvPartition | undefined {
+  const upper = (raw || "").trim().toUpperCase();
+  if (upper === "LIVE" || upper === "MAINNET") return "MAINNET";
+  if (upper === "TESTNET") return "TESTNET";
+  if (upper === "PAPER") return "PAPER";
+  return undefined;
+}
+
+const memoryTrackedPositionsEnv = new Map<string, StoredTrackedPosition[]>();
+const memoryNotificationsEnv = new Map<string, StoredNotificationEvent[]>();
+const memoryNotifSeenIds = new Map<string, string[]>();
+const memoryClosedTradesEnv = new Map<string, StoredClosedTradeRecord[]>();
+
 export class FreePlanStorageVault {
   constructor(private readonly env: WorkerEnv) {}
 
@@ -343,48 +358,226 @@ export class FreePlanStorageVault {
     }
   }
 
-  async getTrackedPositions(uid: string): Promise<StoredTrackedPosition[]> {
+  private async readTrackedRaw(key: string): Promise<StoredTrackedPosition[]> {
     if (this.env.NEMOTRADE_KV) {
-      return (await this.getJson<StoredTrackedPosition[]>(`tracked_pos:${uid}`)) || [];
+      return (await this.getJson<StoredTrackedPosition[]>(key)) || [];
     }
-    return memoryTrackedPositions.get(uid) || [];
+    return memoryTrackedPositionsEnv.get(key) || memoryTrackedPositions.get(key) || [];
   }
 
-  async saveTrackedPositions(uid: string, positions: StoredTrackedPosition[]): Promise<void> {
+  private async writeTrackedRaw(key: string, positions: StoredTrackedPosition[]): Promise<void> {
+    const sliced = positions.slice(0, 50);
     if (this.env.NEMOTRADE_KV) {
-      await this.putJson(`tracked_pos:${uid}`, positions.slice(0, 50));
+      await this.putJson(key, sliced);
     } else {
-      memoryTrackedPositions.set(uid, positions.slice(0, 50));
+      memoryTrackedPositionsEnv.set(key, sliced);
+      if (!key.includes(":TESTNET") && !key.includes(":MAINNET") && !key.includes(":PAPER")) {
+        memoryTrackedPositions.set(key, sliced);
+      }
     }
   }
 
-  async getNotifications(uid: string): Promise<StoredNotificationEvent[]> {
-    if (this.env.NEMOTRADE_KV) {
-      return (await this.getJson<StoredNotificationEvent[]>(`notifications:${uid}`)) || [];
+  async getTrackedPositions(uid: string, envFilter?: string): Promise<StoredTrackedPosition[]> {
+    const targetEnv = normalizeVaultEnv(envFilter);
+    const legacy = await this.readTrackedRaw(`tracked_pos:${uid}`);
+
+    if (targetEnv) {
+      const part = await this.readTrackedRaw(`tracked_pos:${uid}:${targetEnv}`);
+      const partNormalized = part.map((p) => ({
+        ...p,
+        environment: normalizeVaultEnv(p.environment || p.mode) || targetEnv,
+        origin: p.origin || "AI",
+      }));
+      const legacyMatching = legacy
+        .filter((p) => (normalizeVaultEnv(p.environment || p.mode) || "TESTNET") === targetEnv)
+        .map((p) => ({
+          ...p,
+          environment: normalizeVaultEnv(p.environment || p.mode) || targetEnv,
+          origin: p.origin || "AI",
+        }));
+      const byKey = new Map<string, StoredTrackedPosition>();
+      for (const item of legacyMatching) byKey.set(item.key, item);
+      for (const item of partNormalized) byKey.set(item.key, item);
+      return Array.from(byKey.values());
     }
-    return memoryNotifications.get(uid) || [];
+
+    const [testnet, mainnet, paper] = await Promise.all([
+      this.readTrackedRaw(`tracked_pos:${uid}:TESTNET`),
+      this.readTrackedRaw(`tracked_pos:${uid}:MAINNET`),
+      this.readTrackedRaw(`tracked_pos:${uid}:PAPER`),
+    ]);
+    const combined = [...testnet, ...mainnet, ...paper, ...legacy];
+    const dedup = new Map<string, StoredTrackedPosition>();
+    for (const p of combined) {
+      const pEnv = normalizeVaultEnv(p.environment || p.mode) || "TESTNET";
+      dedup.set(`${pEnv}:${p.key}`, { ...p, environment: pEnv, origin: p.origin || "AI" });
+    }
+    return Array.from(dedup.values());
   }
 
-  async pushNotification(uid: string, event: StoredNotificationEvent): Promise<void> {
-    const existing = await this.getNotifications(uid);
-    const next = [event, ...existing.filter((e) => e.id !== event.id)].slice(0, 50);
+  async saveTrackedPositions(
+    uid: string,
+    positions: StoredTrackedPosition[],
+    envFilter?: string
+  ): Promise<void> {
+    const targetEnv = normalizeVaultEnv(envFilter);
+    if (targetEnv) {
+      const normalized = positions.map((p) => ({
+        ...p,
+        environment: targetEnv,
+      }));
+      await this.writeTrackedRaw(`tracked_pos:${uid}:${targetEnv}`, normalized);
+      // Prune entries belonging to targetEnv from legacy bucket so cleared positions do not resurrect
+      const legacy = await this.readTrackedRaw(`tracked_pos:${uid}`);
+      const remainingLegacy = legacy.filter(
+        (p) => (normalizeVaultEnv(p.environment || p.mode) || "TESTNET") !== targetEnv
+      );
+      if (remainingLegacy.length !== legacy.length) {
+        await this.writeTrackedRaw(`tracked_pos:${uid}`, remainingLegacy);
+      }
+      return;
+    }
+
+    // Legacy caller without envFilter: partition by item env/mode cleanly
+    const byEnv: Record<VaultEnvPartition, StoredTrackedPosition[]> = {
+      TESTNET: [],
+      MAINNET: [],
+      PAPER: [],
+    };
+    for (const p of positions) {
+      const pEnv = normalizeVaultEnv(p.environment || p.mode) || "TESTNET";
+      byEnv[pEnv].push({ ...p, environment: pEnv });
+    }
+    if (positions.length === 0) {
+      await this.writeTrackedRaw(`tracked_pos:${uid}`, []);
+      await this.writeTrackedRaw(`tracked_pos:${uid}:TESTNET`, []);
+      await this.writeTrackedRaw(`tracked_pos:${uid}:MAINNET`, []);
+      await this.writeTrackedRaw(`tracked_pos:${uid}:PAPER`, []);
+      return;
+    }
+    await this.writeTrackedRaw(`tracked_pos:${uid}`, positions.slice(0, 50));
+    for (const envName of ["TESTNET", "MAINNET", "PAPER"] as VaultEnvPartition[]) {
+      if (byEnv[envName].length > 0) {
+        await this.writeTrackedRaw(`tracked_pos:${uid}:${envName}`, byEnv[envName]);
+      }
+    }
+  }
+
+  private async readNotificationsRaw(key: string): Promise<StoredNotificationEvent[]> {
     if (this.env.NEMOTRADE_KV) {
-      await this.putJson(`notifications:${uid}`, next);
+      return (await this.getJson<StoredNotificationEvent[]>(key)) || [];
+    }
+    return memoryNotificationsEnv.get(key) || memoryNotifications.get(key) || [];
+  }
+
+  private async writeNotificationsRaw(key: string, items: StoredNotificationEvent[]): Promise<void> {
+    const sliced = items.slice(0, 80);
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(key, sliced);
     } else {
-      memoryNotifications.set(uid, next);
+      memoryNotificationsEnv.set(key, sliced);
+      if (!key.includes(":TESTNET") && !key.includes(":MAINNET") && !key.includes(":PAPER")) {
+        memoryNotifications.set(key, sliced);
+      }
     }
   }
 
-  async acknowledgeNotifications(uid: string, ids: string[]): Promise<StoredNotificationEvent[]> {
+  async getNotifications(uid: string, envFilter?: string): Promise<StoredNotificationEvent[]> {
+    const targetEnv = normalizeVaultEnv(envFilter);
+    const legacy = await this.readNotificationsRaw(`notifications:${uid}`);
+    if (targetEnv) {
+      const part = await this.readNotificationsRaw(`notifications:${uid}:${targetEnv}`);
+      const merged = [...part, ...legacy.filter((e) => !e.environment || normalizeVaultEnv(e.environment) === targetEnv)];
+      const seen = new Set<string>();
+      const out: StoredNotificationEvent[] = [];
+      for (const n of merged.sort((a, b) => b.createdAtMs - a.createdAtMs)) {
+        const key = n.eventId || n.id;
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push(n);
+        }
+      }
+      return out.slice(0, 80);
+    }
+    const [t, m, p] = await Promise.all([
+      this.readNotificationsRaw(`notifications:${uid}:TESTNET`),
+      this.readNotificationsRaw(`notifications:${uid}:MAINNET`),
+      this.readNotificationsRaw(`notifications:${uid}:PAPER`),
+    ]);
+    const all = [...t, ...m, ...p, ...legacy].sort((a, b) => b.createdAtMs - a.createdAtMs);
+    const seen = new Set<string>();
+    const out: StoredNotificationEvent[] = [];
+    for (const n of all) {
+      const key = n.eventId || n.id;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(n);
+      }
+    }
+    return out.slice(0, 80);
+  }
+
+  async pushNotification(uid: string, event: StoredNotificationEvent): Promise<boolean> {
+    const targetEnv =
+      normalizeVaultEnv(event.environment || event.tradeClose?.mode) || "TESTNET";
+    const dedupKey = event.eventId || event.id;
+    const seenStoreKey = `notif_seen:${uid}:${targetEnv}`;
+    const seenIds = this.env.NEMOTRADE_KV
+      ? (await this.getJson<string[]>(seenStoreKey)) || []
+      : memoryNotifSeenIds.get(seenStoreKey) || [];
+    if (seenIds.includes(dedupKey)) {
+      return false;
+    }
+
+    const enriched: StoredNotificationEvent = {
+      ...event,
+      eventId: dedupKey,
+      environment: event.environment || targetEnv,
+    };
+    const partKey = `notifications:${uid}:${targetEnv}`;
+    const existing = await this.readNotificationsRaw(partKey);
+    const next = [enriched, ...existing.filter((e) => (e.eventId || e.id) !== dedupKey)].slice(0, 80);
+    await this.writeNotificationsRaw(partKey, next);
+
+    // Keep legacy key synced for compatibility with single-bucket queries
+    const legacy = await this.readNotificationsRaw(`notifications:${uid}`);
+    await this.writeNotificationsRaw(
+      `notifications:${uid}`,
+      [enriched, ...legacy.filter((e) => (e.eventId || e.id) !== dedupKey)].slice(0, 80)
+    );
+
+    const nextSeen = [dedupKey, ...seenIds].slice(0, 250);
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(seenStoreKey, nextSeen);
+    } else {
+      memoryNotifSeenIds.set(seenStoreKey, nextSeen);
+    }
+    return true;
+  }
+
+  async acknowledgeNotifications(
+    uid: string,
+    ids: string[],
+    envFilter?: string
+  ): Promise<StoredNotificationEvent[]> {
     const idSet = new Set(ids);
-    const existing = await this.getNotifications(uid);
-    const remaining = ids.length === 0 ? [] : existing.filter((e) => !idSet.has(e.id));
-    if (this.env.NEMOTRADE_KV) {
-      await this.putJson(`notifications:${uid}`, remaining);
-    } else {
-      memoryNotifications.set(uid, remaining);
+    const targetEnv = normalizeVaultEnv(envFilter);
+    const envsToClean: VaultEnvPartition[] = targetEnv ? [targetEnv] : ["TESTNET", "MAINNET", "PAPER"];
+    for (const envName of envsToClean) {
+      const partKey = `notifications:${uid}:${envName}`;
+      const existing = await this.readNotificationsRaw(partKey);
+      const remaining = ids.length === 0 ? [] : existing.filter((e) => !idSet.has(e.id) && !idSet.has(e.eventId || ""));
+      await this.writeNotificationsRaw(partKey, remaining);
     }
-    return remaining;
+    const legacy = await this.readNotificationsRaw(`notifications:${uid}`);
+    const remainingLegacy =
+      ids.length === 0
+        ? targetEnv
+          ? legacy.filter((e) => e.environment && normalizeVaultEnv(e.environment) !== targetEnv)
+          : []
+        : legacy.filter((e) => !idSet.has(e.id) && !idSet.has(e.eventId || ""));
+    await this.writeNotificationsRaw(`notifications:${uid}`, remainingLegacy);
+    return this.getNotifications(uid, targetEnv);
   }
 
   async getDiagnosticExecutionState(uid: string): Promise<StoredDiagnosticExecutionState> {
@@ -412,23 +605,70 @@ export class FreePlanStorageVault {
     }
   }
 
-  async getClosedTrades(uid: string): Promise<StoredClosedTradeRecord[]> {
+  private async readClosedTradesRaw(key: string): Promise<StoredClosedTradeRecord[]> {
     if (this.env.NEMOTRADE_KV) {
-      return (await this.getJson<StoredClosedTradeRecord[]>(`perf_trades:${uid}`)) || [];
+      return (await this.getJson<StoredClosedTradeRecord[]>(key)) || [];
     }
-    return memoryClosedTrades.get(uid) || [];
+    return memoryClosedTradesEnv.get(key) || memoryClosedTrades.get(key) || [];
+  }
+
+  private async writeClosedTradesRaw(key: string, records: StoredClosedTradeRecord[]): Promise<void> {
+    const sliced = records.slice(0, 200);
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(key, sliced);
+    } else {
+      memoryClosedTradesEnv.set(key, sliced);
+      if (!key.includes(":TESTNET") && !key.includes(":MAINNET") && !key.includes(":PAPER")) {
+        memoryClosedTrades.set(key, sliced);
+      }
+    }
+  }
+
+  async getClosedTrades(uid: string, envFilter?: string): Promise<StoredClosedTradeRecord[]> {
+    const targetEnv = normalizeVaultEnv(envFilter);
+    const legacy = await this.readClosedTradesRaw(`perf_trades:${uid}`);
+    if (targetEnv) {
+      const part = await this.readClosedTradesRaw(`perf_trades:${uid}:${targetEnv}`);
+      const legacyMatching = legacy.filter(
+        (t) => (normalizeVaultEnv(t.environment || t.mode) || "TESTNET") === targetEnv
+      );
+      const byId = new Map<string, StoredClosedTradeRecord>();
+      for (const t of [...legacyMatching, ...part]) {
+        byId.set(t.id, { ...t, environment: normalizeVaultEnv(t.environment || t.mode) || targetEnv });
+      }
+      return Array.from(byId.values()).sort((a, b) => b.closedAtMs - a.closedAtMs).slice(0, 200);
+    }
+    const [t, m, p] = await Promise.all([
+      this.readClosedTradesRaw(`perf_trades:${uid}:TESTNET`),
+      this.readClosedTradesRaw(`perf_trades:${uid}:MAINNET`),
+      this.readClosedTradesRaw(`perf_trades:${uid}:PAPER`),
+    ]);
+    const byId = new Map<string, StoredClosedTradeRecord>();
+    for (const rec of [...legacy, ...t, ...m, ...p]) {
+      byId.set(rec.id, rec);
+    }
+    return Array.from(byId.values()).sort((a, b) => b.closedAtMs - a.closedAtMs).slice(0, 200);
   }
 
   async saveClosedTrade(uid: string, record: StoredClosedTradeRecord): Promise<void> {
-    const existing = await this.getClosedTrades(uid);
-    const deduped = [record, ...existing.filter((t) => t.id !== record.id)]
+    const targetEnv = normalizeVaultEnv(record.environment || record.mode) || "TESTNET";
+    const enriched: StoredClosedTradeRecord = {
+      ...record,
+      environment: targetEnv,
+      origin: record.origin || "AI",
+    };
+    const partKey = `perf_trades:${uid}:${targetEnv}`;
+    const existingPart = await this.readClosedTradesRaw(partKey);
+    const dedupedPart = [enriched, ...existingPart.filter((t) => t.id !== enriched.id)]
       .sort((a, b) => b.closedAtMs - a.closedAtMs)
       .slice(0, 200);
-    if (this.env.NEMOTRADE_KV) {
-      await this.putJson(`perf_trades:${uid}`, deduped);
-    } else {
-      memoryClosedTrades.set(uid, deduped);
-    }
+    await this.writeClosedTradesRaw(partKey, dedupedPart);
+
+    const existingLegacy = await this.readClosedTradesRaw(`perf_trades:${uid}`);
+    const dedupedLegacy = [enriched, ...existingLegacy.filter((t) => t.id !== enriched.id)]
+      .sort((a, b) => b.closedAtMs - a.closedAtMs)
+      .slice(0, 200);
+    await this.writeClosedTradesRaw(`perf_trades:${uid}`, dedupedLegacy);
   }
 
   private buildEmptyAiTelemetry(uid: string): StoredAiGatewayTelemetry {

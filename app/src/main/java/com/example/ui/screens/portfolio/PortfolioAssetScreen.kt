@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -52,6 +53,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CachedTickerEntity
+import com.example.data.local.ClosedTradeReportEntity
+import com.example.data.local.UnifiedPositionEntity
 import com.example.data.model.BinanceStatus
 import com.example.data.model.EngineState
 import com.example.data.model.SpotPosition
@@ -61,6 +64,10 @@ import com.example.data.remote.BinanceBalanceDto
 import com.example.data.remote.BinanceFuturesAccountResponse
 import com.example.data.remote.BinanceFuturesPositionDto
 import com.example.domain.AppStrings
+import com.example.domain.ProtectionStatus
+import com.example.domain.StreamConnectionState
+import com.example.domain.TradeOrigin
+import com.example.domain.UnifiedTradeMath
 import com.example.domain.formatCryptoPrice
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GlowHeroCard
@@ -109,28 +116,169 @@ fun PortfolioAssetScreen(
   isBusy: Boolean,
   strings: AppStrings,
   futuresAccount: BinanceFuturesAccountResponse? = null,
+  unifiedPositions: List<UnifiedPositionEntity> = emptyList(),
+  closedReports: List<ClosedTradeReportEntity> = emptyList(),
+  userDataStreamState: StreamConnectionState = StreamConnectionState.DISCONNECTED,
   onSyncBalances: () -> Unit,
   onOpenBinanceSetup: () -> Unit,
   onOpenTradeTerminal: () -> Unit,
   onOpenHistory: () -> Unit,
   onOpenPerformance: () -> Unit = {},
   onClosePosition: (SpotPosition) -> Unit,
-  onCloseLiveFuturesPosition: (BinanceFuturesPositionDto) -> Unit = {}
+  onCloseLiveFuturesPosition: (BinanceFuturesPositionDto) -> Unit = {},
+  onOpenTradeDetail: (positionKey: String) -> Unit = {},
+  onCloseUnifiedPosition: ((UnifiedPositionEntity) -> Unit)? = null
 ) {
   var viewTab by remember { mutableStateOf("OVERVIEW") }
+  var pendingClosePos by remember { mutableStateOf<UnifiedPositionEntity?>(null) }
   val openPos = remember(positions) { positions.filter { it.status == "OPEN" } }
   val liveFutPos = remember(futuresAccount) {
     futuresAccount?.positions?.filter { kotlin.math.abs(it.positionAmt) > 0.0 } ?: emptyList()
   }
+  val activeEnv = remember(tradingConfig.tradingMode, binanceStatus.connected, binanceStatus.environment) {
+    when {
+      tradingConfig.tradingMode.equals("PAPER", true) -> "PAPER"
+      binanceStatus.connected -> UnifiedTradeMath.normalizeEnv(binanceStatus.environment)
+      else -> UnifiedTradeMath.normalizeEnv(tradingConfig.tradingMode)
+    }
+  }
+  val displayUnifiedPositions = remember(unifiedPositions, liveFutPos, openPos, activeEnv, tradingConfig.tradingMode) {
+    if (unifiedPositions.isNotEmpty()) {
+      unifiedPositions
+    } else if (activeEnv == "PAPER") {
+      openPos.map { p ->
+        UnifiedPositionEntity(
+          positionKey = UnifiedTradeMath.positionKey("PAPER", p.symbol, p.positionSide),
+          environment = "PAPER",
+          mode = "PAPER",
+          origin = TradeOrigin.MANUAL.name,
+          symbol = p.symbol,
+          positionSide = p.positionSide,
+          leverage = p.leverage.toInt().coerceAtLeast(1),
+          marginType = "ISOLATED",
+          openedAtMs = p.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+          entryPrice = p.entryPrice,
+          markPrice = p.currentPrice.takeIf { it > 0.0 } ?: p.entryPrice,
+          quantity = p.quantity,
+          origQty = p.quantity,
+          executedQty = p.quantity,
+          notionalUsdt = p.notionalUsdt,
+          initialMarginUsdt = p.effectiveMarginUsdt(),
+          maintenanceMarginUsdt = 0.0,
+          unrealizedPnlUsdt = p.unrealizedPnlUsdt,
+          realizedPnlUsdt = 0.0,
+          entryFeeUsdt = p.notionalUsdt * 0.0004,
+          exitFeeUsdt = 0.0,
+          fundingFeeUsdt = 0.0,
+          liquidationPrice = 0.0,
+          stopLoss = p.stopLoss,
+          takeProfit = p.takeProfit,
+          entryOrderId = p.id,
+          entryOrderStatus = "FILLED",
+          stopLossOrderId = "",
+          takeProfitOrderId = "",
+          stopLossVerified = p.stopLoss > 0.0,
+          takeProfitVerified = p.takeProfit > 0.0,
+          stopLossStatus = if (p.stopLoss > 0.0) ProtectionStatus.VERIFIED.name else ProtectionStatus.NONE.name,
+          takeProfitStatus = if (p.takeProfit > 0.0) ProtectionStatus.VERIFIED.name else ProtectionStatus.NONE.name,
+          trailingStopEnabled = true,
+          status = "OPEN",
+          lastSyncAtMs = System.currentTimeMillis()
+        )
+      }
+    } else {
+      liveFutPos.map { fp ->
+        val side = if (fp.positionSide.equals("SHORT", true) || fp.positionAmt < 0.0) "SHORT" else "LONG"
+        val qty = kotlin.math.abs(fp.positionAmt)
+        val notional = kotlin.math.abs(fp.notional).takeIf { it > 0.0 } ?: (qty * fp.markPrice)
+        val lev = fp.leverage.coerceAtLeast(1)
+        val margin = fp.isolatedMargin.takeIf { it > 0.0 } ?: (notional / lev.toDouble())
+        UnifiedPositionEntity(
+          positionKey = UnifiedTradeMath.positionKey(activeEnv, fp.symbol, side),
+          environment = activeEnv,
+          mode = UnifiedTradeMath.normalizeMode(activeEnv),
+          origin = TradeOrigin.MANUAL.name,
+          symbol = fp.symbol,
+          positionSide = side,
+          leverage = lev,
+          marginType = fp.marginType.ifBlank { "ISOLATED" },
+          openedAtMs = System.currentTimeMillis(),
+          entryPrice = fp.entryPrice,
+          markPrice = fp.markPrice,
+          quantity = qty,
+          origQty = qty,
+          executedQty = qty,
+          notionalUsdt = notional,
+          initialMarginUsdt = margin,
+          maintenanceMarginUsdt = fp.maintMargin,
+          unrealizedPnlUsdt = fp.unrealizedProfit,
+          realizedPnlUsdt = 0.0,
+          entryFeeUsdt = notional * 0.0004,
+          exitFeeUsdt = 0.0,
+          fundingFeeUsdt = 0.0,
+          liquidationPrice = fp.liquidationPrice,
+          stopLoss = 0.0,
+          takeProfit = 0.0,
+          entryOrderId = "",
+          entryOrderStatus = "OPEN",
+          stopLossOrderId = "",
+          takeProfitOrderId = "",
+          stopLossVerified = false,
+          takeProfitVerified = false,
+          stopLossStatus = ProtectionStatus.NONE.name,
+          takeProfitStatus = ProtectionStatus.NONE.name,
+          trailingStopEnabled = true,
+          status = "OPEN",
+          lastSyncAtMs = System.currentTimeMillis()
+        )
+      }
+    }
+  }
   val tickerMap = remember(tickers) { tickers.associateBy { it.symbol.uppercase() } }
   val paperUnrealizedPnl = remember(openPos) { openPos.sumOf { it.unrealizedPnlUsdt } }
   val liveFuturesUnrealized = futuresAccount?.totalUnrealizedProfit ?: 0.0
-  val unrealizedPnl = if (binanceStatus.connected && liveFutPos.isNotEmpty()) liveFuturesUnrealized else paperUnrealizedPnl
+  val unrealizedPnl = when {
+    displayUnifiedPositions.isNotEmpty() -> displayUnifiedPositions.sumOf { it.unrealizedPnlUsdt }
+    binanceStatus.connected && liveFutPos.isNotEmpty() -> liveFuturesUnrealized
+    else -> paperUnrealizedPnl
+  }
   val realizedPnl = engineState.totalRealizedPnlUsdt
 
   val totalValue = remember(binanceStatus.connected, realBinanceEquityUsdt, tradingConfig.allocatedCapitalUsdt, unrealizedPnl) {
     if (binanceStatus.connected && realBinanceEquityUsdt > 0.0) realBinanceEquityUsdt
     else tradingConfig.allocatedCapitalUsdt + unrealizedPnl
+  }
+
+  pendingClosePos?.let { target ->
+    AlertDialog(
+      onDismissRequest = { pendingClosePos = null },
+      title = { Text("Close ${target.symbol} ${target.positionSide}?", fontWeight = FontWeight.Bold) },
+      text = {
+        Text(
+          "Submit reduce-only MARKET close for ${"%.4f".format(target.quantity)} ${target.symbol} (${target.environment}) and record a Closed Trade Report."
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            pendingClosePos = null
+            if (onCloseUnifiedPosition != null) {
+              onCloseUnifiedPosition(target)
+            } else if (target.mode == "PAPER") {
+              openPos.firstOrNull { it.symbol == target.symbol && it.positionSide == target.positionSide }?.let(onClosePosition)
+            } else {
+              liveFutPos.firstOrNull { it.symbol == target.symbol }?.let(onCloseLiveFuturesPosition)
+            }
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = LossCrimson)
+        ) {
+          Text("Confirm Close")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingClosePos = null }) { Text("Cancel") }
+      }
+    )
   }
 
   val palette = remember {
@@ -318,7 +466,11 @@ fun PortfolioAssetScreen(
 
     item {
       SegmentedTabRow(
-        options = listOf("OVERVIEW" to "Margin Allocation", "POSITIONS" to "Positions (${openPos.size + liveFutPos.size})", "PNL" to "Performance"),
+        options = listOf(
+          "OVERVIEW" to "Margin Allocation",
+          "POSITIONS" to "Positions (${displayUnifiedPositions.size})",
+          "PNL" to "Performance"
+        ),
         selectedKey = viewTab,
         onSelect = { viewTab = it }
       )
@@ -428,102 +580,38 @@ fun PortfolioAssetScreen(
       }
 
       "POSITIONS" -> {
-        if (openPos.isEmpty() && liveFutPos.isEmpty()) {
+        if (displayUnifiedPositions.isEmpty()) {
           item {
             EmptyStatePanel(
               title = "No Open Futures Positions",
-              subtitle = "Execute a LONG or SHORT Futures order in Trade Terminal or start the Autonomous AI Agent.",
+              subtitle = "AI and Manual trades appear here under one unified live monitor as soon as opened.",
               actionLabel = "Open Futures Terminal",
               onAction = onOpenTradeTerminal
             )
           }
         } else {
-          items(liveFutPos, key = { "live_${it.symbol}_${it.positionSide}" }) { fp ->
-            val pnlPos = fp.unrealizedProfit >= 0
-            TerminalCard(borderColor = if (pnlPos) ProfitEmerald.copy(alpha = 0.45f) else LossCrimson.copy(alpha = 0.45f)) {
-              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column {
-                  Text("${fp.symbol} (${fp.positionSide} ${fp.leverage}x)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                  Text("Amt ${"%.4f".format(fp.positionAmt)} • ${fp.marginType}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                }
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                  StatusPill(
-                    text = "${if (pnlPos) "+" else ""}${"%.2f".format(fp.unrealizedProfit)} USDT",
-                    color = if (pnlPos) ProfitEmerald else LossCrimson
-                  )
-                  Text(
-                    "ROE ${if (fp.roePct >= 0) "+" else ""}${"%.2f".format(fp.roePct)}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (fp.roePct >= 0) ProfitEmerald else LossCrimson,
-                    fontWeight = FontWeight.SemiBold
-                  )
-                }
-              }
-              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Entry: ${formatCryptoPrice(fp.entryPrice)}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                PriceFlashText(fp.markPrice, "Mark: ${formatCryptoPrice(fp.markPrice)}", style = MaterialTheme.typography.bodyMedium)
-              }
-              if (fp.liquidationPrice > 0.0) {
-                MetricKeyValueRow("Est. Liquidation Price", formatCryptoPrice(fp.liquidationPrice), LossCrimson)
-              }
-              OutlinedButton(
-                onClick = { onCloseLiveFuturesPosition(fp) },
-                enabled = !isBusy,
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("close_live_futures_${fp.symbol}"),
-                shape = RoundedCornerShape(12.dp)
-              ) {
-                Icon(Icons.Default.Close, contentDescription = "Close Futures Position", tint = WarningAmber)
-                Spacer(Modifier.width(6.dp))
-                Text("Close Futures @ Market", color = WarningAmber, fontWeight = FontWeight.Bold)
-              }
-            }
+          items(displayUnifiedPositions, key = { it.positionKey }) { upos ->
+            UnifiedPositionCard(
+              pos = upos,
+              streamState = userDataStreamState,
+              isBusy = isBusy,
+              onOpenDetail = { onOpenTradeDetail(upos.positionKey) },
+              onQuickClose = { pendingClosePos = upos }
+            )
           }
-          items(openPos, key = { it.id }) { pos ->
-            val pnlPos = pos.unrealizedPnlUsdt >= 0
-            val margin = pos.effectiveMarginUsdt().coerceAtLeast(0.01)
-            val roePct = (pos.unrealizedPnlUsdt / margin) * 100.0
-            TerminalCard(borderColor = if (pnlPos) ProfitEmerald.copy(alpha = 0.45f) else LossCrimson.copy(alpha = 0.45f)) {
-              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column {
-                  val badge = "FUT ${pos.positionSide} ${pos.leverage}x"
-                  Text("${pos.symbol} ($badge • ${pos.mode})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                  Text(
-                    "Qty ${"%.5f".format(pos.quantity)} • Margin $${"%.2f".format(pos.effectiveMarginUsdt())}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted
-                  )
-                }
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                  StatusPill(
-                    text = "${if (pnlPos) "+" else ""}${"%.2f".format(pos.unrealizedPnlUsdt)} USDT",
-                    color = if (pnlPos) ProfitEmerald else LossCrimson
-                  )
-                  Text(
-                    "ROE ${if (roePct >= 0) "+" else ""}${"%.1f".format(roePct)}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (roePct >= 0) ProfitEmerald else LossCrimson,
-                    fontWeight = FontWeight.SemiBold
-                  )
-                }
-              }
-              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Entry: ${formatCryptoPrice(pos.entryPrice)}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                PriceFlashText(pos.currentPrice, "Mark: ${formatCryptoPrice(pos.currentPrice)}", style = MaterialTheme.typography.bodyMedium)
-              }
-              MetricKeyValueRow("Stop-Loss / Take-Profit", "${formatCryptoPrice(pos.stopLoss)} / ${formatCryptoPrice(pos.takeProfit)}", ElectricBlue)
-              if (pos.mode == "PAPER") {
-                OutlinedButton(
-                  onClick = { onClosePosition(pos) },
-                  enabled = !isBusy,
-                  modifier = Modifier.fillMaxWidth().height(48.dp).testTag("close_pos_${pos.symbol}"),
-                  shape = RoundedCornerShape(12.dp)
-                ) {
-                  Icon(Icons.Default.Close, contentDescription = "Close", tint = WarningAmber)
-                  Spacer(Modifier.width(6.dp))
-                  Text("Close Position @ Market", color = WarningAmber, fontWeight = FontWeight.Bold)
-                }
-              }
-            }
+        }
+        if (closedReports.isNotEmpty()) {
+          item {
+            SectionHeaderRow(
+              title = "Closed Trade Reports",
+              subtitle = "${closedReports.size} reconciled closures in $activeEnv"
+            )
+          }
+          items(closedReports.take(20), key = { it.id }) { report ->
+            ClosedReportSummaryCard(
+              report = report,
+              onOpenDetail = { onOpenTradeDetail(report.positionKey) }
+            )
           }
         }
       }

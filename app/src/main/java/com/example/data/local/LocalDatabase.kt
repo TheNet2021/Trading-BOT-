@@ -8,12 +8,14 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
@@ -30,7 +32,10 @@ data class CachedTickerEntity(
   val updatedAtMs: Long
 )
 
-@Entity(tableName = "app_notifications")
+@Entity(
+  tableName = "app_notifications",
+  indices = [Index(value = ["eventId"])]
+)
 data class AppNotificationEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0L,
   val category: String,
@@ -38,7 +43,117 @@ data class AppNotificationEntity(
   val body: String,
   val symbol: String,
   val createdAtMs: Long,
-  val isRead: Boolean = false
+  val isRead: Boolean = false,
+  val eventId: String = "",
+  val environment: String = "",
+  val positionKey: String = "",
+  val origin: String = "",
+  val positionSide: String = "",
+  val entryPrice: Double = 0.0,
+  val quantity: Double = 0.0,
+  val leverage: Int = 1,
+  val stopLoss: Double = 0.0,
+  val takeProfit: Double = 0.0,
+  val currentPnlUsdt: Double = 0.0,
+  val tradeStatus: String = "",
+  val urgent: Boolean = false
+)
+
+@Entity(
+  tableName = "unified_positions",
+  indices = [Index(value = ["environment", "status"])]
+)
+data class UnifiedPositionEntity(
+  @PrimaryKey val positionKey: String,
+  val environment: String,
+  val mode: String,
+  val origin: String,
+  val symbol: String,
+  val positionSide: String,
+  val leverage: Int,
+  val marginType: String,
+  val openedAtMs: Long,
+  val entryPrice: Double,
+  val markPrice: Double,
+  val quantity: Double,
+  val origQty: Double,
+  val executedQty: Double,
+  val notionalUsdt: Double,
+  val initialMarginUsdt: Double,
+  val maintenanceMarginUsdt: Double,
+  val unrealizedPnlUsdt: Double,
+  val realizedPnlUsdt: Double,
+  val entryFeeUsdt: Double,
+  val exitFeeUsdt: Double,
+  val fundingFeeUsdt: Double,
+  val liquidationPrice: Double,
+  val stopLoss: Double,
+  val takeProfit: Double,
+  val entryOrderId: String,
+  val entryOrderStatus: String,
+  val stopLossOrderId: String,
+  val takeProfitOrderId: String,
+  val stopLossVerified: Boolean,
+  val takeProfitVerified: Boolean,
+  val stopLossStatus: String,
+  val takeProfitStatus: String,
+  val trailingStopEnabled: Boolean,
+  val status: String,
+  val lastSyncAtMs: Long
+) {
+  fun netPnlAfterFeesUsdt(): Double = unrealizedPnlUsdt + realizedPnlUsdt - entryFeeUsdt - exitFeeUsdt + fundingFeeUsdt
+}
+
+@Entity(
+  tableName = "closed_trade_reports",
+  indices = [Index(value = ["environment", "closedAtMs"])]
+)
+data class ClosedTradeReportEntity(
+  @PrimaryKey val id: String,
+  val positionKey: String,
+  val environment: String,
+  val mode: String,
+  val origin: String,
+  val symbol: String,
+  val positionSide: String,
+  val leverage: Int,
+  val quantity: Double,
+  val entryPrice: Double,
+  val exitPrice: Double,
+  val grossPnlUsdt: Double,
+  val entryFeeUsdt: Double,
+  val exitFeeUsdt: Double,
+  val fundingFeeUsdt: Double,
+  val totalFeesUsdt: Double,
+  val netPnlUsdt: Double,
+  val roePct: Double,
+  val durationMs: Long,
+  val closingReason: String,
+  val closingReasonCode: String,
+  val entryOrderId: String,
+  val exitOrderId: String,
+  val stopLoss: Double,
+  val takeProfit: Double,
+  val openedAtMs: Long,
+  val closedAtMs: Long
+)
+
+@Entity(
+  tableName = "trade_execution_events",
+  indices = [Index(value = ["positionKey", "createdAtMs"])]
+)
+data class TradeExecutionEventEntity(
+  @PrimaryKey val id: String,
+  val positionKey: String,
+  val environment: String,
+  val symbol: String,
+  val eventType: String,
+  val title: String,
+  val detail: String,
+  val price: Double,
+  val quantity: Double,
+  val orderId: String,
+  val createdAtMs: Long
 )
 
 @Dao
@@ -52,11 +167,26 @@ interface CachedTickerDao {
 
 @Dao
 interface AppNotificationDao {
-  @Query("SELECT * FROM app_notifications ORDER BY createdAtMs DESC LIMIT 100")
+  @Query("SELECT * FROM app_notifications ORDER BY createdAtMs DESC LIMIT 200")
   fun observeAll(): Flow<List<AppNotificationEntity>>
+
+  @Query("SELECT * FROM app_notifications WHERE (environment = '' OR environment = :env) ORDER BY createdAtMs DESC LIMIT 200")
+  fun observeByEnvironment(env: String): Flow<List<AppNotificationEntity>>
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(item: AppNotificationEntity)
+
+  @Query("SELECT COUNT(*) FROM app_notifications WHERE eventId = :eventId")
+  suspend fun countByEventId(eventId: String): Int
+
+  @Transaction
+  suspend fun insertIfNew(item: AppNotificationEntity): Boolean {
+    if (item.eventId.isNotBlank() && countByEventId(item.eventId) > 0) {
+      return false
+    }
+    insert(item)
+    return true
+  }
 
   @Query("UPDATE app_notifications SET isRead = 1")
   suspend fun markAllRead()
@@ -65,7 +195,67 @@ interface AppNotificationDao {
   suspend fun clearAll()
 }
 
-private val MIGRATION_1_2 = object : Migration(1, 2) {
+@Dao
+interface UnifiedTradeDao {
+  @Query("SELECT * FROM unified_positions WHERE environment = :env AND status = 'OPEN' ORDER BY openedAtMs DESC")
+  fun observeOpenPositionsByEnv(env: String): Flow<List<UnifiedPositionEntity>>
+
+  @Query("SELECT * FROM unified_positions WHERE status = 'OPEN' ORDER BY openedAtMs DESC")
+  fun observeAllOpenPositions(): Flow<List<UnifiedPositionEntity>>
+
+  @Query("SELECT * FROM unified_positions WHERE positionKey = :positionKey LIMIT 1")
+  fun observePositionByKey(positionKey: String): Flow<UnifiedPositionEntity?>
+
+  @Query("SELECT * FROM unified_positions WHERE positionKey = :positionKey LIMIT 1")
+  suspend fun getPositionByKey(positionKey: String): UnifiedPositionEntity?
+
+  @Query("SELECT * FROM unified_positions WHERE environment = :env AND status = 'OPEN'")
+  suspend fun getOpenPositionsByEnv(env: String): List<UnifiedPositionEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertPosition(pos: UnifiedPositionEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertPositions(positions: List<UnifiedPositionEntity>)
+
+  @Query("UPDATE unified_positions SET status = :status, exitFeeUsdt = :exitFeeUsdt, realizedPnlUsdt = :realizedPnlUsdt, lastSyncAtMs = :syncAtMs WHERE positionKey = :positionKey")
+  suspend fun markPositionClosed(
+    positionKey: String,
+    status: String,
+    exitFeeUsdt: Double,
+    realizedPnlUsdt: Double,
+    syncAtMs: Long
+  )
+
+  @Query("DELETE FROM unified_positions WHERE positionKey = :positionKey")
+  suspend fun deletePositionByKey(positionKey: String)
+
+  @Query("SELECT * FROM closed_trade_reports WHERE environment = :env ORDER BY closedAtMs DESC LIMIT 200")
+  fun observeClosedReportsByEnv(env: String): Flow<List<ClosedTradeReportEntity>>
+
+  @Query("SELECT * FROM closed_trade_reports ORDER BY closedAtMs DESC LIMIT 200")
+  fun observeAllClosedReports(): Flow<List<ClosedTradeReportEntity>>
+
+  @Query("SELECT * FROM closed_trade_reports WHERE positionKey = :positionKey ORDER BY closedAtMs DESC LIMIT 1")
+  fun observeLatestClosedReportForPosition(positionKey: String): Flow<ClosedTradeReportEntity?>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertClosedReport(report: ClosedTradeReportEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertClosedReports(reports: List<ClosedTradeReportEntity>)
+
+  @Query("SELECT * FROM trade_execution_events WHERE positionKey = :positionKey ORDER BY createdAtMs DESC LIMIT 100")
+  fun observeEventsForPosition(positionKey: String): Flow<List<TradeExecutionEventEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertEvent(event: TradeExecutionEventEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertEvents(events: List<TradeExecutionEventEntity>)
+}
+
+internal val MIGRATION_1_2 = object : Migration(1, 2) {
   override fun migrate(db: SupportSQLiteDatabase) {
     db.execSQL(
       """
@@ -83,14 +273,138 @@ private val MIGRATION_1_2 = object : Migration(1, 2) {
   }
 }
 
+internal val MIGRATION_2_3 = object : Migration(2, 3) {
+  override fun migrate(db: SupportSQLiteDatabase) {
+    db.execSQL("ALTER TABLE `app_notifications` ADD COLUMN `eventId` TEXT NOT NULL DEFAULT ''")
+    db.execSQL("ALTER TABLE `app_notifications` ADD COLUMN `environment` TEXT NOT NULL DEFAULT ''")
+    db.execSQL("ALTER TABLE `app_notifications` ADD COLUMN `positionKey` TEXT NOT NULL DEFAULT ''")
+    db.execSQL("ALTER TABLE `app_notifications` ADD COLUMN `origin` TEXT NOT NULL DEFAULT ''")
+    db.execSQL("ALTER TABLE `app_notifications` ADD COLUMN `positionSide` TEXT NOT NULL DEFAULT ''")
+    db.execSQL("ALTER TABLE `app_notifications` ADD COLUMN `entryPrice` REAL NOT NULL DEFAULT 0.0")
+    db.execSQL("ALTER TABLE `app_notifications` ADD COLUMN `quantity` REAL NOT NULL DEFAULT 0.0")
+    db.execSQL("ALTER TABLE `app_notifications` ADD COLUMN `leverage` INTEGER NOT NULL DEFAULT 1")
+    db.execSQL("ALTER TABLE `app_notifications` ADD COLUMN `stopLoss` REAL NOT NULL DEFAULT 0.0")
+    db.execSQL("ALTER TABLE `app_notifications` ADD COLUMN `takeProfit` REAL NOT NULL DEFAULT 0.0")
+    db.execSQL("ALTER TABLE `app_notifications` ADD COLUMN `currentPnlUsdt` REAL NOT NULL DEFAULT 0.0")
+    db.execSQL("ALTER TABLE `app_notifications` ADD COLUMN `tradeStatus` TEXT NOT NULL DEFAULT ''")
+    db.execSQL("ALTER TABLE `app_notifications` ADD COLUMN `urgent` INTEGER NOT NULL DEFAULT 0")
+    db.execSQL("CREATE INDEX IF NOT EXISTS `index_app_notifications_eventId` ON `app_notifications` (`eventId`)")
+
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS `unified_positions` (
+        `positionKey` TEXT NOT NULL PRIMARY KEY,
+        `environment` TEXT NOT NULL,
+        `mode` TEXT NOT NULL,
+        `origin` TEXT NOT NULL,
+        `symbol` TEXT NOT NULL,
+        `positionSide` TEXT NOT NULL,
+        `leverage` INTEGER NOT NULL,
+        `marginType` TEXT NOT NULL,
+        `openedAtMs` INTEGER NOT NULL,
+        `entryPrice` REAL NOT NULL,
+        `markPrice` REAL NOT NULL,
+        `quantity` REAL NOT NULL,
+        `origQty` REAL NOT NULL,
+        `executedQty` REAL NOT NULL,
+        `notionalUsdt` REAL NOT NULL,
+        `initialMarginUsdt` REAL NOT NULL,
+        `maintenanceMarginUsdt` REAL NOT NULL,
+        `unrealizedPnlUsdt` REAL NOT NULL,
+        `realizedPnlUsdt` REAL NOT NULL,
+        `entryFeeUsdt` REAL NOT NULL,
+        `exitFeeUsdt` REAL NOT NULL,
+        `fundingFeeUsdt` REAL NOT NULL,
+        `liquidationPrice` REAL NOT NULL,
+        `stopLoss` REAL NOT NULL,
+        `takeProfit` REAL NOT NULL,
+        `entryOrderId` TEXT NOT NULL,
+        `entryOrderStatus` TEXT NOT NULL,
+        `stopLossOrderId` TEXT NOT NULL,
+        `takeProfitOrderId` TEXT NOT NULL,
+        `stopLossVerified` INTEGER NOT NULL,
+        `takeProfitVerified` INTEGER NOT NULL,
+        `stopLossStatus` TEXT NOT NULL,
+        `takeProfitStatus` TEXT NOT NULL,
+        `trailingStopEnabled` INTEGER NOT NULL,
+        `status` TEXT NOT NULL,
+        `lastSyncAtMs` INTEGER NOT NULL
+      )
+      """.trimIndent()
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS `index_unified_positions_environment_status` ON `unified_positions` (`environment`, `status`)")
+
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS `closed_trade_reports` (
+        `id` TEXT NOT NULL PRIMARY KEY,
+        `positionKey` TEXT NOT NULL,
+        `environment` TEXT NOT NULL,
+        `mode` TEXT NOT NULL,
+        `origin` TEXT NOT NULL,
+        `symbol` TEXT NOT NULL,
+        `positionSide` TEXT NOT NULL,
+        `leverage` INTEGER NOT NULL,
+        `quantity` REAL NOT NULL,
+        `entryPrice` REAL NOT NULL,
+        `exitPrice` REAL NOT NULL,
+        `grossPnlUsdt` REAL NOT NULL,
+        `entryFeeUsdt` REAL NOT NULL,
+        `exitFeeUsdt` REAL NOT NULL,
+        `fundingFeeUsdt` REAL NOT NULL,
+        `totalFeesUsdt` REAL NOT NULL,
+        `netPnlUsdt` REAL NOT NULL,
+        `roePct` REAL NOT NULL,
+        `durationMs` INTEGER NOT NULL,
+        `closingReason` TEXT NOT NULL,
+        `closingReasonCode` TEXT NOT NULL,
+        `entryOrderId` TEXT NOT NULL,
+        `exitOrderId` TEXT NOT NULL,
+        `stopLoss` REAL NOT NULL,
+        `takeProfit` REAL NOT NULL,
+        `openedAtMs` INTEGER NOT NULL,
+        `closedAtMs` INTEGER NOT NULL
+      )
+      """.trimIndent()
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS `index_closed_trade_reports_environment_closedAtMs` ON `closed_trade_reports` (`environment`, `closedAtMs`)")
+
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS `trade_execution_events` (
+        `id` TEXT NOT NULL PRIMARY KEY,
+        `positionKey` TEXT NOT NULL,
+        `environment` TEXT NOT NULL,
+        `symbol` TEXT NOT NULL,
+        `eventType` TEXT NOT NULL,
+        `title` TEXT NOT NULL,
+        `detail` TEXT NOT NULL,
+        `price` REAL NOT NULL,
+        `quantity` REAL NOT NULL,
+        `orderId` TEXT NOT NULL,
+        `createdAtMs` INTEGER NOT NULL
+      )
+      """.trimIndent()
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS `index_trade_execution_events_positionKey_createdAtMs` ON `trade_execution_events` (`positionKey`, `createdAtMs`)")
+  }
+}
+
 @Database(
-  entities = [CachedTickerEntity::class, AppNotificationEntity::class],
-  version = 2,
+  entities = [
+    CachedTickerEntity::class,
+    AppNotificationEntity::class,
+    UnifiedPositionEntity::class,
+    ClosedTradeReportEntity::class,
+    TradeExecutionEventEntity::class
+  ],
+  version = 3,
   exportSchema = false
 )
 abstract class NemotradeDatabase : RoomDatabase() {
   abstract fun tickerDao(): CachedTickerDao
   abstract fun notificationDao(): AppNotificationDao
+  abstract fun unifiedTradeDao(): UnifiedTradeDao
 
   companion object {
     @Volatile
@@ -103,7 +417,7 @@ abstract class NemotradeDatabase : RoomDatabase() {
           NemotradeDatabase::class.java,
           "nemotrade_cache.db"
         )
-          .addMigrations(MIGRATION_1_2)
+          .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
           .build()
           .also { INSTANCE = it }
       }

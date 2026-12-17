@@ -26,7 +26,9 @@ import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-class DirectBinanceFuturesClient {
+class DirectBinanceFuturesClient(
+  private val baseUrlOverride: String? = null
+) {
 
   data class PublicSymbolFilterSummary(
     val symbol: String,
@@ -71,8 +73,11 @@ class DirectBinanceFuturesClient {
   private fun normalizeEnv(env: String): String =
     if (env.equals("MAINNET", ignoreCase = true)) "MAINNET" else "TESTNET"
 
-  private fun hostsFor(env: String): List<String> =
-    if (normalizeEnv(env) == "TESTNET") TESTNET_HOSTS else MAINNET_HOSTS
+  private fun hostsFor(env: String): List<String> {
+    val override = baseUrlOverride?.trim()?.trimEnd('/')
+    if (!override.isNullOrBlank()) return listOf(override)
+    return if (normalizeEnv(env) == "TESTNET") TESTNET_HOSTS else MAINNET_HOSTS
+  }
 
   private suspend fun executeHttp(
     url: String,
@@ -90,6 +95,10 @@ class DirectBinanceFuturesClient {
       "POST" -> {
         val body = (formBody ?: "").toRequestBody("application/x-www-form-urlencoded".toMediaType())
         builder.post(body)
+      }
+      "PUT" -> {
+        val body = (formBody ?: "").toRequestBody("application/x-www-form-urlencoded".toMediaType())
+        builder.put(body)
       }
       "DELETE" -> builder.delete()
       else -> builder.get()
@@ -352,6 +361,7 @@ class DirectBinanceFuturesClient {
         val upnl = p.optString("unrealizedProfit", "0").toDoubleOrNull() ?: 0.0
         val notional = abs(p.optString("notional", "").toDoubleOrNull() ?: (amt * mark))
         val isoMargin = p.optString("isolatedMargin", "0").toDoubleOrNull() ?: 0.0
+        val maintMargin = p.optString("maintMargin", "0").toDoubleOrNull() ?: 0.0
         val initMargin = p.optString("initialMargin", "0").toDoubleOrNull() ?: 0.0
         val usedMargin = when {
           isoMargin > 0.0 -> isoMargin
@@ -374,6 +384,7 @@ class DirectBinanceFuturesClient {
             leverage = lev,
             marginType = if (p.optBoolean("isolated", false)) "ISOLATED" else "CROSSED",
             isolatedMargin = usedMargin,
+            maintMargin = maintMargin,
             notional = notional
           )
         )
@@ -507,17 +518,138 @@ class DirectBinanceFuturesClient {
           symbol = o.optString("symbol", ""),
           orderId = o.opt("orderId")?.toString().orEmpty(),
           side = o.optString("side", ""),
+          positionSide = o.optString("positionSide", "BOTH"),
           type = o.optString("type", ""),
           status = o.optString("status", ""),
           price = o.optString("price", "0").toDoubleOrNull() ?: 0.0,
           stopPrice = o.optString("stopPrice", "0").toDoubleOrNull() ?: 0.0,
           origQty = o.optString("origQty", "0").toDoubleOrNull() ?: 0.0,
           executedQty = o.optString("executedQty", "0").toDoubleOrNull() ?: 0.0,
-          time = o.optLong("time", 0L)
+          avgPrice = o.optString("avgPrice", "0").toDoubleOrNull() ?: 0.0,
+          reduceOnly = o.optBoolean("reduceOnly", false),
+          closePosition = o.optBoolean("closePosition", false),
+          time = o.optLong("time", 0L),
+          updateTime = o.optLong("updateTime", o.optLong("time", 0L))
         )
       )
     }
     return out
+  }
+
+  suspend fun getAllOrders(
+    apiKey: String,
+    apiSecret: String,
+    env: String,
+    symbol: String,
+    limit: Int = 40
+  ): List<BinanceOpenOrderDto> {
+    val normEnv = normalizeEnv(env)
+    val params = LinkedHashMap<String, String>().apply {
+      put("symbol", symbol.uppercase())
+      put("limit", limit.coerceIn(1, 100).toString())
+    }
+    val arr = JSONArray(
+      signedRequestAcrossHosts(
+        hosts = hostsFor(normEnv),
+        path = "/fapi/v1/allOrders",
+        method = "GET",
+        apiKey = apiKey,
+        apiSecret = apiSecret,
+        env = normEnv,
+        params = params
+      )
+    )
+    val out = mutableListOf<BinanceOpenOrderDto>()
+    for (i in 0 until arr.length()) {
+      val o = arr.optJSONObject(i) ?: continue
+      out.add(
+        BinanceOpenOrderDto(
+          symbol = o.optString("symbol", symbol),
+          orderId = o.opt("orderId")?.toString().orEmpty(),
+          side = o.optString("side", ""),
+          positionSide = o.optString("positionSide", "BOTH"),
+          type = o.optString("type", ""),
+          status = o.optString("status", ""),
+          price = o.optString("price", "0").toDoubleOrNull() ?: 0.0,
+          stopPrice = o.optString("stopPrice", "0").toDoubleOrNull() ?: 0.0,
+          origQty = o.optString("origQty", "0").toDoubleOrNull() ?: 0.0,
+          executedQty = o.optString("executedQty", "0").toDoubleOrNull() ?: 0.0,
+          avgPrice = o.optString("avgPrice", "0").toDoubleOrNull() ?: 0.0,
+          reduceOnly = o.optBoolean("reduceOnly", false),
+          closePosition = o.optBoolean("closePosition", false),
+          time = o.optLong("time", 0L),
+          updateTime = o.optLong("updateTime", o.optLong("time", 0L))
+        )
+      )
+    }
+    return out
+  }
+
+  suspend fun getIncomeHistory(
+    apiKey: String,
+    apiSecret: String,
+    env: String,
+    symbol: String? = null,
+    incomeType: String? = null,
+    limit: Int = 50
+  ): List<BinanceIncomeRecordDto> {
+    val normEnv = normalizeEnv(env)
+    val params = LinkedHashMap<String, String>().apply {
+      if (!symbol.isNullOrBlank()) put("symbol", symbol.uppercase())
+      if (!incomeType.isNullOrBlank()) put("incomeType", incomeType.uppercase())
+      put("limit", limit.coerceIn(1, 100).toString())
+    }
+    val arr = JSONArray(
+      signedRequestAcrossHosts(
+        hosts = hostsFor(normEnv),
+        path = "/fapi/v1/income",
+        method = "GET",
+        apiKey = apiKey,
+        apiSecret = apiSecret,
+        env = normEnv,
+        params = params
+      )
+    )
+    val out = mutableListOf<BinanceIncomeRecordDto>()
+    for (i in 0 until arr.length()) {
+      val row = arr.optJSONObject(i) ?: continue
+      out.add(
+        BinanceIncomeRecordDto(
+          symbol = row.optString("symbol", ""),
+          incomeType = row.optString("incomeType", ""),
+          income = row.optString("income", "0").toDoubleOrNull() ?: 0.0,
+          asset = row.optString("asset", "USDT"),
+          time = row.optLong("time", 0L),
+          tranId = row.opt("tranId")?.toString().orEmpty()
+        )
+      )
+    }
+    return out
+  }
+
+  suspend fun createListenKey(apiKey: String, env: String): ListenKeyResponse {
+    val normEnv = normalizeEnv(env)
+    val raw = requestAcrossHosts(hostsFor(normEnv), "/fapi/v1/listenKey", method = "POST", apiKey = apiKey)
+    val listenKey = JSONObject(raw).optString("listenKey", "")
+    if (listenKey.isBlank()) throw IllegalStateException("Binance returned an empty listenKey.")
+    val base = if (normEnv == "MAINNET") "wss://fstream.binance.com/ws" else "wss://stream.binancefuture.com/ws"
+    return ListenKeyResponse(environment = normEnv, listenKey = listenKey, wsUrl = "$base/$listenKey")
+  }
+
+  suspend fun keepAliveListenKey(apiKey: String, env: String, listenKey: String? = null) {
+    val normEnv = normalizeEnv(env)
+    val path = if (!listenKey.isNullOrBlank()) {
+      "/fapi/v1/listenKey?listenKey=${URLEncoder.encode(listenKey, StandardCharsets.UTF_8.name())}"
+    } else "/fapi/v1/listenKey"
+    requestAcrossHosts(hostsFor(normEnv), path, method = "PUT", apiKey = apiKey)
+  }
+
+  suspend fun closeListenKey(apiKey: String, env: String, listenKey: String? = null) {
+    val normEnv = normalizeEnv(env)
+    val path = if (!listenKey.isNullOrBlank()) {
+      "/fapi/v1/listenKey?listenKey=${URLEncoder.encode(listenKey, StandardCharsets.UTF_8.name())}"
+    } else "/fapi/v1/listenKey"
+    requestAcrossHosts(hostsFor(normEnv), path, method = "DELETE", apiKey = apiKey)
   }
 
   suspend fun getAccountTrades(
@@ -1168,35 +1300,79 @@ class DirectBinanceFuturesClient {
       positionConfirmed = riskList.any { abs(it.positionAmt) > 0.0 && (!dualSidePosition || it.positionSide.equals(inferredPosSide, true)) }
     }
 
-    // Step 11: Place & verify Stop Loss and Take Profit brackets
+    // Step 11: Place & verify Stop Loss and Take Profit brackets (with duplicate guard + critical SL emergency close fallback)
     var slId: String? = null
     var tpId: String? = null
     var slVerified = false
     var tpVerified = false
+    var slStatus = if ((req.stopLoss ?: 0.0) > 0.0) "PENDING" else "NONE"
+    var tpStatus = if ((req.takeProfit ?: 0.0) > 0.0) "PENDING" else "NONE"
+    var emergencyClosed = false
+    var emergencyCloseOrderId: String? = null
+    var emergencyClosePrice: Double? = null
+    var emergencyReason: String? = null
     val warnings = mutableListOf<String>()
 
     if (!req.reduceOnly && execQty > 0.0) {
       val closeSide = if (cleanSide == "BUY") "SELL" else "BUY"
       val liveMarkPost = getFuturesMarkPrice(cleanSym, normEnv).takeIf { it > 0.0 } ?: avgPx.takeIf { it > 0.0 } ?: markPrice
+      val preExisting = runCatching { getOpenOrders(apiKey, apiSecret, normEnv, cleanSym) }.getOrDefault(emptyList())
+
       val sl = req.stopLoss
       if (sl != null && sl > 0.0) {
         val roundedSl = sanitizeBracketStopPrice(roundStep(sl, filters.tickSize), liveMarkPost, filters.tickSize, "STOP_MARKET", inferredPosSide)
-        runCatching {
-          placeBracketCloseOrder(apiKey, apiSecret, normEnv, cleanSym, closeSide, "STOP_MARKET", roundedSl, filters.tickSize, dualSidePosition, inferredPosSide)
-        }.onSuccess { slId = it }.onFailure { warnings.add("SL bracket: ${it.message}") }
+        val duplicateSl = preExisting.firstOrNull {
+          it.side.equals(closeSide, true) &&
+            it.type.contains("STOP", true) &&
+            !it.type.contains("TAKE_PROFIT", true) &&
+            it.stopPrice > 0.0 &&
+            abs(it.stopPrice - roundedSl) / max(roundedSl, 1e-9) < 0.0015
+        }
+        if (duplicateSl != null) {
+          slId = duplicateSl.orderId
+          slVerified = true
+          slStatus = "VERIFIED"
+        } else {
+          runCatching {
+            placeBracketCloseOrder(apiKey, apiSecret, normEnv, cleanSym, closeSide, "STOP_MARKET", roundedSl, filters.tickSize, dualSidePosition, inferredPosSide)
+          }.onSuccess { slId = it }.onFailure {
+            slStatus = "REJECTED"
+            warnings.add("SL bracket: ${it.message}")
+          }
+        }
       }
+
       val tp = req.takeProfit
       if (tp != null && tp > 0.0) {
         val roundedTp = sanitizeBracketStopPrice(roundStep(tp, filters.tickSize), liveMarkPost, filters.tickSize, "TAKE_PROFIT_MARKET", inferredPosSide)
-        runCatching {
-          placeBracketCloseOrder(apiKey, apiSecret, normEnv, cleanSym, closeSide, "TAKE_PROFIT_MARKET", roundedTp, filters.tickSize, dualSidePosition, inferredPosSide)
-        }.onSuccess { tpId = it }.onFailure { warnings.add("TP bracket: ${it.message}") }
+        val duplicateTp = preExisting.firstOrNull {
+          it.side.equals(closeSide, true) &&
+            it.type.contains("TAKE_PROFIT", true) &&
+            it.stopPrice > 0.0 &&
+            abs(it.stopPrice - roundedTp) / max(roundedTp, 1e-9) < 0.0015
+        }
+        if (duplicateTp != null) {
+          tpId = duplicateTp.orderId
+          tpVerified = true
+          tpStatus = "VERIFIED"
+        } else {
+          runCatching {
+            placeBracketCloseOrder(apiKey, apiSecret, normEnv, cleanSym, closeSide, "TAKE_PROFIT_MARKET", roundedTp, filters.tickSize, dualSidePosition, inferredPosSide)
+          }.onSuccess { tpId = it }.onFailure {
+            tpStatus = "REJECTED"
+            warnings.add("TP bracket: ${it.message}")
+          }
+        }
       }
 
       if (!slId.isNullOrBlank() || !tpId.isNullOrBlank()) {
         var liveOpen = runCatching { getOpenOrders(apiKey, apiSecret, normEnv, cleanSym) }.getOrDefault(emptyList())
-        slVerified = !slId.isNullOrBlank() && liveOpen.any { it.orderId == slId || (it.type.contains("STOP", true) && !it.type.contains("TAKE_PROFIT", true)) }
-        tpVerified = !tpId.isNullOrBlank() && liveOpen.any { it.orderId == tpId || it.type.contains("TAKE_PROFIT", true) }
+        if (!slVerified) {
+          slVerified = !slId.isNullOrBlank() && liveOpen.any { it.orderId == slId || (it.type.contains("STOP", true) && !it.type.contains("TAKE_PROFIT", true)) }
+        }
+        if (!tpVerified) {
+          tpVerified = !tpId.isNullOrBlank() && liveOpen.any { it.orderId == tpId || it.type.contains("TAKE_PROFIT", true) }
+        }
         if ((!slId.isNullOrBlank() && !slVerified) || (!tpId.isNullOrBlank() && !tpVerified)) {
           delay(220L)
           liveOpen = runCatching { getOpenOrders(apiKey, apiSecret, normEnv, cleanSym) }.getOrDefault(emptyList())
@@ -1206,6 +1382,48 @@ class DirectBinanceFuturesClient {
           if (!tpVerified && !tpId.isNullOrBlank()) {
             tpVerified = liveOpen.any { it.orderId == tpId || it.type.contains("TAKE_PROFIT", true) }
           }
+        }
+      }
+      if (slVerified) slStatus = "VERIFIED" else if ((sl ?: 0.0) > 0.0 && slStatus != "REJECTED") slStatus = "REJECTED"
+      if (tpVerified) tpStatus = "VERIFIED" else if ((tp ?: 0.0) > 0.0 && tpStatus != "REJECTED") tpStatus = "REJECTED"
+
+      // Critical Safety Fallback: if SL was required & failed verification on protected entry, emergency-close immediately
+      if ((sl ?: 0.0) > 0.0 && !slVerified && req.emergencyCloseOnSlFailure) {
+        val emergencyParams = LinkedHashMap<String, String>().apply {
+          put("symbol", cleanSym)
+          put("side", closeSide)
+          put("type", "MARKET")
+          put("quantity", formatStep(execQty, filters.stepSize))
+          put("newOrderRespType", "RESULT")
+          if (dualSidePosition) put("positionSide", inferredPosSide) else put("reduceOnly", "true")
+        }
+        runCatching {
+          val emJson = JSONObject(
+            signedRequestAcrossHosts(
+              hosts = hosts,
+              path = "/fapi/v1/order",
+              method = "POST",
+              apiKey = apiKey,
+              apiSecret = apiSecret,
+              env = normEnv,
+              params = emergencyParams
+            )
+          )
+          emergencyClosed = true
+          emergencyCloseOrderId = emJson.opt("orderId")?.toString().orEmpty()
+          emergencyClosePrice = emJson.optString("avgPrice", "").toDoubleOrNull()?.takeIf { it > 0.0 }
+            ?: getFuturesMarkPrice(cleanSym, normEnv).takeIf { it > 0.0 }
+            ?: avgPx
+          slStatus = "EMERGENCY_CLOSED"
+          tpStatus = if (!tpId.isNullOrBlank()) "CANCELED" else tpStatus
+          emergencyReason = "Stop Loss failed verification; position emergency-closed at ${emergencyClosePrice}."
+          warnings.add(emergencyReason!!)
+          if (!tpId.isNullOrBlank()) {
+            runCatching { cancelOrder(apiKey, apiSecret, normEnv, cleanSym, tpId!!) }
+          }
+        }.onFailure { emErr ->
+          emergencyReason = "SL failed and emergency close failed: ${emErr.message}"
+          warnings.add(emergencyReason!!)
         }
       }
     }
@@ -1233,6 +1451,12 @@ class DirectBinanceFuturesClient {
         commissionTotal = cumQuote * 0.0004,
         stopLossOrderId = slId,
         takeProfitOrderId = tpId,
+        stopLossStatus = slStatus,
+        takeProfitStatus = tpStatus,
+        emergencyClosed = emergencyClosed,
+        emergencyCloseOrderId = emergencyCloseOrderId,
+        emergencyClosePrice = emergencyClosePrice,
+        emergencyReason = emergencyReason,
         bracketWarning = warnings.takeIf { it.isNotEmpty() }?.joinToString("; ")
       )
     )

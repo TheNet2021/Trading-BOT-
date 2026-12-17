@@ -14,6 +14,7 @@ import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
+import retrofit2.http.PUT
 import retrofit2.http.Query
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -346,7 +347,9 @@ data class BinanceSpotOrderRequest(
   val leverage: Int? = 5,
   val noLeverageMode: Boolean = false,
   val marginType: String? = "ISOLATED",
-  val reduceOnly: Boolean = false
+  val reduceOnly: Boolean = false,
+  val origin: String? = null,
+  val emergencyCloseOnSlFailure: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -371,6 +374,7 @@ data class BinanceFuturesPositionDto(
   val leverage: Int = 5,
   val marginType: String = "ISOLATED",
   val isolatedMargin: Double = 0.0,
+  val maintMargin: Double = 0.0,
   val notional: Double = 0.0
 )
 
@@ -422,6 +426,12 @@ data class PlacedBinanceOrderDto(
   val commissionTotal: Double = 0.0,
   val stopLossOrderId: String? = null,
   val takeProfitOrderId: String? = null,
+  val stopLossStatus: String? = null,
+  val takeProfitStatus: String? = null,
+  val emergencyClosed: Boolean = false,
+  val emergencyCloseOrderId: String? = null,
+  val emergencyClosePrice: Double? = null,
+  val emergencyReason: String? = null,
   val bracketWarning: String? = null
 )
 
@@ -437,13 +447,18 @@ data class BinanceOpenOrderDto(
   val symbol: String = "",
   val orderId: String = "",
   val side: String = "",
+  val positionSide: String? = null,
   val type: String = "",
   val status: String = "",
   val price: Double = 0.0,
   val stopPrice: Double = 0.0,
   val origQty: Double = 0.0,
   val executedQty: Double = 0.0,
-  val time: Long = 0L
+  val avgPrice: Double = 0.0,
+  val reduceOnly: Boolean = false,
+  val closePosition: Boolean = false,
+  val time: Long = 0L,
+  val updateTime: Long = 0L
 )
 
 @JsonClass(generateAdapter = true)
@@ -901,30 +916,186 @@ data class WorkerRuntimeDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class UnifiedTradeEventDto(
+  val id: String = "",
+  val positionKey: String = "",
+  val symbol: String = "",
+  val eventType: String = "",
+  val title: String = "",
+  val detail: String = "",
+  val price: Double? = null,
+  val quantity: Double? = null,
+  val orderId: String? = null,
+  val createdAtMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class WorkerTrackedPositionDto(
+  val key: String = "",
+  val symbol: String = "",
+  val positionSide: String = "LONG",
+  val leverage: Int = 1,
+  val mode: String = "TESTNET",
+  val environment: String? = null,
+  val origin: String? = null,
+  val marginType: String? = null,
+  val openedAtMs: Long = 0L,
+  val entryPrice: Double = 0.0,
+  val lastMarkPrice: Double = 0.0,
+  val quantity: Double = 0.0,
+  val origQty: Double? = null,
+  val executedQty: Double? = null,
+  val notionalUsdt: Double = 0.0,
+  val initialMarginUsdt: Double = 0.0,
+  val maintenanceMarginUsdt: Double? = null,
+  val lastUnrealizedPnlUsdt: Double = 0.0,
+  val realizedPnlUsdt: Double? = null,
+  val entryFeeUsdt: Double? = null,
+  val exitFeeUsdt: Double? = null,
+  val fundingFeeUsdt: Double? = null,
+  val liquidationPrice: Double = 0.0,
+  val stopLoss: Double = 0.0,
+  val takeProfit: Double = 0.0,
+  val entryOrderId: String? = null,
+  val entryOrderStatus: String? = null,
+  val stopLossOrderId: String? = null,
+  val takeProfitOrderId: String? = null,
+  val stopLossVerified: Boolean = false,
+  val takeProfitVerified: Boolean = false,
+  val stopLossStatus: String? = null,
+  val takeProfitStatus: String? = null,
+  val trailingStopEnabled: Boolean? = null,
+  val lastAdjustmentAtMs: Long = 0L,
+  val lastSyncAtMs: Long? = null,
+  val events: List<UnifiedTradeEventDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class WorkerClosedTradeRecordDto(
+  val id: String = "",
+  val positionKey: String? = null,
+  val symbol: String = "",
+  val positionSide: String = "LONG",
+  val mode: String = "TESTNET",
+  val environment: String? = null,
+  val origin: String? = null,
+  val leverage: Int = 1,
+  val quantity: Double = 0.0,
+  val entryPrice: Double = 0.0,
+  val exitPrice: Double = 0.0,
+  val grossPnlUsdt: Double = 0.0,
+  val feeUsdt: Double = 0.0,
+  val entryFeeUsdt: Double? = null,
+  val exitFeeUsdt: Double? = null,
+  val fundingFeeUsdt: Double? = null,
+  val netPnlUsdt: Double = 0.0,
+  val roePct: Double = 0.0,
+  val durationMs: Long = 0L,
+  val closingReason: String = "",
+  val closingReasonCode: String? = null,
+  val entryOrderId: String? = null,
+  val exitOrderId: String? = null,
+  val stopLoss: Double? = null,
+  val takeProfit: Double? = null,
+  val openedAtMs: Long = 0L,
+  val closedAtMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
 data class WorkerTradeCloseEventDto(
   val symbol: String = "",
   val positionSide: String = "LONG",
   val leverage: Int = 5,
   val mode: String = "TESTNET",
+  val origin: String? = null,
   val entryPrice: Double = 0.0,
   val exitPrice: Double = 0.0,
   val quantity: Double = 0.0,
+  val grossPnlUsdt: Double? = null,
   val netPnlUsdt: Double = 0.0,
   val roePct: Double = 0.0,
   val totalFeesUsdt: Double = 0.0,
+  val fundingFeeUsdt: Double? = null,
   val durationMs: Long = 0L,
-  val closingReason: String = ""
+  val closingReason: String = "",
+  val closingReasonCode: String? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class WorkerNotificationDto(
   val id: String = "",
+  val eventId: String? = null,
+  val eventType: String? = null,
   val category: String = "SYSTEM",
   val title: String = "",
   val body: String = "",
   val symbol: String = "",
+  val environment: String? = null,
+  val positionKey: String? = null,
+  val origin: String? = null,
+  val positionSide: String? = null,
+  val entryPrice: Double? = null,
+  val quantity: Double? = null,
+  val leverage: Int? = null,
+  val stopLoss: Double? = null,
+  val takeProfit: Double? = null,
+  val currentPnlUsdt: Double? = null,
+  val tradeStatus: String? = null,
+  val urgent: Boolean? = null,
   val createdAtMs: Long = 0L,
   val tradeClose: WorkerTradeCloseEventDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class UnifiedPositionsResponse(
+  val environment: String = "TESTNET",
+  val trackedPositions: List<WorkerTrackedPositionDto> = emptyList(),
+  val closedTrades: List<WorkerClosedTradeRecordDto> = emptyList(),
+  val pendingNotifications: List<WorkerNotificationDto> = emptyList(),
+  val serverTimestampMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class SetTrailingStopRequest(
+  val symbol: String,
+  val positionSide: String,
+  val enabled: Boolean,
+  val environment: String
+)
+
+@JsonClass(generateAdapter = true)
+data class SetTrailingStopResponse(
+  val ok: Boolean = false,
+  val key: String = "",
+  val trailingStopEnabled: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceIncomeRecordDto(
+  val symbol: String = "",
+  val incomeType: String = "",
+  val income: Double = 0.0,
+  val asset: String = "USDT",
+  val time: Long = 0L,
+  val tranId: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class BinanceIncomeResponse(
+  val environment: String = "",
+  val income: List<BinanceIncomeRecordDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ListenKeyResponse(
+  val environment: String = "",
+  val listenKey: String = "",
+  val wsUrl: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class KeepAliveListenKeyRequest(
+  val listenKey: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -935,13 +1106,15 @@ data class EngineConfigSyncResponse(
 @JsonClass(generateAdapter = true)
 data class EngineStatusResponse(
   val runtime: WorkerRuntimeDto = WorkerRuntimeDto(),
+  val trackedPositions: List<WorkerTrackedPositionDto> = emptyList(),
   val pendingNotifications: List<WorkerNotificationDto> = emptyList(),
   val serverTimestampMs: Long = 0L
 )
 
 @JsonClass(generateAdapter = true)
 data class AckNotificationsRequest(
-  val ids: List<String>
+  val ids: List<String>,
+  val environment: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1379,8 +1552,61 @@ interface NemotradeBackendApi {
   @GET("api/v1/engine/status")
   suspend fun getEngineStatus(
     @Header("Authorization") bearer: String,
-    @Header("X-Firebase-AppCheck") appCheck: String?
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("env") env: String? = null
   ): EngineStatusResponse
+
+  @GET("api/v1/positions/unified")
+  suspend fun getUnifiedPositions(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("env") env: String? = null,
+    @Query("sync") sync: Int = 1
+  ): UnifiedPositionsResponse
+
+  @POST("api/v1/positions/trailing")
+  suspend fun setPositionTrailing(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: SetTrailingStopRequest
+  ): SetTrailingStopResponse
+
+  @GET("api/binance/futures/all-orders")
+  suspend fun getFuturesAllOrders(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("symbol") symbol: String,
+    @Query("limit") limit: Int = 40
+  ): BinanceOpenOrdersResponse
+
+  @GET("api/binance/futures/income")
+  suspend fun getFuturesIncome(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("symbol") symbol: String? = null,
+    @Query("incomeType") incomeType: String? = null,
+    @Query("limit") limit: Int = 50
+  ): BinanceIncomeResponse
+
+  @POST("api/binance/futures/listen-key")
+  suspend fun createFuturesListenKey(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?
+  ): ListenKeyResponse
+
+  @PUT("api/binance/futures/listen-key")
+  suspend fun keepAliveFuturesListenKey(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Body body: KeepAliveListenKeyRequest = KeepAliveListenKeyRequest()
+  ): EngineConfigSyncResponse
+
+  @DELETE("api/binance/futures/listen-key")
+  suspend fun closeFuturesListenKey(
+    @Header("Authorization") bearer: String,
+    @Header("X-Firebase-AppCheck") appCheck: String?,
+    @Query("listenKey") listenKey: String? = null
+  ): EngineConfigSyncResponse
 
   @GET("api/v1/performance")
   suspend fun getPerformance(

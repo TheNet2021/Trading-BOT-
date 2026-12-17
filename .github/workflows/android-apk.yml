@@ -39,8 +39,22 @@ jobs:
             GRADLE_PREFIX=":$(echo "$MODULE_DIR" | tr '/' ':')"
           fi
 
-          COMPILE_SDK=$(grep -E "compileSdk" "$APP_GRADLE" | grep -oE "[0-9]+" | head -n 1 || echo "35")
-          if grep -qE "VERSION_21|jvmTarget\s*=\s*\"21\"" "$APP_GRADLE"; then
+          GRADLE_DIR=$(dirname "$APP_GRADLE")
+          while [ "$GRADLE_DIR" != "." ] && [ ! -f "$GRADLE_DIR/gradlew" ]; do
+            GRADLE_DIR=$(dirname "$GRADLE_DIR")
+          done
+          if [ ! -f "$GRADLE_DIR/gradlew" ] && [ -f "./gradlew" ]; then
+            GRADLE_DIR="."
+          fi
+          GRADLE_DIR=$(sed 's|^\./||' <<< "$GRADLE_DIR")
+
+          COMPILE_SDK=$(grep -RhoE "compileSdkVersion[ =:]+[0-9]+|compileSdk[ =:]+[0-9]+" "$MODULE_DIR" --include="*.gradle" --include="*.gradle.kts" 2>/dev/null | grep -oE "[0-9]+" | head -n 1 || true)
+          if [ -z "$COMPILE_SDK" ] && [ -n "$GRADLE_DIR" ]; then
+            COMPILE_SDK=$(grep -RhoE "compileSdkVersion[ =:]+[0-9]+" "$GRADLE_DIR" --include="*.gradle" --include="*.gradle.kts" 2>/dev/null | grep -oE "[0-9]+" | head -n 1 || true)
+          fi
+          COMPILE_SDK=${COMPILE_SDK:-35}
+
+          if grep -qE "VERSION_21|jvmTarget\s*=\s*\"21\"|com\.android\.tools\.build:gradle:9" "$APP_GRADLE" "$(dirname "$APP_GRADLE")/../build.gradle" 2>/dev/null; then
             JDK_VER="21"
           else
             JDK_VER="17"
@@ -48,9 +62,16 @@ jobs:
 
           echo "module_dir=$MODULE_DIR" >> "$GITHUB_OUTPUT"
           echo "gradle_prefix=$GRADLE_PREFIX" >> "$GITHUB_OUTPUT"
-          echo "compile_sdk=${COMPILE_SDK:-35}" >> "$GITHUB_OUTPUT"
+          echo "gradle_dir=$GRADLE_DIR" >> "$GITHUB_OUTPUT"
+          echo "compile_sdk=$COMPILE_SDK" >> "$GITHUB_OUTPUT"
           echo "jdk_version=$JDK_VER" >> "$GITHUB_OUTPUT"
-          echo "Detected module='$MODULE_DIR' (prefix='$GRADLE_PREFIX'), compileSdk=${COMPILE_SDK:-35}, JDK=$JDK_VER"
+          echo "Detected module='$MODULE_DIR' (prefix='$GRADLE_PREFIX'), Gradle='$GRADLE_DIR', compileSdk=$COMPILE_SDK, JDK=$JDK_VER"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
 
       - name: Set up JDK ${{ steps.detect.outputs.jdk_version }}
         uses: actions/setup-java@v4
@@ -72,6 +93,13 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Prepare Capacitor web assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run android:sync
+
       - name: Prepare optional signing & Firebase config safely
         id: signing
         shell: bash
@@ -83,7 +111,8 @@ jobs:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           set -euo pipefail
-          chmod +x ./gradlew
+          GRADLE_DIR="${{ steps.detect.outputs.gradle_dir }}"
+          chmod +x "$GRADLE_DIR/gradlew"
           MODULE_DIR="${{ steps.detect.outputs.module_dir }}"
 
           if [ -n "$GOOGLE_SERVICES_JSON" ] && [ ! -f "$MODULE_DIR/google-services.json" ]; then
@@ -113,9 +142,10 @@ jobs:
         run: |
           set -o pipefail
           TASK="${{ steps.signing.outputs.task }}"
+          GRADLE_DIR="${{ steps.detect.outputs.gradle_dir }}"
           LOG_FILE="$RUNNER_TEMP/gradle-build.log"
-          echo "Running ./gradlew $TASK ..."
-          if ! ./gradlew "$TASK" --no-daemon --stacktrace --console=plain 2>&1 | tee "$LOG_FILE"; then
+          echo "Running $GRADLE_DIR/gradlew $TASK ..."
+          if ! (cd "$GRADLE_DIR" && ./gradlew "$TASK" --no-daemon --stacktrace --console=plain 2>&1) | tee "$LOG_FILE"; then
             echo "::error::Gradle build failed on task $TASK"
             grep -nE "FAILURE:|Execution failed for task|> .*Error" "$LOG_FILE" || true
             exit 1

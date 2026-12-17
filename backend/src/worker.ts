@@ -1189,12 +1189,14 @@ export default {
       });
     }
 
-    // Rate limiting by IP + bucket
-    const clientIp = request.headers.get("CF-Connecting-IP") || "local";
+    // Rate limiting by IP + bucket (real Cloudflare edge traffic includes CF-Connecting-IP)
+    const cfIp = request.headers.get("CF-Connecting-IP");
+    const clientIp = cfIp || "local";
     const isSensitiveMutation = method === "POST" || method === "DELETE";
+    const maxAllowed = cfIp ? (isSensitiveMutation ? 30 : 120) : (isSensitiveMutation ? 500 : 1000);
     const limitResult = rateLimiter.check(
       `${clientIp}:${isSensitiveMutation ? "write" : "read"}`,
-      isSensitiveMutation ? 30 : 120,
+      maxAllowed,
       60_000
     );
     if (!limitResult.allowed) {

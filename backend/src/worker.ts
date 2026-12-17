@@ -3,6 +3,8 @@ import { BinanceApiError, BinanceFuturesClient, BinanceGeoRestrictedError } from
 import { timingSafeEqual, verifyFirebaseAppCheckToken, verifyFirebaseIdToken } from "./cryptoWeb";
 import {
   evaluateRankedCandidatesPipeline,
+  filterTickersByScannerCategory,
+  normalizeScannerCategory,
   RankedCandidateEvaluation,
   selectBroadScanPool,
 } from "./candidatePipeline";
@@ -10,6 +12,13 @@ import {
   evaluateMarketEligibilityBatch,
   snapshotsToEligibilityInputs,
 } from "./eligibilityChecker";
+import {
+  AiGatewayFailureError,
+  MultiProviderAiGateway,
+  normalizeAiGatewayMode,
+  normalizeAiProviderId,
+  summarizeGatewayReadiness,
+} from "./aiGateway";
 import {
   AiDecision,
   GeminiAgentClient,
@@ -30,7 +39,10 @@ import {
   BinanceEnvironment,
   DiagnosticCheckItem,
   ExecutionContextLike,
+  ScannerCategory,
   ScheduledEventLike,
+  SelfDiagnosisReport,
+  StoredClosedTradeRecord,
   StoredDiagnosticExecutionState,
   StoredEngineConfig,
   StoredNotificationEvent,
@@ -162,6 +174,21 @@ interface StructuredErrorInfo {
 
 function extractBinanceErrorDetails(err: unknown): StructuredErrorInfo {
   const message = err instanceof Error ? err.message : "Worker request failed";
+  if (err instanceof AiGatewayFailureError) {
+    return {
+      responseStatus: err.httpStatus >= 400 && err.httpStatus < 600 ? err.httpStatus : 502,
+      message,
+      component: err.component,
+      httpStatus: err.httpStatus,
+      binanceCode: null,
+      wafBlocked: false,
+      geoRestricted: false,
+      recommendedAction:
+        err.httpStatus === 429 || err.httpStatus === 503
+          ? "Selected AI provider hit rate limit or capacity. Enable Auto Failover or choose another provider in AI Agent Config."
+          : "Verify Worker AI provider secrets (GROQ_API_KEY, OPENROUTER_API_KEY, SAMBANOVA_API_KEY, GEMINI_API_KEY) and test providers in AI Agent Config.",
+    };
+  }
   if (err instanceof GeminiTimeoutError) {
     return {
       responseStatus: 504,
@@ -266,44 +293,109 @@ function extractBinanceErrorDetails(err: unknown): StructuredErrorInfo {
   };
 }
 
+function buildDiagnosisFromError(info: StructuredErrorInfo, nowMs = Date.now()): SelfDiagnosisReport {
+  const comp = info.component.toUpperCase();
+  const isGemini =
+    comp.includes("GEMINI") ||
+    comp.includes("GROQ") ||
+    comp.includes("OPENROUTER") ||
+    comp.includes("SAMBANOVA") ||
+    comp.includes("AI_GATEWAY") ||
+    comp.includes("VISION_UNSUPPORTED");
+  const isTimeout = info.httpStatus === 504 || comp.includes("TIMEOUT");
+  const isNetwork = isTimeout || comp.includes("WAF") || info.geoRestricted || info.httpStatus === 502 || info.httpStatus === 503;
+  const isMarketData = comp.includes("MARKET_DATA");
+  const isBinanceAuthOrOrder = comp.includes("BINANCE");
+
+  const source: SelfDiagnosisReport["source"] = isGemini
+    ? "AI_ENGINE"
+    : isMarketData
+    ? "MARKET_DATA"
+    : isTimeout || info.wafBlocked || info.geoRestricted
+    ? "NETWORK"
+    : isBinanceAuthOrOrder
+    ? "EXCHANGE"
+    : isNetwork
+    ? "NETWORK"
+    : "EXECUTION";
+
+  const code = isTimeout
+    ? "NETWORK_TIMEOUT"
+    : isGemini
+    ? "GEMINI_AI_ERROR"
+    : isBinanceAuthOrOrder
+    ? "BINANCE_API_ERROR"
+    : comp;
+
+  return {
+    source,
+    code,
+    title: `${source.replace("_", " ")} Issue (${comp})`,
+    explanation: info.message,
+    remediation: info.recommendedAction || "Inspect System Diagnostics and retry.",
+    timestampMs: nowMs,
+  };
+}
+
 function parseClientSnapshots(raw: unknown): TechnicalSnapshot[] {
   if (!Array.isArray(raw)) return [];
+  const finiteOr = (v: unknown, fb: number): number => {
+    const n = typeof v === "number" ? v : Number(v);
+    return Number.isFinite(n) ? n : fb;
+  };
   const out: TechnicalSnapshot[] = [];
-  for (const item of raw.slice(0, 16)) {
+  for (const item of raw.slice(0, 120)) {
     if (typeof item !== "object" || item === null) continue;
     const r = item as Record<string, unknown>;
     const symbol = String(r.symbol || "").trim().toUpperCase();
-    const lastPrice = Number(r.lastPrice || 0);
-    if (!/^[A-Z0-9]{4,16}$/.test(symbol) || !Number.isFinite(lastPrice) || lastPrice <= 0) continue;
+    const lastPrice = finiteOr(r.lastPrice, 0);
+    if (!/^[A-Z0-9]{4,16}$/.test(symbol) || lastPrice <= 0) continue;
     const bias = String(r.trendBias || "NEUTRAL").toUpperCase();
     const htf = String(r.htfTrendBias || "NEUTRAL").toUpperCase();
     const align = String(r.emaAlignment || "MIXED").toUpperCase();
+    const recentSupport = Math.max(0, finiteOr(r.recentSupport, lastPrice * 0.98)) || lastPrice * 0.98;
+    const recentResistance = Math.max(recentSupport, finiteOr(r.recentResistance, lastPrice * 1.02)) || lastPrice * 1.02;
+    const priorSupport = Math.max(0, finiteOr(r.priorSupport, recentSupport)) || recentSupport;
+    const priorResistance = Math.max(priorSupport, finiteOr(r.priorResistance, recentResistance)) || recentResistance;
+    const rawBreakout = String(r.breakoutSignal || "NONE").toUpperCase();
+    const breakoutSignal: TechnicalSnapshot["breakoutSignal"] =
+      rawBreakout === "BULL_BREAKOUT" || rawBreakout === "BEAR_BREAKOUT"
+        ? rawBreakout
+        : priorResistance > 0 && lastPrice > priorResistance * 1.0005 && align !== "BEAR_STACK"
+        ? "BULL_BREAKOUT"
+        : priorSupport > 0 && lastPrice < priorSupport * 0.9995 && align !== "BULL_STACK"
+        ? "BEAR_BREAKOUT"
+        : "NONE";
     out.push({
       symbol,
       lastPrice,
-      change24hPct: Number(r.change24hPct || 0),
-      quoteVolume24h: Number(r.quoteVolume24h || 0),
-      rsi14: Number(r.rsi14 ?? 50),
-      ema9: Number(r.ema9 ?? lastPrice),
-      ema21: Number(r.ema21 ?? lastPrice),
-      ema50: Number(r.ema50 ?? lastPrice),
-      macdLine: Number(r.macdLine || 0),
-      macdSignal: Number(r.macdSignal || 0),
-      atr14: Number(r.atr14 || lastPrice * 0.01),
-      atrPct: Number(r.atrPct || 1),
-      adx14: Number(r.adx14 ?? 20),
-      vwap: Number(r.vwap ?? lastPrice),
-      vwapDistancePct: Number(r.vwapDistancePct || 0),
-      bbPercentB: Number(r.bbPercentB ?? 0.5),
+      change24hPct: finiteOr(r.change24hPct, 0),
+      quoteVolume24h: Math.max(0, finiteOr(r.quoteVolume24h, 0)),
+      rsi14: Math.max(0, Math.min(100, finiteOr(r.rsi14, 50))),
+      ema9: finiteOr(r.ema9, lastPrice),
+      ema21: finiteOr(r.ema21, lastPrice),
+      ema50: finiteOr(r.ema50, lastPrice),
+      macdLine: finiteOr(r.macdLine, 0),
+      macdSignal: finiteOr(r.macdSignal, 0),
+      atr14: Math.max(0, finiteOr(r.atr14, lastPrice * 0.01)),
+      atrPct: Math.max(0, finiteOr(r.atrPct, 1)),
+      adx14: Math.max(0, finiteOr(r.adx14, 20)),
+      vwap: finiteOr(r.vwap, lastPrice),
+      vwapDistancePct: finiteOr(r.vwapDistancePct, 0),
+      bbPercentB: finiteOr(r.bbPercentB, 0.5),
       emaAlignment:
         align === "BULL_STACK" || align === "BEAR_STACK" ? align : "MIXED",
-      recentSupport: Number(r.recentSupport || lastPrice * 0.98),
-      recentResistance: Number(r.recentResistance || lastPrice * 1.02),
-      volumeSurgeRatio: Number(r.volumeSurgeRatio ?? 1),
+      recentSupport,
+      recentResistance,
+      priorSupport,
+      priorResistance,
+      breakoutSignal,
+      breakoutStrength: Math.max(0, Math.min(100, finiteOr(r.breakoutStrength, breakoutSignal === "NONE" ? 0 : 65))),
+      volumeSurgeRatio: Math.max(0, finiteOr(r.volumeSurgeRatio, 1)),
       trendBias: bias === "BULLISH" || bias === "BEARISH" ? bias : "NEUTRAL",
       htfTrendBias: htf === "BULLISH" || htf === "BEARISH" ? htf : "NEUTRAL",
-      fundingRatePct: Number(r.fundingRatePct || 0),
-      quantScore: Number(r.quantScore || 0),
+      fundingRatePct: finiteOr(r.fundingRatePct, 0),
+      quantScore: Math.max(-100, Math.min(100, finiteOr(r.quantScore, 0))),
     });
   }
   return out;
@@ -314,15 +406,18 @@ function parseClientSymbolFilters(
 ): Map<string, { minNotional: number; minQty: number; stepSize: number }> {
   const map = new Map<string, { minNotional: number; minQty: number; stepSize: number }>();
   if (!Array.isArray(raw)) return map;
-  for (const item of raw.slice(0, 150)) {
+  for (const item of raw.slice(0, 200)) {
     if (typeof item !== "object" || item === null) continue;
     const r = item as Record<string, unknown>;
     const sym = String(r.symbol || "").trim().toUpperCase();
     if (!/^[A-Z0-9]{4,16}$/.test(sym)) continue;
+    const mn = Number(r.minNotional);
+    const mq = Number(r.minQty);
+    const ss = Number(r.stepSize);
     map.set(sym, {
-      minNotional: Math.max(1, Number(r.minNotional || 5)),
-      minQty: Math.max(0, Number(r.minQty || 0)),
-      stepSize: Math.max(0, Number(r.stepSize || 0.001)),
+      minNotional: Math.max(1, Number.isFinite(mn) && mn > 0 ? mn : 5),
+      minQty: Math.max(0, Number.isFinite(mq) ? mq : 0),
+      stepSize: Math.max(0, Number.isFinite(ss) && ss > 0 ? ss : 0.001),
     });
   }
   return map;
@@ -408,9 +503,34 @@ function sanitizeEngineConfig(
     allowNoTrade: raw.allowNoTrade !== undefined ? raw.allowNoTrade !== false : fallback.allowNoTrade,
     keepTrackingEnabled:
       raw.keepTrackingEnabled !== undefined ? raw.keepTrackingEnabled !== false : fallback.keepTrackingEnabled,
-    scanAllMarkets: raw.scanAllMarkets !== undefined ? raw.scanAllMarkets !== false : fallback.scanAllMarkets,
-    watchlistPairs: watchlist.length > 0 ? watchlist : ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"],
+    ...(() => {
+      const cat = normalizeScannerCategory(
+        raw.scannerCategory,
+        raw.scanAllMarkets !== undefined
+          ? Boolean(raw.scanAllMarkets)
+          : fallback.scannerCategory
+          ? fallback.scannerCategory !== "FAV"
+          : fallback.scanAllMarkets
+      );
+      return {
+        scanAllMarkets: cat !== "FAV",
+        scannerCategory: cat,
+      };
+    })(),
+    watchlistPairs: Array.isArray(raw.watchlistPairs) ? watchlist : fallback.watchlistPairs,
     strategyRules: raw.strategyRules !== undefined ? parseStrategyRules(raw.strategyRules) : fallback.strategyRules,
+    preferredProvider:
+      raw.preferredProvider !== undefined
+        ? normalizeAiGatewayMode(String(raw.preferredProvider))
+        : fallback.preferredProvider ?? "AUTO",
+    preferredModel:
+      raw.preferredModel !== undefined
+        ? String(raw.preferredModel || "").trim().slice(0, 120)
+        : fallback.preferredModel ?? "",
+    allowProviderFailover:
+      raw.allowProviderFailover !== undefined
+        ? raw.allowProviderFailover !== false
+        : fallback.allowProviderFailover ?? true,
     updatedAtIso: new Date().toISOString(),
   };
 }
@@ -620,11 +740,20 @@ export async function runScheduledUserCycle(
             : "Exchange Position Closed";
 
         const sign = netPnl >= 0 ? "+" : "";
+        const durationMs = Math.max(1000, now - prev.openedAtMs);
+        const totalSecs = Math.floor(durationMs / 1000);
+        const durMins = Math.floor(totalSecs / 60);
+        const durSecs = totalSecs % 60;
+        const durationLabel = durMins >= 60
+          ? `${Math.floor(durMins / 60)}h ${durMins % 60}m`
+          : durMins > 0
+          ? `${durMins}m ${durSecs}s`
+          : `${durSecs}s`;
         const notif: StoredNotificationEvent = {
           id: `close-${prev.key}-${now}`,
           category: "TRADE_CLOSE",
           title: `Closed ${prev.symbol} ${prev.positionSide} (${sign}${netPnl.toFixed(2)} USDT)`,
-          body: `${closingReason} | Entry ${prev.entryPrice.toFixed(4)} -> Exit ${exitPx.toFixed(4)} | Fees ${fees.toFixed(4)} USDT | ROE ${sign}${roePct.toFixed(2)}%`,
+          body: `${closingReason} | Entry ${prev.entryPrice.toFixed(4)} -> Exit ${exitPx.toFixed(4)} | Fees ${fees.toFixed(4)} USDT | Net ${sign}${netPnl.toFixed(4)} (${sign}${roePct.toFixed(2)}%) | Duration ${durationLabel}`,
           symbol: prev.symbol,
           createdAtMs: now,
           tradeClose: {
@@ -638,11 +767,29 @@ export async function runScheduledUserCycle(
             netPnlUsdt: Number(netPnl.toFixed(4)),
             roePct: Number(roePct.toFixed(2)),
             totalFeesUsdt: Number(fees.toFixed(4)),
-            durationMs: Math.max(1000, now - prev.openedAtMs),
+            durationMs,
             closingReason,
           },
         };
         await vault.pushNotification(uid, notif);
+        await vault.saveClosedTrade(uid, {
+          id: notif.id,
+          symbol: prev.symbol,
+          positionSide: prev.positionSide,
+          mode: prev.mode,
+          leverage: prev.leverage,
+          quantity: prev.quantity,
+          entryPrice: prev.entryPrice,
+          exitPrice: exitPx,
+          grossPnlUsdt: Number(gross.toFixed(4)),
+          feeUsdt: Number(fees.toFixed(4)),
+          netPnlUsdt: Number(netPnl.toFixed(4)),
+          roePct: Number(roePct.toFixed(2)),
+          durationMs,
+          closingReason,
+          openedAtMs: prev.openedAtMs,
+          closedAtMs: now,
+        });
       }
 
       await vault.saveTrackedPositions(uid, nextTracked);
@@ -658,7 +805,8 @@ export async function runScheduledUserCycle(
   if (runtime.status !== "RUNNING") {
     return;
   }
-  if (!env.GEMINI_API_KEY) {
+  const cronGateway = new MultiProviderAiGateway(env);
+  if (!cronGateway.hasAnyConfiguredProvider()) {
     return;
   }
 
@@ -670,9 +818,44 @@ export async function runScheduledUserCycle(
   const cronStartMs = Date.now();
   const cronDeadline = linkAbortSignals(20_000);
   try {
-    const requestedSymbols = config.watchlistPairs.slice(0, 10);
+    const requestedSymbols = config.watchlistPairs
+      .map((s) => validateSymbol(s))
+      .filter((v, i, a) => a.indexOf(v) === i)
+      .slice(0, 15);
+    const cronScannerCategory = normalizeScannerCategory(config.scannerCategory, config.scanAllMarkets);
+    const cronScanBroad = cronScannerCategory !== "FAV";
+    if (!cronScanBroad && requestedSymbols.length === 0) {
+      const emptyMsg = "NO_WATCHLIST_MARKETS: Watchlist is empty. Star at least one USD-M Futures pair in Favorites.";
+      runtime.lastActionSummary = emptyMsg.slice(0, 260);
+      runtime.lastRankedSelection = {
+        totalMarketsAnalyzed: 0,
+        deepAnalyzedCount: 0,
+        validLongCount: 0,
+        validShortCount: 0,
+        rejectedCount: 0,
+        executionStatus: "NO_WATCHLIST_MARKETS",
+        selectedSymbol: null,
+        selectedDirection: null,
+        selectedReason: emptyMsg,
+        scannerCategory: cronScannerCategory,
+        diagnosis: {
+          source: "MARKET_DATA",
+          code: "WATCHLIST_EMPTY",
+          title: "Watchlist Favorites Empty",
+          explanation: emptyMsg,
+          remediation: "Star at least one USD-M Futures symbol in Markets or switch scanner filter to ALL / HOT.",
+          timestampMs: now,
+        },
+        candidates: [],
+      };
+      runtime.cycleCount += 1;
+      runtime.lastCycleTimestampMs = now;
+      await vault.saveEngineRuntime(runtime);
+      return;
+    }
+
     const [tickersRes, fundingRes, filtersRes, acctRes, tracked] = await Promise.all([
-      binanceClient.getFutures24hTickers(config.scanAllMarkets ? [] : requestedSymbols, envMode, {
+      binanceClient.getFutures24hTickers(cronScanBroad ? [] : requestedSymbols, envMode, {
         timeoutMs: 5_000,
         maxRetries: 0,
         maxHosts: 2,
@@ -696,18 +879,19 @@ export async function runScheduledUserCycle(
       vault.getTrackedPositions(uid),
     ]);
 
-    const allTickers = tickersRes;
+    const reqSet = new Set(requestedSymbols);
+    const allTickers = cronScanBroad
+      ? tickersRes
+      : tickersRes.filter((t) => reqSet.has(t.symbol.toUpperCase()));
     const fundingMap = new Map(fundingRes.map((f) => [f.symbol, f.fundingRatePct]));
     const tickerBySym = new Map(allTickers.map((t) => [t.symbol, t]));
-    const reqSet = new Set(requestedSymbols);
-    const rankedLiquid = [...allTickers]
-      .filter((t) => t.lastPrice > 0 && (reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET"))
-      .sort((a, b) => {
-        return (
-          Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10) -
-          Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10)
-        );
-      });
+    const rankedLiquid = filterTickersByScannerCategory(
+      allTickers,
+      cronScannerCategory,
+      requestedSymbols,
+      10_000_000,
+      envMode === "TESTNET"
+    );
 
     const openSymbols = tracked.map((p) => p.symbol);
     let liveAvailBalance: number | undefined;
@@ -723,24 +907,28 @@ export async function runScheduledUserCycle(
           ? Math.min(config.allocatedCapitalUsdt, liveAvailBalance)
           : liveAvailBalance
         : config.allocatedCapitalUsdt;
+    const effectiveUsedMargin = mode !== "PAPER" && liveAvailBalance !== undefined ? 0 : runtime.allocatedUsedUsdt;
 
     const cronNoLeverage = Boolean(config.noLeverageMode);
     const cronEffectiveLev = cronNoLeverage ? 1 : Math.min(20, Math.max(1, Math.round(config.futuresLeverage || 5)));
 
-    const pool = selectBroadScanPool(
-      rankedLiquid.length > 0 ? rankedLiquid : allTickers,
-      filtersRes,
-      {
-        availableUsdt: effectiveAvailForCheck,
-        usedMarginUsdt: runtime.allocatedUsedUsdt,
-        configuredLeverage: cronEffectiveLev,
-        noLeverageMode: cronNoLeverage,
-        maxRiskPerTradePct: config.maxRiskPerTradePct,
-        maxExposurePct: config.maxExposurePct,
-        openSymbols,
-      },
-      24
-    );
+    const pool = cronScanBroad
+      ? selectBroadScanPool(
+          rankedLiquid.length > 0 ? rankedLiquid : allTickers,
+          filtersRes,
+          {
+            availableUsdt: effectiveAvailForCheck,
+            usedMarginUsdt: effectiveUsedMargin,
+            configuredLeverage: cronEffectiveLev,
+            noLeverageMode: cronNoLeverage,
+            maxRiskPerTradePct: config.maxRiskPerTradePct,
+            maxExposurePct: config.maxExposurePct,
+            openSymbols,
+          },
+          24,
+          cronScannerCategory
+        )
+      : rankedLiquid.slice(0, 15);
 
     const klines1hMap = new Map<string, OHLCVCandle[]>();
     const kline1hResults = await mapWithConcurrency(
@@ -774,7 +962,7 @@ export async function runScheduledUserCycle(
 
     const eligCfg = {
       availableUsdt: effectiveAvailForCheck,
-      usedMarginUsdt: runtime.allocatedUsedUsdt,
+      usedMarginUsdt: effectiveUsedMargin,
       configuredLeverage: cronEffectiveLev,
       noLeverageMode: cronNoLeverage,
       maxRiskPerTradePct: config.maxRiskPerTradePct,
@@ -862,33 +1050,48 @@ export async function runScheduledUserCycle(
 
     let aiDecisions: AiDecision[] = [];
     let modelUsed = "eligibility-guard";
+    let providerUsed = "NONE";
     if (eligibleSnaps.length > 0) {
-      const remainingForGemini = Math.max(4_000, 20_000 - (Date.now() - cronStartMs) - 1_000);
-      const model = GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen");
-      const agent = new GeminiAgentClient(
-        env.GEMINI_API_KEY,
-        (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
-        model
-      );
-      const geminiRes = await agent.analyzeMarketsRanked({
-        snapshots: eligibleSnaps,
-        allocatedCapitalUsdt: effectiveAvailForCheck,
-        usedCapitalUsdt: runtime.allocatedUsedUsdt,
-        openPositionSymbols: openSymbols,
-        recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
-        minConfidence: config.minConfidence,
-        minRiskRewardRatio: config.minRiskRewardRatio,
-        allowNoTrade: config.allowNoTrade,
-        futuresLeverage: cronEffectiveLev,
-        noLeverageMode: cronNoLeverage,
-        scannedMarketsCount: allTickers.length,
-        strategyRules: config.strategyRules,
-        rejectedForEligibility,
-        deadlineMs: remainingForGemini,
-        signal: cronDeadline.signal,
-      });
-      aiDecisions = geminiRes.decisions;
-      modelUsed = geminiRes.modelUsed;
+      const remainingForAi = Math.max(4_000, 20_000 - (Date.now() - cronStartMs) - 1_000);
+      const telemetryBefore = await vault.getAiTelemetry(uid);
+      try {
+        const aiRes = await cronGateway.analyzeMarketsRanked(
+          {
+            snapshots: eligibleSnaps,
+            allocatedCapitalUsdt: effectiveAvailForCheck,
+            usedCapitalUsdt: effectiveUsedMargin,
+            openPositionSymbols: openSymbols,
+            recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
+            minConfidence: config.minConfidence,
+            minRiskRewardRatio: config.minRiskRewardRatio,
+            allowNoTrade: config.allowNoTrade,
+            futuresLeverage: cronEffectiveLev,
+            noLeverageMode: cronNoLeverage,
+            scannedMarketsCount: allTickers.length,
+            strategyRules: config.strategyRules,
+            rejectedForEligibility,
+            deadlineMs: remainingForAi,
+            signal: cronDeadline.signal,
+          },
+          {
+            preferredProvider: config.preferredProvider,
+            modelId: config.preferredModel,
+            allowProviderFailover: config.allowProviderFailover,
+            telemetry: telemetryBefore,
+          }
+        );
+        await vault.recordAiGatewayTelemetry(uid, aiRes.meta.attempts);
+        aiDecisions = cronScanBroad
+          ? aiRes.decisions
+          : aiRes.decisions.filter((d) => reqSet.has(d.symbol.toUpperCase()));
+        providerUsed = aiRes.meta.providerUsed;
+        modelUsed = `${aiRes.meta.providerUsed}:${aiRes.meta.resolvedModel}`;
+      } catch (aiErr) {
+        if (aiErr instanceof AiGatewayFailureError) {
+          await vault.recordAiGatewayTelemetry(uid, aiErr.attempts);
+        }
+        throw aiErr;
+      }
     }
 
     const ranked = evaluateRankedCandidatesPipeline({
@@ -917,7 +1120,7 @@ export async function runScheduledUserCycle(
       },
       runtimeSnapshot: {
         status: runtime.status,
-        allocatedUsedUsdt: runtime.allocatedUsedUsdt,
+        allocatedUsedUsdt: effectiveUsedMargin,
         dailyPnlUsdt: runtime.dailyPnlUsdt,
         openPositionsCount: openSymbols.length,
         openSymbols,
@@ -927,6 +1130,8 @@ export async function runScheduledUserCycle(
       minRiskRewardRatio: config.minRiskRewardRatio,
       futuresLeverage: cronEffectiveLev,
       noLeverageMode: cronNoLeverage,
+      scannerCategory: cronScannerCategory,
+      watchlistPairs: requestedSymbols,
       nowMs: now,
     });
 
@@ -1002,7 +1207,7 @@ export async function runScheduledUserCycle(
         },
         {
           status: runtime.status,
-          allocatedUsedUsdt: runtime.allocatedUsedUsdt,
+          allocatedUsedUsdt: effectiveUsedMargin,
           dailyPnlUsdt: runtime.dailyPnlUsdt,
           openPositionsCount: openSymbols.length,
           openSymbols,
@@ -1029,6 +1234,7 @@ export async function runScheduledUserCycle(
             stopLoss: cand.stopLoss,
             takeProfit: cand.takeProfit,
             leverage: candValidation.effectiveLeverage,
+            noLeverageMode: cronNoLeverage,
             marginType: config.futuresMarginType,
             positionSide: posSide,
           });
@@ -1172,6 +1378,8 @@ export default {
     // Public Health Check
     if (method === "GET" && path === "/health") {
       const colo = (request as Request & { cf?: { colo?: string } }).cf?.colo || "EDGE";
+      const healthGateway = new MultiProviderAiGateway(env);
+      const providersConfigured = healthGateway.getConfiguredProviders();
       return jsonResponse(request, env, 200, {
         status: "ok",
         service: "nemotrade-ai-usd-m-futures-worker",
@@ -1179,6 +1387,13 @@ export default {
         runtime: "cloudflare-workers-free",
         colo,
         model: GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen"),
+        defaultAiProvider: healthGateway.defaultProviderMode(),
+        aiProvidersConfigured: {
+          groq: providersConfigured.GROQ,
+          openrouter: providersConfigured.OPENROUTER,
+          sambaNova: providersConfigured.SAMBANOVA,
+          gemini: providersConfigured.GEMINI,
+        },
         kvBound: Boolean(env.NEMOTRADE_KV),
         binanceSecretsConfigured: Boolean(env.BINANCE_API_KEY && env.BINANCE_API_SECRET),
         geminiConfigured: Boolean(env.GEMINI_API_KEY),
@@ -1189,14 +1404,12 @@ export default {
       });
     }
 
-    // Rate limiting by IP + bucket (real Cloudflare edge traffic includes CF-Connecting-IP)
-    const cfIp = request.headers.get("CF-Connecting-IP");
-    const clientIp = cfIp || "local";
+    // Rate limiting by IP + bucket
+    const clientIp = request.headers.get("CF-Connecting-IP") || "local";
     const isSensitiveMutation = method === "POST" || method === "DELETE";
-    const maxAllowed = cfIp ? (isSensitiveMutation ? 30 : 120) : (isSensitiveMutation ? 500 : 1000);
     const limitResult = rateLimiter.check(
       `${clientIp}:${isSensitiveMutation ? "write" : "read"}`,
-      maxAllowed,
+      isSensitiveMutation ? 30 : 120,
       60_000
     );
     if (!limitResult.allowed) {
@@ -1246,9 +1459,7 @@ export default {
               .map((s) => s.trim().toUpperCase())
               .filter((s) => /^[A-Z0-9]{4,16}$/.test(s))
               .slice(0, 100)
-          : path === "/api/v1/markets/explorer"
-          ? []
-          : ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"];
+          : [];
         const binEnv: BinanceEnvironment =
           url.searchParams.get("env") === "TESTNET" ? "TESTNET" : "MAINNET";
         const allTickers = await binanceClient.getFutures24hTickers(symbols, binEnv);
@@ -1377,7 +1588,13 @@ export default {
               })()
             : Promise.resolve(null);
 
-          const [hosts, geminiCheck, credOutcome, diagExec, engineCfg, engineRuntime, tracked] =
+          const diagGateway = new MultiProviderAiGateway(env);
+          const aiProvidersConfigured = diagGateway.getConfiguredProviders();
+          const hasNonGeminiProvider =
+            aiProvidersConfigured.GROQ ||
+            aiProvidersConfigured.OPENROUTER ||
+            aiProvidersConfigured.SAMBANOVA;
+          const [hosts, geminiCheck, credOutcome, diagExec, engineCfg, engineRuntime, tracked, aiTelemetryBefore] =
             await Promise.all([
               binanceClient.diagnoseConnectivity(binEnv, {
                 timeoutMs: 4_000,
@@ -1402,7 +1619,75 @@ export default {
               vault.getEngineConfig(uid),
               vault.getEngineRuntime(uid),
               vault.getTrackedPositions(uid),
+              vault.getAiTelemetry(uid),
             ]);
+
+          const effectiveGatewayMode = normalizeAiGatewayMode(
+            engineCfg.preferredProvider || diagGateway.defaultProviderMode()
+          );
+          const effectiveFailover = engineCfg.allowProviderFailover ?? true;
+          let gatewayTestRes = null as Awaited<ReturnType<MultiProviderAiGateway["testGatewayConnection"]>> | null;
+          if (hasNonGeminiProvider && effectiveGatewayMode !== "GEMINI") {
+            gatewayTestRes = await diagGateway.testGatewayConnection({
+              preferredProvider: effectiveGatewayMode,
+              modelId: engineCfg.preferredModel || "",
+              allowProviderFailover: effectiveFailover,
+              telemetry: aiTelemetryBefore,
+              deadlineMs: 4_500,
+              signal: diagDeadline.signal,
+            });
+          } else if (hasNonGeminiProvider && effectiveGatewayMode === "GEMINI" && !geminiCheck.ok && effectiveFailover) {
+            gatewayTestRes = await diagGateway.testGatewayConnection({
+              preferredProvider: "AUTO",
+              allowProviderFailover: true,
+              telemetry: aiTelemetryBefore,
+              deadlineMs: 4_500,
+              signal: diagDeadline.signal,
+            });
+          }
+
+          const attemptsToRecord = [...(gatewayTestRes?.attempts || [])];
+          if (aiProvidersConfigured.GEMINI && !attemptsToRecord.some((a) => a.provider === "GEMINI")) {
+            attemptsToRecord.push({
+              provider: "GEMINI",
+              model: geminiCheck.modelUsed || GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen"),
+              resolvedModel: geminiCheck.modelUsed || GeminiAgentClient.sanitizeSupportedModel(env.GEMINI_MODEL || "gemini-4-hydrogen"),
+              ok: geminiCheck.ok,
+              httpStatus: geminiCheck.ok ? 200 : geminiCheck.httpStatus || 502,
+              latencyMs: geminiCheck.latencyMs || 0,
+              promptTokens: 0,
+              completionTokens: 0,
+              totalTokens: 0,
+              rateLimited: geminiCheck.httpStatus === 429,
+              cooldownAppliedMs: geminiCheck.httpStatus === 429 ? 15_000 : 0,
+              error: geminiCheck.ok ? "" : geminiCheck.message,
+              timestampMs: Date.now(),
+            });
+          }
+          const aiTelemetry =
+            attemptsToRecord.length > 0
+              ? await vault.recordAiGatewayTelemetry(uid, attemptsToRecord)
+              : aiTelemetryBefore;
+          const gatewayReadiness = summarizeGatewayReadiness(
+            diagGateway,
+            aiTelemetry,
+            effectiveGatewayMode,
+            engineCfg.preferredModel,
+            effectiveFailover,
+            gatewayTestRes && gatewayTestRes.ok
+              ? {
+                  requestedProvider: effectiveGatewayMode,
+                  requestedModel: engineCfg.preferredModel || "",
+                  providerUsed: gatewayTestRes.providerUsed,
+                  modelUsed: gatewayTestRes.modelUsed,
+                  resolvedModel: gatewayTestRes.resolvedModel,
+                  failoverOccurred:
+                    gatewayTestRes.failoverOccurred ||
+                    (effectiveGatewayMode !== "AUTO" && effectiveGatewayMode !== gatewayTestRes.providerUsed),
+                  attempts: attemptsToRecord,
+                }
+              : null
+          );
 
           const anyGeo451 = hosts.some((h) => h.geoRestricted451);
           const anyWaf403 = hosts.some((h) => h.httpStatus === 403);
@@ -1453,10 +1738,12 @@ export default {
 
           const geminiAction = geminiCheck.ok
             ? "Ready"
+            : gatewayReadiness.gatewayOk
+            ? `Gemini HTTP ${geminiCheck.httpStatus || 504}. Active AI Gateway automatically switched to ${gatewayReadiness.activeProvider} (${gatewayReadiness.activeModel}).`
             : geminiCheck.component === "GEMINI_API_KEY_MISSING"
             ? "Add GEMINI_API_KEY secret in Cloudflare Worker Dashboard -> Variables & Secrets."
             : geminiCheck.httpStatus === 503 || geminiCheck.httpStatus === 429
-            ? "Gemini upstream high demand / rate limit — retry diagnostics or Test AI Agent."
+            ? "Gemini upstream high demand / rate limit — retry diagnostics or use Multi-Provider AI Gateway."
             : "Verify GEMINI_API_KEY and GEMINI_MODEL in Cloudflare Worker Secrets.";
 
           const checks: DiagnosticCheckItem[] = [
@@ -1540,7 +1827,7 @@ export default {
                 : `Worker PoP hit HTTP ${anyGeo451 ? 451 : anyWaf403 ? 403 : 502}; device-direct market telemetry available.`,
               recommendedAction: tradingReachable
                 ? "Ready"
-                : "Android device automatically supplies market snapshots directly to Worker Gemini AI.",
+                : "Android device automatically supplies market snapshots directly to Worker AI Gateway.",
             },
             {
               key: "ORDER_EXECUTION_READY",
@@ -1607,13 +1894,16 @@ export default {
             },
           ];
 
-          const criticalFail = checks.some(
+          const nonAiCriticalFail = checks.some(
             (c) =>
               c.status === "FAIL" &&
-              (c.key === "GEMINI_CONNECTED" ||
-                c.key === "CLOUDFLARE_CONNECTED" ||
+              (c.key === "CLOUDFLARE_CONNECTED" ||
                 c.key === "BINANCE_AUTHENTICATED")
           );
+          const aiGatewayReady =
+            gatewayReadiness.gatewayStatus === "UNVERIFIED"
+              ? geminiCheck.ok
+              : gatewayReadiness.gatewayOk;
 
           return jsonResponse(request, env, 200, {
             environment: binEnv,
@@ -1624,8 +1914,25 @@ export default {
             geoRestrictedDetected: anyGeo451,
             geminiLatencyMs: geminiCheck.latencyMs,
             geminiModel: geminiCheck.modelUsed,
+            aiProvidersConfigured: {
+              groq: aiProvidersConfigured.GROQ,
+              openrouter: aiProvidersConfigured.OPENROUTER,
+              sambaNova: aiProvidersConfigured.SAMBANOVA,
+              gemini: aiProvidersConfigured.GEMINI,
+            },
+            aiGatewayMode: engineCfg.preferredProvider || "AUTO",
+            aiGatewayFailoverEnabled: effectiveFailover,
+            aiGatewayOk: aiGatewayReady,
+            aiGatewayStatus: gatewayReadiness.gatewayStatus,
+            aiActiveProvider: gatewayReadiness.activeProvider,
+            aiActiveModel: gatewayReadiness.activeModel,
+            aiSwitchReason: gatewayReadiness.switchReason,
+            aiProvidersConfiguredCount: gatewayReadiness.configuredCount,
+            aiProvidersReachableCount: gatewayReadiness.reachableCount,
+            aiProvidersHealthyCount: gatewayReadiness.healthyCount,
+            aiTelemetry,
             lastCycleSummary: engineRuntime.lastActionSummary,
-            overallReady: !criticalFail && geminiCheck.ok,
+            overallReady: !nonAiCriticalFail && aiGatewayReady,
             summary: `${checks.filter((c) => c.status === "PASS").length}/10 checks passed`,
             checks,
             hosts,
@@ -1963,6 +2270,40 @@ export default {
           const existingTracked = await vault.getTrackedPositions(uid);
           const posKey = `${symbol}_${resolvedPosSide}`;
           if (reduceOnly) {
+            const closingPos = existingTracked.find((t) => t.key === posKey || t.symbol === symbol);
+            if (closingPos && result.executedQty > 0) {
+              const exitPx = result.avgFillPrice || result.price || closingPos.lastMarkPrice || closingPos.entryPrice;
+              const qty = Math.min(closingPos.quantity, result.executedQty);
+              const isShortClose = closingPos.positionSide === "SHORT";
+              const gross = closingPos.entryPrice > 0 && exitPx > 0
+                ? isShortClose
+                  ? (closingPos.entryPrice - exitPx) * qty
+                  : (exitPx - closingPos.entryPrice) * qty
+                : closingPos.lastUnrealizedPnlUsdt;
+              const fee = (closingPos.entryPrice + exitPx) * qty * 0.0004;
+              const netPnl = gross - fee;
+              const marginUsed = Math.max(0.01, closingPos.initialMarginUsdt);
+              const roePct = (netPnl / marginUsed) * 100;
+              const closedAt = Date.now();
+              await vault.saveClosedTrade(uid, {
+                id: `close-${result.orderId || symbol}-${closedAt}`,
+                symbol: closingPos.symbol,
+                positionSide: closingPos.positionSide,
+                mode: closingPos.mode,
+                leverage: closingPos.leverage,
+                quantity: qty,
+                entryPrice: closingPos.entryPrice,
+                exitPrice: exitPx,
+                grossPnlUsdt: Number(gross.toFixed(4)),
+                feeUsdt: Number(fee.toFixed(4)),
+                netPnlUsdt: Number(netPnl.toFixed(4)),
+                roePct: Number(roePct.toFixed(2)),
+                durationMs: Math.max(1000, closedAt - closingPos.openedAtMs),
+                closingReason: "Manual Futures Close",
+                openedAtMs: closingPos.openedAtMs,
+                closedAtMs: closedAt,
+              });
+            }
             await vault.saveTrackedPositions(uid, existingTracked.filter((t) => t.key !== posKey));
           } else if (result.executedQty > 0) {
             const newTracked: StoredTrackedPosition = {
@@ -2046,7 +2387,7 @@ export default {
         return jsonResponse(request, env, 200, { environment: creds.environment, market: "FUTURES", symbol, trades });
       }
 
-      // --- Autonomous AI & Engine Endpoints (USD-M Futures Only) ---
+      // --- Autonomous AI & Multi-Provider Gateway Endpoints ---
       if (
         (method === "POST" || method === "GET") &&
         (path === "/api/v1/ai/test-connection" || path === "/api/v1/ai/test")
@@ -2054,16 +2395,168 @@ export default {
         const body = method === "POST"
           ? await readJsonBody(request).catch(() => ({} as Record<string, unknown>))
           : ({} as Record<string, unknown>);
-        const model = GeminiAgentClient.sanitizeSupportedModel(
-          String(body.modelId || url.searchParams.get("modelId") || env.GEMINI_MODEL || "gemini-4-hydrogen")
+        const [storedCfg, telemetry] = await Promise.all([
+          vault.getEngineConfig(uid),
+          vault.getAiTelemetry(uid),
+        ]);
+        const gateway = new MultiProviderAiGateway(env);
+        const preferredProvider =
+          body.preferredProvider !== undefined || body.provider !== undefined
+            ? String(body.preferredProvider || body.provider || "")
+            : url.searchParams.get("provider") || storedCfg.preferredProvider || gateway.defaultProviderMode();
+        const modelId = String(
+          body.modelId || url.searchParams.get("modelId") || storedCfg.preferredModel || ""
+        ).trim();
+        const allowProviderFailover =
+          body.allowProviderFailover !== undefined
+            ? body.allowProviderFailover !== false
+            : body.allowFailover !== undefined
+            ? body.allowFailover !== false
+            : storedCfg.allowProviderFailover ?? true;
+
+        const status = await gateway.testGatewayConnection({
+          preferredProvider,
+          modelId,
+          allowProviderFailover,
+          telemetry,
+          deadlineMs: 11_000,
+        });
+        const updatedTel = await vault.recordAiGatewayTelemetry(uid, status.attempts);
+        const testReadiness = summarizeGatewayReadiness(
+          gateway,
+          updatedTel,
+          preferredProvider,
+          modelId,
+          allowProviderFailover,
+          status.ok
+            ? {
+                requestedProvider: status.requestedProvider,
+                requestedModel: status.requestedModel,
+                providerUsed: status.providerUsed,
+                modelUsed: status.modelUsed,
+                resolvedModel: status.resolvedModel,
+                failoverOccurred: status.failoverOccurred,
+                attempts: status.attempts,
+              }
+            : null
         );
-        const agent = new GeminiAgentClient(
-          (env.GEMINI_API_KEY || "").trim(),
-          (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
-          model
+        return jsonResponse(request, env, status.ok ? 200 : status.httpStatus || 503, {
+          ...status,
+          aiGatewayOk: testReadiness.gatewayOk,
+          aiGatewayStatus: testReadiness.gatewayStatus,
+          aiActiveProvider: testReadiness.activeProvider,
+          aiActiveModel: testReadiness.activeModel,
+          aiSwitchReason: testReadiness.switchReason,
+          aiProvidersConfiguredCount: testReadiness.configuredCount,
+          aiProvidersReachableCount: testReadiness.reachableCount,
+          aiProvidersHealthyCount: testReadiness.healthyCount,
+        });
+      }
+
+      if ((method === "POST" || method === "GET") && path === "/api/v1/ai/providers/test") {
+        const body = method === "POST"
+          ? await readJsonBody(request).catch(() => ({} as Record<string, unknown>))
+          : ({} as Record<string, unknown>);
+        const gateway = new MultiProviderAiGateway(env);
+        const storedCfg = await vault.getEngineConfig(uid);
+        const singleProviderRaw = String(
+          body.provider || url.searchParams.get("provider") || ""
+        ).trim();
+        const singleProvider = normalizeAiProviderId(singleProviderRaw);
+        const modelOverride = String(
+          body.modelId || url.searchParams.get("modelId") || ""
+        ).trim();
+
+        if (singleProvider) {
+          const single = await gateway.testProviderIndependently(singleProvider, modelOverride, 9_000);
+          const telemetry = single.attempt
+            ? await vault.recordAiGatewayTelemetry(uid, [single.attempt])
+            : await vault.getAiTelemetry(uid);
+          const summary = summarizeGatewayReadiness(
+            gateway,
+            telemetry,
+            storedCfg.preferredProvider || gateway.defaultProviderMode(),
+            storedCfg.preferredModel || "",
+            storedCfg.allowProviderFailover ?? true
+          );
+          return jsonResponse(request, env, 200, {
+            results: [single.result],
+            anyOk: single.result.ok,
+            passedCount: single.result.ok ? 1 : 0,
+            configuredCount: single.result.configured ? 1 : 0,
+            aiGatewayOk: summary.gatewayOk,
+            aiGatewayStatus: summary.gatewayStatus,
+            aiActiveProvider: summary.activeProvider,
+            aiActiveModel: summary.activeModel,
+            aiSwitchReason: summary.switchReason,
+            aiProvidersConfiguredCount: summary.configuredCount,
+            aiProvidersReachableCount: summary.reachableCount,
+            aiProvidersHealthyCount: summary.healthyCount,
+            telemetry,
+            testedAtMs: Date.now(),
+          });
+        }
+
+        const overrides: Partial<Record<"GROQ" | "OPENROUTER" | "SAMBANOVA" | "GEMINI", string>> = {};
+        if (body.models && typeof body.models === "object" && !Array.isArray(body.models)) {
+          const mObj = body.models as Record<string, unknown>;
+          for (const key of ["GROQ", "OPENROUTER", "SAMBANOVA", "GEMINI"] as const) {
+            if (typeof mObj[key] === "string" && mObj[key].trim()) {
+              overrides[key] = mObj[key].trim();
+            }
+          }
+        }
+        const batch = await gateway.testAllProvidersIndependently(overrides);
+        const telemetry = await vault.recordAiGatewayTelemetry(uid, batch.attempts);
+        const summary = summarizeGatewayReadiness(
+          gateway,
+          telemetry,
+          storedCfg.preferredProvider || gateway.defaultProviderMode(),
+          storedCfg.preferredModel || "",
+          storedCfg.allowProviderFailover ?? true
         );
-        const status = await agent.testConnectivity({ deadlineMs: 11_000 });
-        return jsonResponse(request, env, status.ok ? 200 : status.httpStatus || 503, status);
+        return jsonResponse(request, env, 200, {
+          results: batch.results,
+          anyOk: batch.anyOk,
+          passedCount: batch.passedCount,
+          configuredCount: batch.configuredCount,
+          aiGatewayOk: summary.gatewayOk,
+          aiGatewayStatus: summary.gatewayStatus,
+          aiActiveProvider: summary.activeProvider,
+          aiActiveModel: summary.activeModel,
+          aiSwitchReason: summary.switchReason,
+          aiProvidersConfiguredCount: summary.configuredCount,
+          aiProvidersReachableCount: summary.reachableCount,
+          aiProvidersHealthyCount: summary.healthyCount,
+          telemetry,
+          testedAtMs: Date.now(),
+        });
+      }
+
+      if (method === "GET" && path === "/api/v1/ai/telemetry") {
+        const gateway = new MultiProviderAiGateway(env);
+        const [telemetry, storedCfg] = await Promise.all([
+          vault.getAiTelemetry(uid),
+          vault.getEngineConfig(uid),
+        ]);
+        const summary = summarizeGatewayReadiness(
+          gateway,
+          telemetry,
+          storedCfg.preferredProvider || gateway.defaultProviderMode(),
+          storedCfg.preferredModel || "",
+          storedCfg.allowProviderFailover ?? true
+        );
+        return jsonResponse(request, env, 200, {
+          ...telemetry,
+          aiGatewayOk: summary.gatewayOk,
+          aiGatewayStatus: summary.gatewayStatus,
+          aiActiveProvider: summary.activeProvider,
+          aiActiveModel: summary.activeModel,
+          aiSwitchReason: summary.switchReason,
+          aiProvidersConfiguredCount: summary.configuredCount,
+          aiProvidersReachableCount: summary.reachableCount,
+          aiProvidersHealthyCount: summary.healthyCount,
+        });
       }
 
       if (method === "POST" && path === "/api/v1/ai/chat") {
@@ -2078,16 +2571,47 @@ export default {
           .filter((h): h is Record<string, unknown> => typeof h === "object" && h !== null)
           .map((h) => ({ isUser: Boolean(h.isUser), text: String(h.text || "") }));
 
-        const model = GeminiAgentClient.sanitizeSupportedModel(
-          String(body.modelId || env.GEMINI_MODEL || "gemini-4-hydrogen")
-        );
-        const agent = new GeminiAgentClient(
-          (env.GEMINI_API_KEY || "").trim(),
-          (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
-          model
-        );
-        const result = await agent.chatWithContext(question, contextSummary, history);
-        return jsonResponse(request, env, 200, result);
+        const [storedCfg, telemetry] = await Promise.all([
+          vault.getEngineConfig(uid),
+          vault.getAiTelemetry(uid),
+        ]);
+        const gateway = new MultiProviderAiGateway(env);
+        const preferredProvider =
+          body.preferredProvider !== undefined || body.provider !== undefined
+            ? String(body.preferredProvider || body.provider || "")
+            : storedCfg.preferredProvider || gateway.defaultProviderMode();
+        const modelId = String(body.modelId || storedCfg.preferredModel || "").trim();
+        const allowProviderFailover =
+          body.allowProviderFailover !== undefined
+            ? body.allowProviderFailover !== false
+            : storedCfg.allowProviderFailover ?? true;
+
+        try {
+          const { text, meta } = await gateway.chatWithContext(question, contextSummary, history, {
+            preferredProvider,
+            modelId,
+            allowProviderFailover,
+            telemetry,
+          });
+          await vault.recordAiGatewayTelemetry(uid, meta.attempts);
+          return jsonResponse(request, env, 200, {
+            text,
+            modelUsed: meta.modelUsed,
+            resolvedModel: meta.resolvedModel,
+            providerUsed: meta.providerUsed,
+            requestedProvider: meta.requestedProvider,
+            requestedModel: meta.requestedModel,
+            failoverOccurred: meta.failoverOccurred,
+            latencyMs: meta.latencyMs,
+            tokenUsage: meta.tokenUsage,
+            attempts: meta.attempts,
+          });
+        } catch (chatErr) {
+          if (chatErr instanceof AiGatewayFailureError) {
+            await vault.recordAiGatewayTelemetry(uid, chatErr.attempts);
+          }
+          throw chatErr;
+        }
       }
 
       if (method === "POST" && path === "/api/v1/ai/vision") {
@@ -2096,23 +2620,39 @@ export default {
         if (imageBase64.length < 32) {
           return jsonResponse(request, env, 400, { error: "Base64 chart image is required." });
         }
-        const model = GeminiAgentClient.sanitizeSupportedModel(
-          String(body.modelId || env.GEMINI_MODEL || "gemini-4-hydrogen")
-        );
-        const agent = new GeminiAgentClient(
-          (env.GEMINI_API_KEY || "").trim(),
-          (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
-          model
-        );
-        const result = await agent.analyzeChartVision({
+        const storedCfg = await vault.getEngineConfig(uid);
+        const gateway = new MultiProviderAiGateway(env);
+        const requestedProvider =
+          body.preferredProvider !== undefined
+            ? String(body.preferredProvider || "")
+            : storedCfg.preferredProvider || "GEMINI";
+        const allowProviderFailover =
+          body.allowProviderFailover !== undefined
+            ? body.allowProviderFailover !== false
+            : storedCfg.allowProviderFailover ?? true;
+        const { vision, meta } = await gateway.analyzeChartVision({
           imageBase64,
           mimeType: String(body.mimeType || "image/jpeg"),
           note: String(body.note || ""),
           liveTickerContext: String(body.liveTickerContext || ""),
           minConfidence: Number(body.minConfidence || 0.7),
           minRiskRewardRatio: Number(body.minRiskRewardRatio || 1.6),
+          requestedProvider,
+          modelId: String(body.modelId || "").trim(),
+          allowProviderFailover,
         });
-        return jsonResponse(request, env, 200, result);
+        await vault.recordAiGatewayTelemetry(uid, meta.attempts);
+        return jsonResponse(request, env, 200, {
+          vision,
+          modelUsed: meta.modelUsed,
+          resolvedModel: meta.resolvedModel,
+          providerUsed: meta.providerUsed,
+          requestedProvider: meta.requestedProvider,
+          failoverOccurred: meta.failoverOccurred,
+          latencyMs: meta.latencyMs,
+          tokenUsage: meta.tokenUsage,
+          attempts: meta.attempts,
+        });
       }
 
       if (method === "POST" && path === "/api/v1/ai/analyze-now") {
@@ -2122,10 +2662,47 @@ export default {
         const stageTimingsMs: Record<string, number> = {};
         try {
           const body = await readJsonBody(request, 256 * 1024);
-          const requestedSymbols: string[] = Array.isArray(body.symbols)
-            ? body.symbols.map((s) => validateSymbol(s)).slice(0, 12)
-            : ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
-          const scanAllMarkets = body.scanAllMarkets !== false;
+          const [runtime, storedCfg] = await Promise.all([
+            vault.getEngineRuntime(uid),
+            vault.getEngineConfig(uid),
+          ]);
+          const hasExplicitSymbols = Array.isArray(body.symbols);
+          const requestedSymbols: string[] = (
+            hasExplicitSymbols
+              ? (body.symbols as unknown[]).map((s: unknown) => validateSymbol(s))
+              : storedCfg.watchlistPairs.map((s) => validateSymbol(s))
+          )
+            .filter((v: string, i: number, a: string[]) => a.indexOf(v) === i)
+            .slice(0, 15);
+          const clientSnapshots = parseClientSnapshots(body.marketSnapshots);
+          const scannerCategory: ScannerCategory = normalizeScannerCategory(
+            body.scannerCategory,
+            body.scanAllMarkets !== undefined
+              ? body.scanAllMarkets === true
+              : !hasExplicitSymbols && clientSnapshots.length > 0
+              ? true
+              : storedCfg.scannerCategory
+              ? storedCfg.scannerCategory !== "FAV"
+              : Boolean(storedCfg.scanAllMarkets)
+          );
+          const scanAllMarkets = scannerCategory !== "FAV";
+          if (!scanAllMarkets && requestedSymbols.length === 0) {
+            const emptyMsg =
+              "NO_WATCHLIST_MARKETS: No valid Watchlist markets selected. Star at least one USD-M Futures pair in Favorites.";
+            return jsonResponse(request, env, 400, {
+              error: emptyMsg,
+              component: "WATCHLIST_EMPTY",
+              diagnosis: {
+                source: "MARKET_DATA",
+                code: "WATCHLIST_EMPTY",
+                title: "Watchlist Favorites Empty",
+                explanation: emptyMsg,
+                remediation: "Open Markets and star at least one USD-M Futures pair, or switch scanner filter to ALL / HOT.",
+                timestampMs: Date.now(),
+              },
+            });
+          }
+          const reqSet = new Set(requestedSymbols);
           const allocatedCapitalUsdt = Math.max(0, Number(body.allocatedCapitalUsdt || 0));
           const noLeverageMode = body.noLeverageMode === true;
           const futuresLeverage = noLeverageMode
@@ -2140,7 +2717,6 @@ export default {
             : [];
           const strategyRules: StrategyRulePromptDto[] = parseStrategyRules(body.strategyRules);
 
-          const runtime = await vault.getEngineRuntime(uid);
           const requestedMode =
             body.tradingMode === "TESTNET" || body.tradingMode === "LIVE" || body.tradingMode === "PAPER"
               ? body.tradingMode
@@ -2153,7 +2729,31 @@ export default {
               : "STOPPED";
           const envMode: BinanceEnvironment = requestedMode === "TESTNET" ? "TESTNET" : "MAINNET";
 
-          const clientSnapshots = parseClientSnapshots(body.marketSnapshots);
+          let filteredClientSnapshots = clientSnapshots;
+          if (!scanAllMarkets) {
+            filteredClientSnapshots = clientSnapshots.filter((s) => reqSet.has(s.symbol.toUpperCase()));
+          } else if (scannerCategory === "GAINERS") {
+            const gainersOnly = clientSnapshots.filter((s) => s.change24hPct > 0);
+            if (gainersOnly.length > 0) filteredClientSnapshots = gainersOnly;
+          } else if (scannerCategory === "LOSERS") {
+            const losersOnly = clientSnapshots.filter((s) => s.change24hPct < 0);
+            if (losersOnly.length > 0) filteredClientSnapshots = losersOnly;
+          }
+          if (!scanAllMarkets && clientSnapshots.length > 0 && filteredClientSnapshots.length === 0) {
+            const mismatchMsg = `NO_WATCHLIST_MARKETS: None of the submitted market snapshots matched your Watchlist (${requestedSymbols.join(", ")}).`;
+            return jsonResponse(request, env, 400, {
+              error: mismatchMsg,
+              component: "WATCHLIST_EMPTY",
+              diagnosis: {
+                source: "MARKET_DATA",
+                code: "WATCHLIST_EMPTY",
+                title: "Watchlist Snapshot Mismatch",
+                explanation: mismatchMsg,
+                remediation: "Refresh Markets or check your Watchlist selection.",
+                timestampMs: Date.now(),
+              },
+            });
+          }
           const clientFiltersMap = parseClientSymbolFilters(body.symbolFilters);
           let liveAvailBalance: number | undefined =
             body.availableUsdt !== undefined && Number(body.availableUsdt) >= 0
@@ -2168,11 +2768,11 @@ export default {
           let filtersMap = clientFiltersMap;
 
           const stage1Start = Date.now();
-          if (clientSnapshots.length > 0) {
-            finalSnapshots = clientSnapshots;
-            prelimSnapshots = clientSnapshots;
-            scannedCount = Math.max(scannedCount, clientSnapshots.length);
-            deepCount = clientSnapshots.length;
+          if (filteredClientSnapshots.length > 0) {
+            finalSnapshots = filteredClientSnapshots;
+            prelimSnapshots = filteredClientSnapshots;
+            scannedCount = Math.max(scannedCount, filteredClientSnapshots.length);
+            deepCount = filteredClientSnapshots.length;
             if (requestedMode !== "PAPER" && liveAvailBalance === undefined) {
               const creds = await vault.getCredentials(uid);
               if (creds && creds.environment === envMode) {
@@ -2248,7 +2848,9 @@ export default {
             if (tickersSettled.status === "rejected") {
               throw tickersSettled.reason;
             }
-            const allTickers = tickersSettled.value;
+            const allTickers = scanAllMarkets
+              ? tickersSettled.value
+              : tickersSettled.value.filter((t) => reqSet.has(t.symbol.toUpperCase()));
             const fundingList = fundingSettled.value;
             if (filtersMap.size === 0) filtersMap = filtersSettled;
             if (acctSettled) {
@@ -2260,14 +2862,13 @@ export default {
 
             const fundingMap = new Map(fundingList.map((f) => [f.symbol, f.fundingRatePct]));
             const tickerBySym = new Map(allTickers.map((t) => [t.symbol, t]));
-            const reqSet = new Set(requestedSymbols);
-            const rankedLiquid = [...allTickers]
-              .filter((t) => t.lastPrice > 0 && (reqSet.has(t.symbol) || t.quoteVolume >= 10_000_000 || envMode === "TESTNET"))
-              .sort((a, b) => {
-                const scoreA = Math.abs(a.priceChangePercent) * Math.log10(a.quoteVolume + 10);
-                const scoreB = Math.abs(b.priceChangePercent) * Math.log10(b.quoteVolume + 10);
-                return scoreB - scoreA;
-              });
+            const rankedLiquid = filterTickersByScannerCategory(
+              allTickers,
+              scannerCategory,
+              requestedSymbols,
+              10_000_000,
+              envMode === "TESTNET"
+            );
 
             const preCheckAvail =
               liveAvailBalance !== undefined && liveAvailBalance >= 0
@@ -2275,24 +2876,29 @@ export default {
                   ? Math.min(allocatedCapitalUsdt, liveAvailBalance)
                   : liveAvailBalance
                 : allocatedCapitalUsdt;
+            const effectiveUsedMarginStage1 =
+              requestedMode !== "PAPER" && liveAvailBalance !== undefined ? 0 : runtime.allocatedUsedUsdt;
 
             const preFilterStart = Date.now();
-            const finalPool = selectBroadScanPool(
-              rankedLiquid.length > 0 ? rankedLiquid : allTickers,
-              filtersMap,
-              {
-                availableUsdt: preCheckAvail,
-                usedMarginUsdt: runtime.allocatedUsedUsdt,
-                configuredLeverage: futuresLeverage,
-                noLeverageMode,
-                maxRiskPerTradePct,
-                maxExposurePct,
-                openSymbols: openPositionSymbols,
-              },
-              24
-            );
+            const finalPool = scanAllMarkets
+              ? selectBroadScanPool(
+                  rankedLiquid.length > 0 ? rankedLiquid : allTickers,
+                  filtersMap,
+                  {
+                    availableUsdt: preCheckAvail,
+                    usedMarginUsdt: effectiveUsedMarginStage1,
+                    configuredLeverage: futuresLeverage,
+                    noLeverageMode,
+                    maxRiskPerTradePct,
+                    maxExposurePct,
+                    openSymbols: openPositionSymbols,
+                  },
+                  24,
+                  scannerCategory
+                )
+              : rankedLiquid.slice(0, 15);
             stageTimingsMs.preFilterMs = Date.now() - preFilterStart;
-            scannedCount = allTickers.length;
+            scannedCount = scanAllMarkets ? allTickers.length : Math.max(requestedSymbols.length, allTickers.length);
             deepCount = finalPool.length;
 
             const klineStart = Date.now();
@@ -2344,11 +2950,13 @@ export default {
                   ? Math.min(allocatedCapitalUsdt, liveAvailBalance)
                   : liveAvailBalance
                 : allocatedCapitalUsdt;
+            const effectiveUsedMarginPrelim =
+              requestedMode !== "PAPER" && liveAvailBalance !== undefined ? 0 : runtime.allocatedUsedUsdt;
             const prelimEligibilityCheck = evaluateMarketEligibilityBatch(
               snapshotsToEligibilityInputs(prelimSnapshots, filtersMap),
               {
                 availableUsdt: prelimAvail,
-                usedMarginUsdt: runtime.allocatedUsedUsdt,
+                usedMarginUsdt: effectiveUsedMarginPrelim,
                 configuredLeverage: futuresLeverage,
                 noLeverageMode,
                 maxRiskPerTradePct,
@@ -2432,9 +3040,12 @@ export default {
                 : liveAvailBalance
               : allocatedCapitalUsdt;
 
+          const effectiveUsedMargin =
+            requestedMode !== "PAPER" && liveAvailBalance !== undefined ? 0 : runtime.allocatedUsedUsdt;
+
           const eligibilityCfg = {
             availableUsdt: effectiveAvailForCheck,
-            usedMarginUsdt: runtime.allocatedUsedUsdt,
+            usedMarginUsdt: effectiveUsedMargin,
             configuredLeverage: futuresLeverage,
             noLeverageMode,
             maxRiskPerTradePct,
@@ -2471,7 +3082,7 @@ export default {
           };
           const runtimeSnapshot = {
             status: effectiveStatus,
-            allocatedUsedUsdt: runtime.allocatedUsedUsdt,
+            allocatedUsedUsdt: effectiveUsedMargin,
             dailyPnlUsdt: runtime.dailyPnlUsdt,
             openPositionsCount: runtime.openPositionsCount,
             openSymbols: openPositionSymbols,
@@ -2495,9 +3106,11 @@ export default {
               minRiskRewardRatio,
               futuresLeverage,
               noLeverageMode,
+              scannerCategory,
+              watchlistPairs: requestedSymbols,
             });
             const fallbackSymbol =
-              eligibilityReport.cheapestOverallSymbol || allEvaluatedSnaps[0]?.symbol || requestedSymbols[0] || "BTCUSDT";
+              eligibilityReport.cheapestOverallSymbol || allEvaluatedSnaps[0]?.symbol || requestedSymbols[0] || "NONE";
             runtime.status = effectiveStatus;
             runtime.activeMode = requestedMode;
             runtime.cycleCount += 1;
@@ -2511,13 +3124,13 @@ export default {
               {
                 stage: "1_AUTH_AND_BALANCE",
                 status: effectiveAvailForCheck > 0 ? "PASS" : "WARN",
-                summary: `Mode=${requestedMode} | Leverage=${futuresLeverage}x${noLeverageMode ? " (NO_LEVERAGE)" : ""} | EffectiveAvail=$${effectiveAvailForCheck.toFixed(2)}`,
+                summary: `Mode=${requestedMode} | Scanner=${scannerCategory} | Leverage=${futuresLeverage}x${noLeverageMode ? " (NO_LEVERAGE)" : ""} | EffectiveAvail=$${effectiveAvailForCheck.toFixed(2)}`,
                 durationMs: stageTimingsMs.marketDataMs ?? 0,
               },
               {
                 stage: "2_MARKET_UNIVERSE_SCAN",
                 status: "PASS",
-                summary: `Scanned ${scannedCount} USD-M perpetual markets; balanced pool=${deepCount}`,
+                summary: `Scanned ${scannedCount} USD-M perpetual markets (${scannerCategory}); pool=${deepCount}`,
                 durationMs: stageTimingsMs.preFilterMs ?? 0,
               },
               {
@@ -2566,10 +3179,12 @@ export default {
               computedNotionalUsdt: 0,
               effectiveLeverage: futuresLeverage,
               noLeverageMode,
+              scannerCategory,
               scannedMarketsCount: scannedCount,
               deepAnalyzedCount: deepCount,
               eligibilityReport,
               rankedSelection: rankedZero.report,
+              diagnosis: rankedZero.report.diagnosis,
               stageLogs: zeroStageLogs,
               cycleDurationMs: stageTimingsMs.totalMs,
               stageTimingsMs,
@@ -2588,33 +3203,61 @@ export default {
             .filter((r) => !r.eligible)
             .map((r) => r.rejectionReason);
 
-          const geminiStart = Date.now();
-          const model = GeminiAgentClient.sanitizeSupportedModel(
-            String(body.modelId || env.GEMINI_MODEL || "gemini-4-hydrogen")
-          );
-          const agent = new GeminiAgentClient(
-            (env.GEMINI_API_KEY || "").trim(),
-            (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
-            model
-          );
-          const { decisions: aiDecisions, modelUsed } = await agent.analyzeMarketsRanked({
-            snapshots: eligibleSnaps,
-            allocatedCapitalUsdt: effectiveAvailForCheck,
-            usedCapitalUsdt: runtime.allocatedUsedUsdt,
-            openPositionSymbols,
-            recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
-            minConfidence,
-            minRiskRewardRatio,
-            allowNoTrade: body.allowNoTrade !== false,
-            futuresLeverage,
-            noLeverageMode,
-            scannedMarketsCount: scannedCount,
-            strategyRules,
-            rejectedForEligibility: rejectedReasons,
-            deadlineMs: remainingMs - 500,
-            signal: cycleDeadline.signal,
-          });
-          stageTimingsMs.geminiMs = Date.now() - geminiStart;
+          const aiStart = Date.now();
+          const gateway = new MultiProviderAiGateway(env);
+          const aiTelemetryBefore = await vault.getAiTelemetry(uid);
+          const preferredProvider =
+            body.preferredProvider !== undefined || body.provider !== undefined
+              ? String(body.preferredProvider || body.provider || "")
+              : storedCfg.preferredProvider || gateway.defaultProviderMode();
+          const preferredModel = String(body.modelId || storedCfg.preferredModel || "").trim();
+          const allowProviderFailover =
+            body.allowProviderFailover !== undefined
+              ? body.allowProviderFailover !== false
+              : storedCfg.allowProviderFailover ?? true;
+
+          let rawAiDecisions: AiDecision[] = [];
+          let aiMeta;
+          try {
+            const rankedAiRes = await gateway.analyzeMarketsRanked(
+              {
+                snapshots: eligibleSnaps,
+                allocatedCapitalUsdt: effectiveAvailForCheck,
+                usedCapitalUsdt: effectiveUsedMargin,
+                openPositionSymbols,
+                recentPerformanceSummary: `USD-M Futures Daily PnL: ${runtime.dailyPnlUsdt.toFixed(2)} USDT`,
+                minConfidence,
+                minRiskRewardRatio,
+                allowNoTrade: body.allowNoTrade !== false,
+                futuresLeverage,
+                noLeverageMode,
+                scannedMarketsCount: scannedCount,
+                strategyRules,
+                rejectedForEligibility: rejectedReasons,
+                deadlineMs: remainingMs - 500,
+                signal: cycleDeadline.signal,
+              },
+              {
+                preferredProvider,
+                modelId: preferredModel,
+                allowProviderFailover,
+                telemetry: aiTelemetryBefore,
+              }
+            );
+            rawAiDecisions = rankedAiRes.decisions;
+            aiMeta = rankedAiRes.meta;
+            await vault.recordAiGatewayTelemetry(uid, aiMeta.attempts);
+          } catch (aiErr) {
+            if (aiErr instanceof AiGatewayFailureError) {
+              await vault.recordAiGatewayTelemetry(uid, aiErr.attempts);
+            }
+            throw aiErr;
+          }
+          const modelUsed = `${aiMeta.providerUsed}:${aiMeta.resolvedModel}`;
+          stageTimingsMs.geminiMs = Date.now() - aiStart;
+          const aiDecisions = scanAllMarkets
+            ? rawAiDecisions
+            : rawAiDecisions.filter((d) => reqSet.has(d.symbol.toUpperCase()));
 
           // Fetch missing symbol filters for AI directional candidates if needed
           for (const aiDec of aiDecisions) {
@@ -2649,6 +3292,8 @@ export default {
             minRiskRewardRatio,
             futuresLeverage,
             noLeverageMode,
+            scannerCategory,
+            watchlistPairs: requestedSymbols,
           });
 
           const decision = ranked.selectedDecision;
@@ -2659,7 +3304,7 @@ export default {
           runtime.cycleCount += 1;
           runtime.lastCycleTimestampMs = Date.now();
           runtime.lastRankedSelection = ranked.report as unknown as Record<string, unknown>;
-          runtime.lastActionSummary = `${decision.action} ${decision.symbol} (${validation.effectiveLeverage}x, scanned ${scannedCount}, ${ranked.report.validLongCount}L/${ranked.report.validShortCount}S/${ranked.report.rejectedCount}R) via ${modelUsed} (${validation.approved ? "APPROVED" : "BLOCKED"})`;
+          runtime.lastActionSummary = `${decision.action} ${decision.symbol} (${scannerCategory}, ${validation.effectiveLeverage}x, scanned ${scannedCount}, ${ranked.report.validLongCount}L/${ranked.report.validShortCount}S/${ranked.report.rejectedCount}R) via ${modelUsed} (${validation.approved ? "APPROVED" : "BLOCKED"})`;
           await vault.saveEngineRuntime(runtime);
 
           stageTimingsMs.totalMs = Date.now() - cycleStartMs;
@@ -2670,19 +3315,19 @@ export default {
             {
               stage: "1_AUTH_AND_BALANCE",
               status: effectiveAvailForCheck > 0 ? "PASS" : "WARN",
-              summary: `Mode=${requestedMode} | Leverage=${validation.effectiveLeverage}x${noLeverageMode ? " (NO_LEVERAGE)" : ""} | EffectiveAvail=$${effectiveAvailForCheck.toFixed(2)}`,
+              summary: `Mode=${requestedMode} | Scanner=${scannerCategory} | Leverage=${validation.effectiveLeverage}x${noLeverageMode ? " (NO_LEVERAGE)" : ""} | EffectiveAvail=$${effectiveAvailForCheck.toFixed(2)}`,
               durationMs: stageTimingsMs.marketDataMs ?? 0,
             },
             {
               stage: "2_MARKET_UNIVERSE_SCAN",
               status: "PASS",
-              summary: `Scanned ${scannedCount} USD-M perpetual markets; balanced pool=${deepCount}`,
+              summary: `Scanned ${scannedCount} USD-M perpetual markets (${scannerCategory}); pool=${deepCount}`,
               durationMs: stageTimingsMs.preFilterMs ?? 0,
             },
             {
               stage: "3_MTF_TECHNICAL_ANALYSIS",
               status: "PASS",
-              summary: `1h/4h telemetry on ${allEvaluatedSnaps.length} contracts (${bullCount} bullish, ${bearCount} bearish, ${htfCount} non-neutral 4h)`,
+              summary: `1h/4h+S/R telemetry on ${allEvaluatedSnaps.length} contracts (${bullCount} bullish, ${bearCount} bearish, ${htfCount} non-neutral 4h)`,
               durationMs: stageTimingsMs.klineScanMs ?? 0,
             },
             {
@@ -2694,7 +3339,7 @@ export default {
             {
               stage: "5_AI_STRATEGY_GATE",
               status: ranked.report.validLongCount + ranked.report.validShortCount > 0 ? "PASS" : "WARN",
-              summary: `Model=${modelUsed} | ${ranked.report.validLongCount}L/${ranked.report.validShortCount}S valid, ${ranked.report.rejectedCount} rejected`,
+              summary: `Gateway=${aiMeta.providerUsed} (${aiMeta.resolvedModel}${aiMeta.failoverOccurred ? ", FAILOVER" : ""}) | Tokens=${aiMeta.tokenUsage.totalTokens} | ${ranked.report.validLongCount}L/${ranked.report.validShortCount}S valid, ${ranked.report.rejectedCount} rejected`,
               durationMs: stageTimingsMs.geminiMs ?? 0,
             },
             {
@@ -2705,18 +3350,45 @@ export default {
             },
           ];
 
+          const telemetryAfterAnalyze = await vault.getAiTelemetry(uid);
+          const analyzeReadiness = summarizeGatewayReadiness(
+            gateway,
+            telemetryAfterAnalyze,
+            preferredProvider,
+            preferredModel,
+            allowProviderFailover,
+            aiMeta
+          );
+
           return jsonResponse(request, env, 200, {
             decision,
             approved: validation.approved,
             reason: validation.reason,
-            modelUsed,
+            modelUsed: aiMeta.resolvedModel,
+            providerUsed: aiMeta.providerUsed,
+            requestedProvider: aiMeta.requestedProvider,
+            requestedModel: aiMeta.requestedModel,
+            resolvedModel: aiMeta.resolvedModel,
+            failoverOccurred: aiMeta.failoverOccurred,
+            tokenUsage: aiMeta.tokenUsage,
+            aiAttempts: aiMeta.attempts,
+            aiGatewayOk: analyzeReadiness.gatewayOk,
+            aiGatewayStatus: analyzeReadiness.gatewayStatus,
+            aiActiveProvider: analyzeReadiness.activeProvider,
+            aiActiveModel: analyzeReadiness.activeModel,
+            aiSwitchReason: analyzeReadiness.switchReason,
+            aiProvidersConfiguredCount: analyzeReadiness.configuredCount,
+            aiProvidersReachableCount: analyzeReadiness.reachableCount,
+            aiProvidersHealthyCount: analyzeReadiness.healthyCount,
             computedNotionalUsdt: validation.computedOrderNotionalUsdt,
             effectiveLeverage: validation.effectiveLeverage,
             noLeverageMode,
+            scannerCategory,
             scannedMarketsCount: scannedCount,
             deepAnalyzedCount: deepCount,
             eligibilityReport,
             rankedSelection: ranked.report,
+            diagnosis: ranked.report.diagnosis,
             stageLogs,
             cycleDurationMs: stageTimingsMs.totalMs,
             stageTimingsMs,
@@ -2771,8 +3443,35 @@ export default {
               ? Math.min(allocatedCapitalUsdt, liveAvailBalance)
               : liveAvailBalance
             : allocatedCapitalUsdt;
+        const effectiveUsedMargin =
+          requestedMode !== "PAPER" && liveAvailBalance !== undefined ? 0 : runtime.allocatedUsedUsdt;
 
         const clientSnaps = parseClientSnapshots(body.marketSnapshots);
+        const eligScannerCategory = normalizeScannerCategory(
+          body.scannerCategory,
+          body.scanAllMarkets !== undefined
+            ? body.scanAllMarkets === true
+            : cfg.scannerCategory
+            ? cfg.scannerCategory !== "FAV"
+            : cfg.scanAllMarkets
+        );
+        const eligScanBroad = eligScannerCategory !== "FAV";
+        if (!eligScanBroad && requestedSymbols.length === 0 && clientSnaps.length === 0) {
+          return jsonResponse(request, env, 200, {
+            eligibleCount: 0,
+            totalChecked: 0,
+            availableUsdt: Number(Math.max(0, effectiveAvail - effectiveUsedMargin).toFixed(4)),
+            effectiveLeverage: futuresLeverage,
+            noLeverageMode,
+            maxRiskPerTradePct,
+            maxExposurePct,
+            lowestMinRequiredCapitalUsdt: 0,
+            summaryReason:
+              "NO_WATCHLIST_MARKETS: No valid Watchlist markets selected. Star at least one pair in Favorites.",
+            results: [],
+            checkedAtMs: Date.now(),
+          });
+        }
         const clientFiltersMap = parseClientSymbolFilters(body.symbolFilters);
         const filtersMap =
           clientFiltersMap.size > 0
@@ -2781,7 +3480,18 @@ export default {
 
         let snapshots = clientSnaps;
         if (snapshots.length === 0) {
-          const tickers = await binanceClient.getFutures24hTickers(requestedSymbols, envMode).catch(() => []);
+          const rawTickers = await binanceClient
+            .getFutures24hTickers(eligScanBroad ? [] : requestedSymbols, envMode)
+            .catch(() => []);
+          const tickers = eligScanBroad
+            ? filterTickersByScannerCategory(
+                rawTickers,
+                eligScannerCategory,
+                requestedSymbols,
+                10_000_000,
+                envMode === "TESTNET"
+              ).slice(0, 24)
+            : rawTickers;
           snapshots = tickers.map((t) => ({
             symbol: t.symbol,
             lastPrice: t.lastPrice,
@@ -2802,6 +3512,10 @@ export default {
             emaAlignment: "MIXED" as const,
             recentSupport: t.lastPrice * 0.98,
             recentResistance: t.lastPrice * 1.02,
+            priorSupport: t.lastPrice * 0.98,
+            priorResistance: t.lastPrice * 1.02,
+            breakoutSignal: "NONE" as const,
+            breakoutStrength: 0,
             volumeSurgeRatio: 1,
             trendBias: "NEUTRAL" as const,
             htfTrendBias: "NEUTRAL" as const,
@@ -2814,7 +3528,7 @@ export default {
           snapshotsToEligibilityInputs(snapshots, filtersMap),
           {
             availableUsdt: effectiveAvail,
-            usedMarginUsdt: runtime.allocatedUsedUsdt,
+            usedMarginUsdt: effectiveUsedMargin,
             configuredLeverage: futuresLeverage,
             noLeverageMode,
             maxRiskPerTradePct,
@@ -2823,6 +3537,62 @@ export default {
           }
         );
         return jsonResponse(request, env, 200, report);
+      }
+
+      if (method === "GET" && path === "/api/v1/performance") {
+        const closedTrades = await vault.getClosedTrades(uid);
+        const totalTrades = closedTrades.length;
+        const wins = closedTrades.filter((t) => t.netPnlUsdt > 0).length;
+        const losses = closedTrades.filter((t) => t.netPnlUsdt <= 0).length;
+        const winRatePct = totalTrades > 0 ? Number(((wins / totalTrades) * 100).toFixed(2)) : 0;
+        const grossProfit = closedTrades
+          .filter((t) => t.netPnlUsdt > 0)
+          .reduce((acc, t) => acc + t.netPnlUsdt, 0);
+        const grossLossAbs = closedTrades
+          .filter((t) => t.netPnlUsdt < 0)
+          .reduce((acc, t) => acc + Math.abs(t.netPnlUsdt), 0);
+        const netPnlUsdt = Number(closedTrades.reduce((acc, t) => acc + t.netPnlUsdt, 0).toFixed(4));
+        const grossPnlUsdt = Number(closedTrades.reduce((acc, t) => acc + t.grossPnlUsdt, 0).toFixed(4));
+        const totalFeesUsdt = Number(closedTrades.reduce((acc, t) => acc + t.feeUsdt, 0).toFixed(4));
+        const profitFactor =
+          grossLossAbs > 1e-9
+            ? Number((grossProfit / grossLossAbs).toFixed(2))
+            : grossProfit > 0
+            ? 99.9
+            : 0;
+        const chronological = [...closedTrades].sort((a, b) => a.closedAtMs - b.closedAtMs);
+        let equity = 0;
+        let peak = 0;
+        let maxDrawdownUsdt = 0;
+        for (const t of chronological) {
+          equity += t.netPnlUsdt;
+          if (equity > peak) peak = equity;
+          const dd = peak - equity;
+          if (dd > maxDrawdownUsdt) maxDrawdownUsdt = dd;
+        }
+        const ddBase = Math.max(peak, 1);
+        const maxDrawdownPct = totalTrades > 0 ? Number(Math.min(100, (maxDrawdownUsdt / ddBase) * 100).toFixed(2)) : 0;
+        const avgDurationMs =
+          totalTrades > 0
+            ? Math.round(closedTrades.reduce((acc, t) => acc + Math.max(0, t.durationMs), 0) / totalTrades)
+            : 0;
+        return jsonResponse(request, env, 200, {
+          trades: closedTrades,
+          summary: {
+            totalTrades,
+            wins,
+            losses,
+            winRatePct,
+            netPnlUsdt,
+            grossPnlUsdt,
+            totalFeesUsdt,
+            profitFactor,
+            maxDrawdownUsdt: Number(maxDrawdownUsdt.toFixed(4)),
+            maxDrawdownPct,
+            avgDurationMs,
+          },
+          serverTimestampMs: Date.now(),
+        });
       }
 
       if (method === "POST" && path === "/api/v1/engine/config") {
@@ -2866,10 +3636,18 @@ export default {
         const body = await readJsonBody(request);
         const mode = body.mode === "TESTNET" || body.mode === "LIVE" ? body.mode : "PAPER";
 
+        let savedCfg = await vault.getEngineConfig(uid);
         if (body.config && typeof body.config === "object" && !Array.isArray(body.config)) {
-          const existingCfg = await vault.getEngineConfig(uid);
-          const merged = sanitizeEngineConfig(uid, { ...(body.config as Record<string, unknown>), tradingMode: mode }, existingCfg);
-          await vault.saveEngineConfig(merged);
+          savedCfg = sanitizeEngineConfig(uid, { ...(body.config as Record<string, unknown>), tradingMode: mode }, savedCfg);
+          await vault.saveEngineConfig(savedCfg);
+        }
+
+        const startScannerCat = normalizeScannerCategory(savedCfg.scannerCategory, savedCfg.scanAllMarkets);
+        if (startScannerCat === "FAV" && savedCfg.watchlistPairs.length === 0 && mode !== "PAPER") {
+          return jsonResponse(request, env, 400, {
+            started: false,
+            message: "No valid Watchlist markets selected. Star at least one USD-M Futures pair in Favorites before starting AI.",
+          });
         }
 
         if (mode !== "PAPER") {
@@ -2893,7 +3671,7 @@ export default {
             });
           }
         } else {
-          await binanceClient.getFutures24hTickers(["BTCUSDT"], "MAINNET", {
+          await binanceClient.getFutures24hTickers(savedCfg.watchlistPairs.slice(0, 1), "MAINNET", {
             timeoutMs: 4_500,
             maxRetries: 0,
             maxHosts: 2,
@@ -2927,7 +3705,11 @@ export default {
 
       if (method === "POST" && path === "/api/v1/analytics/walk-forward") {
         const body = await readJsonBody(request);
-        const symbol = validateSymbol(body.symbol || "BTCUSDT");
+        const rawWfSymbol = String(body.symbol || "").trim().toUpperCase();
+        if (!rawWfSymbol) {
+          return jsonResponse(request, env, 400, { error: "Select a USD-M Futures symbol before running walk-forward backtest." });
+        }
+        const symbol = validateSymbol(rawWfSymbol);
         const timeframe = ["15m", "1h", "4h", "1d"].includes(String(body.timeframe))
           ? String(body.timeframe)
           : "1h";
@@ -2964,6 +3746,16 @@ export default {
         binanceCode: info.binanceCode,
         message: info.message,
       });
+      const gatewayExtras =
+        err instanceof AiGatewayFailureError
+          ? {
+              requestedProvider: err.requestedProvider,
+              requestedModel: err.requestedModel,
+              failoverOccurred: false,
+              tokenUsage: err.tokenUsage,
+              attempts: err.attempts,
+            }
+          : {};
       return jsonResponse(request, env, info.responseStatus, {
         error: info.message,
         component: info.component,
@@ -2972,6 +3764,8 @@ export default {
         geoRestricted: info.geoRestricted,
         wafBlocked: info.wafBlocked,
         recommendedAction: info.recommendedAction,
+        diagnosis: buildDiagnosisFromError(info),
+        ...gatewayExtras,
       });
     }
   },

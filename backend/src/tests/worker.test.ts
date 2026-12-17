@@ -1,12 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BinanceFuturesClient, BinanceGeoRestrictedError } from "../binanceClient";
+import {
+  computeMultiLayerQualityBreakdown,
+  evaluateRankedCandidatesPipeline,
+  filterTickersByScannerCategory,
+  normalizeScannerCategory,
+} from "../candidatePipeline";
 import { decryptCredentialSecret, encryptCredentialSecret, maskApiKey, signBinanceQuery, timingSafeEqual } from "../cryptoWeb";
-import { evaluateSymbolEligibility } from "../eligibilityChecker";
+import { evaluateMarketEligibilityBatch, evaluateSymbolEligibility } from "../eligibilityChecker";
 import { GeminiAgentClient } from "../geminiAgent";
 import { IsolateRateLimiter } from "../rateLimit";
 import { DeterministicRiskEngine } from "../riskEngine";
 import { buildTechnicalSnapshot, OHLCVCandle } from "../technicalAnalysis";
+import {
+  MultiProviderAiGateway,
+  normalizeAiGatewayMode,
+  normalizeAiProviderId,
+  parseDurationHintMs,
+  stripReasoningAndMarkdown,
+  summarizeGatewayReadiness,
+} from "../aiGateway";
 import { KVNamespaceLike, WorkerEnv } from "../types";
 import worker from "../worker";
 
@@ -1614,8 +1628,8 @@ test("Minimum Order Eligibility Checker skips high-minimum BTCUSDT, passes only 
     assert.equal(jsonA.eligibilityReport.cheapestEligibleSymbol, "SOLUSDT");
     const btcRow = jsonA.eligibilityReport.results.find((r) => r.symbol === "BTCUSDT");
     assert.ok(btcRow && !btcRow.eligible);
-    assert.equal(btcRow.rejectionCode, "MARGIN_AND_FEES");
-    assert.ok(btcRow.minRequiredCapitalUsdt >= 20);
+    assert.equal(btcRow!.rejectionCode, "MARGIN_AND_FEES");
+    assert.ok(btcRow!.minRequiredCapitalUsdt >= 20);
     assert.equal(jsonA.decision.symbol, "SOLUSDT");
     assert.equal(jsonA.effectiveLeverage, 5); // Never increased leverage!
     assert.ok(!lastGeminiPrompt.includes('"symbol":"BTCUSDT"'));
@@ -1681,9 +1695,9 @@ test("Minimum Order Eligibility Checker skips high-minimum BTCUSDT, passes only 
     assert.equal(eligJson.eligibleCount, 0);
     const solElig = eligJson.results.find((r) => r.symbol === "SOLUSDT");
     assert.ok(solElig);
-    assert.equal(solElig.rejectionCode, "RISK_LIMIT");
-    assert.ok(solElig.minMarginPlusFeesUsdt > 3.0 && solElig.minMarginPlusFeesUsdt < 4.0);
-    assert.ok(solElig.minCapitalForRiskUsdt > 4.0);
+    assert.equal(solElig!.rejectionCode, "RISK_LIMIT");
+    assert.ok(solElig!.minMarginPlusFeesUsdt > 3.0 && solElig!.minMarginPlusFeesUsdt < 4.0);
+    assert.ok(solElig!.minCapitalForRiskUsdt > 4.0);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -3310,5 +3324,1412 @@ test("Worker /api/v1/ai/analyze-now scans multiple LONG/SHORT markets without pi
     globalThis.fetch = originalFetch;
   }
 });
+
+test("Watchlist-only TRXUSDT enforces single source of truth, blocks empty watchlist, skips $4.55@1x cleanly, and tracks open->close in Cron", async () => {
+  const { runScheduledUserCycle } = await import("../worker");
+  const { FreePlanStorageVault } = await import("../storageVault");
+  const env = makeEnv({ GEMINI_API_KEY: "test-gemini-key-1234", NEMOTRADE_KV: undefined });
+  const originalFetch = globalThis.fetch;
+  const vault = new FreePlanStorageVault(env);
+  const uid = "worker_owner";
+  const headers = { Authorization: "Bearer test-worker-secret-token", "Content-Type": "application/json" };
+
+  let seenGeminiPrompt = "";
+  let leverageSetTo: number[] = [];
+  let binancePositionOpen = false;
+  let userTradesReturnClosing = false;
+
+  // Set default empty watchlist first and assert analyze-now returns clear WATCHLIST_EMPTY error without BTCUSDT fallback
+  try {
+    const emptyEligRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/markets/eligibility", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ availableUsdt: 4.55, noLeverageMode: true, tradingMode: "TESTNET" }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(emptyEligRes.status, 200);
+    const emptyEligJson = (await emptyEligRes.json()) as { totalChecked: number; summaryReason: string };
+    assert.equal(emptyEligJson.totalChecked, 0);
+    assert.ok(emptyEligJson.summaryReason.includes("NO_WATCHLIST_MARKETS"));
+
+    const emptyAnalyzeRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ tradingMode: "TESTNET", availableUsdt: 4.55, noLeverageMode: true }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(emptyAnalyzeRes.status, 400);
+    const emptyAnalyzeJson = (await emptyAnalyzeRes.json()) as { error: string; component: string };
+    assert.equal(emptyAnalyzeJson.component, "WATCHLIST_EMPTY");
+    assert.ok(!emptyAnalyzeJson.error.includes("BTCUSDT"));
+
+    // Save ONLY TRXUSDT in Watchlist (single source of truth) with scanAllMarkets = false
+    const cfgRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/engine/config", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          tradingMode: "TESTNET",
+          allocatedCapitalUsdt: 0,
+          futuresLeverage: 1,
+          noLeverageMode: true,
+          maxRiskPerTradePct: 5.0,
+          maxExposurePct: 90.0,
+          scanAllMarkets: false,
+          watchlistPairs: ["TRXUSDT"],
+          keepTrackingEnabled: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(cfgRes.status, 200);
+
+    // Put stale Paper allocatedUsedUsdt in runtime to prove TESTNET/LIVE does not double-count Paper margin!
+    const rt = await vault.getEngineRuntime(uid);
+    rt.allocatedUsedUsdt = 50;
+    rt.status = "RUNNING";
+    rt.activeMode = "TESTNET";
+    await vault.saveEngineRuntime(rt);
+    await vault.saveEncryptedCredentials(
+      uid,
+      "test-api-key",
+      "test-api-secret",
+      "TESTNET",
+      1,
+      true,
+      6.5,
+      6.5
+    );
+
+    let availBalanceMock = "4.55";
+    let priceCursor = 0.235;
+    const trxCandles = Array.from({ length: 80 }, (_, i) => {
+      const open = priceCursor;
+      const step = i % 4 === 2 ? -0.00012 : 0.00024;
+      const close = open + step;
+      priceCursor = close;
+      const high = Math.max(open, close) + 0.00025;
+      const low = Math.min(open, close) - 0.0002;
+      const openT = 1700000000000 + i * 3600000;
+      return [openT, open.toFixed(5), high.toFixed(5), low.toFixed(5), close.toFixed(5), String(25000 + (i % 5) * 300), openT + 3599000];
+    });
+    const nowTs = Date.now();
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const bodyStr = init?.body ? String(init.body) : "";
+      if (url.includes("/fapi/v1/time")) {
+        return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+      }
+      if (url.includes("/fapi/v2/account")) {
+        return new Response(
+          JSON.stringify({
+            canTrade: true,
+            totalWalletBalance: availBalanceMock,
+            availableBalance: availBalanceMock,
+            assets: [{ asset: "USDT", walletBalance: availBalanceMock, availableBalance: availBalanceMock }],
+            positions: binancePositionOpen
+              ? [{
+                  symbol: "TRXUSDT",
+                  positionSide: "LONG",
+                  positionAmt: "25",
+                  entryPrice: "0.25",
+                  markPrice: "0.26",
+                  unRealizedProfit: "0.25",
+                  leverage: "1",
+                  isolatedMargin: "6.25",
+                  liquidationPrice: "0.01",
+                }]
+              : [],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/positionSide/dual")) {
+        return new Response(JSON.stringify({ dualSidePosition: false }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/exchangeInfo")) {
+        return new Response(
+          JSON.stringify({
+            symbols: [
+              { symbol: "BTCUSDT", status: "TRADING", filters: [{ filterType: "LOT_SIZE", stepSize: "0.001", minQty: "0.001" }, { filterType: "MIN_NOTIONAL", notional: "5" }] },
+              { symbol: "TRXUSDT", status: "TRADING", filters: [{ filterType: "LOT_SIZE", stepSize: "1", minQty: "1" }, { filterType: "PRICE_FILTER", tickSize: "0.0001" }, { filterType: "MIN_NOTIONAL", notional: "5" }] },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/ticker/24hr")) {
+        // Deliberately return BTCUSDT alongside TRXUSDT to verify strict Watchlist filtering!
+        return new Response(
+          JSON.stringify([
+            { symbol: "BTCUSDT", lastPrice: "95000", priceChangePercent: "5.5", quoteVolume: "9000000000", highPrice: "96000", lowPrice: "91000" },
+            { symbol: "TRXUSDT", lastPrice: "0.25", priceChangePercent: "2.8", quoteVolume: "650000000", highPrice: "0.258", lowPrice: "0.242" },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/premiumIndex")) {
+        return new Response(JSON.stringify([{ symbol: "TRXUSDT", markPrice: "0.25", lastFundingRate: "0.0001" }]), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/klines")) {
+        assert.ok(url.includes("TRXUSDT"), `Unexpected klines fetch outside TRXUSDT Watchlist: ${url}`);
+        return new Response(JSON.stringify(trxCandles), { status: 200 });
+      }
+      if (url.includes(":generateContent")) {
+        seenGeminiPrompt = bodyStr;
+        // Deliberately include BTCUSDT in Gemini response to verify worker strips non-watchlist pairs!
+        const aiPayload = JSON.stringify({
+          candidates: [
+            {
+              action: "LONG",
+              symbol: "BTCUSDT",
+              confidence: 0.95,
+              entryPrice: 95000,
+              stopLoss: 94000,
+              takeProfit: 98000,
+              positionFraction: 0.5,
+              setupType: "BREAKOUT",
+              recommendedLeverage: 1,
+              technicalSummary: "Contaminated BTCUSDT decision",
+              reasoning: "Should be stripped",
+            },
+            {
+              action: "LONG",
+              symbol: "TRXUSDT",
+              confidence: 0.88,
+              entryPrice: 0.25,
+              stopLoss: 0.245,
+              takeProfit: 0.265,
+              positionFraction: 0.8,
+              setupType: "EMA_PULLBACK",
+              recommendedLeverage: 5,
+              technicalSummary: "Bullish TRXUSDT 1h + 4h",
+              reasoning: "Aligned momentum",
+            },
+          ],
+        });
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: aiPayload }] } }] }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/leverage")) {
+        const m = bodyStr.match(/leverage=(\d+)/);
+        if (m) leverageSetTo.push(Number(m[1]));
+        return new Response(JSON.stringify({ leverage: Number(m?.[1] || 1), symbol: "TRXUSDT" }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/marginType")) {
+        return new Response(JSON.stringify({ code: 200, msg: "success" }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/order") && init?.method === "POST") {
+        assert.ok(bodyStr.includes("symbol=TRXUSDT"));
+        if (bodyStr.includes("type=MARKET")) {
+          binancePositionOpen = true;
+          return new Response(JSON.stringify({ orderId: 9101, executedQty: "25", avgPrice: "0.25", cummulativeQuoteQty: "6.25" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ orderId: bodyStr.includes("STOP") ? 9102 : 9103, status: "NEW" }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/openOrders")) {
+        return new Response(JSON.stringify([{ orderId: 9102, type: "STOP_MARKET" }, { orderId: 9103, type: "TAKE_PROFIT_MARKET" }]), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/userTrades")) {
+        return new Response(
+          JSON.stringify(
+            userTradesReturnClosing
+              ? [{ id: 1, orderId: 9101, symbol: "TRXUSDT", side: "BUY", price: "0.25", qty: "25", commission: "0.0025", realizedPnl: "0", time: nowTs },
+                 { id: 2, orderId: 9103, symbol: "TRXUSDT", side: "SELL", price: "0.265", qty: "25", commission: "0.0026", realizedPnl: "0.375", time: nowTs + 60000 }]
+              : []
+          ),
+          { status: 200 }
+        );
+      }
+      return new Response("[]", { status: 200 });
+    }) as typeof fetch;
+
+    // Step 1: With $4.55 @ 1x, TRXUSDT ($5.00 minNotional) cleanly skips & explains without BTCUSDT
+    const res455 = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ tradingMode: "TESTNET", noLeverageMode: true, maxRiskPerTradePct: 5.0 }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(res455.status, 200);
+    const json455 = (await res455.json()) as {
+      approved: boolean;
+      reason: string;
+      decision: { symbol: string; action: string };
+      rankedSelection: { candidates: Array<{ symbol: string }> };
+    };
+    assert.equal(json455.approved, false);
+    assert.equal(json455.decision.action, "NO_TRADE");
+    assert.equal(json455.decision.symbol, "TRXUSDT");
+    assert.ok(json455.reason.includes("INSUFFICIENT BALANCE"));
+    assert.ok(json455.rankedSelection.candidates.every((c) => c.symbol === "TRXUSDT"));
+
+    // Step 2: With $7.00 @ 1x on TESTNET (above $6.56 min capital req at 80% max exposure), analyze-now approves ONLY TRXUSDT 1x LONG
+    availBalanceMock = "7.00";
+    const res650 = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ tradingMode: "TESTNET", noLeverageMode: true, maxRiskPerTradePct: 5.0 }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(res650.status, 200);
+    const json650 = (await res650.json()) as {
+      approved: boolean;
+      effectiveLeverage: number;
+      decision: { symbol: string; action: string };
+      rankedSelection: { candidates: Array<{ symbol: string }> };
+    };
+    assert.equal(
+      json650.approved,
+      true,
+      `Expected approved=true for $6.50@1x TRXUSDT: reason=${(json650 as { reason?: string }).reason} decision=${JSON.stringify(json650.decision)}`
+    );
+    assert.equal(json650.effectiveLeverage, 1);
+    assert.equal(json650.decision.symbol, "TRXUSDT");
+    assert.equal(json650.decision.action, "LONG");
+    assert.ok(!seenGeminiPrompt.includes("BTCUSDT"), "BTCUSDT must never enter Gemini prompt in Watchlist mode");
+    assert.ok(json650.rankedSelection.candidates.every((c) => c.symbol === "TRXUSDT"));
+
+    // Step 3: Cron Cycle 1 -> opens TRXUSDT 1x LONG + verifies SL/TP + Keep Tracking stores TRXUSDT_LONG
+    await runScheduledUserCycle(uid, env, vault);
+    assert.ok(leverageSetTo.every((l) => l === 1), `1x No Leverage violated: ${leverageSetTo.join(",")}`);
+    const trackedAfterOpen = await vault.getTrackedPositions(uid);
+    assert.equal(trackedAfterOpen.length, 1);
+    assert.equal(trackedAfterOpen[0].symbol, "TRXUSDT");
+    assert.equal(trackedAfterOpen[0].leverage, 1);
+    const openNotifs = await vault.getNotifications(uid);
+    assert.ok(openNotifs.some((n) => n.category === "ORDER" && n.symbol === "TRXUSDT"));
+
+    // Step 4: Cron Cycle 2 -> position closed on exchange -> Keep Tracking emits TRADE_CLOSE with PnL, fees, duration, exit reason
+    binancePositionOpen = false;
+    userTradesReturnClosing = true;
+    await runScheduledUserCycle(uid, env, vault);
+    const closeNotifs = await vault.getNotifications(uid);
+    const closeEvt = closeNotifs.find((n) => n.category === "TRADE_CLOSE" && n.symbol === "TRXUSDT");
+    assert.ok(closeEvt, "Expected TRADE_CLOSE notification for TRXUSDT");
+    assert.ok(closeEvt!.body.includes("Fees"), "Expected Fees in TRADE_CLOSE notification");
+    assert.ok(closeEvt!.body.includes("Duration"), "Expected Duration in TRADE_CLOSE notification");
+    assert.ok(closeEvt!.tradeClose!.netPnlUsdt > 0, "Expected positive net PnL on winning TP exit");
+    assert.ok(closeEvt!.tradeClose!.closingReason.includes("Take-Profit"));
+
+    // Verify GET /api/v1/performance returns persisted real closed trade metrics
+    const perfRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/performance", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(perfRes.status, 200);
+    const perfJson = (await perfRes.json()) as {
+      trades: Array<{ symbol: string; netPnlUsdt: number }>;
+      summary: { totalTrades: number; wins: number; winRatePct: number; netPnlUsdt: number; totalFeesUsdt: number };
+    };
+    assert.equal(perfJson.summary.totalTrades, 1);
+    assert.equal(perfJson.summary.wins, 1);
+    assert.equal(perfJson.summary.winRatePct, 100);
+    assert.ok(perfJson.summary.netPnlUsdt > 0);
+    assert.equal(perfJson.trades[0].symbol, "TRXUSDT");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("ScannerCategory filtering, non-lookahead S/R breakout detection, 4-layer quality ranking, and SelfDiagnosisReport", async () => {
+  const tickers = [
+    { symbol: "ALPHAUSDT", lastPrice: 1.5, priceChangePercent: 12.4, quoteVolume: 180_000_000 },
+    { symbol: "BETAUSDT", lastPrice: 2.0, priceChangePercent: -9.8, quoteVolume: 220_000_000 },
+    { symbol: "GAMMAUSDT", lastPrice: 10.0, priceChangePercent: 3.1, quoteVolume: 900_000_000 },
+    { symbol: "TRXUSDT", lastPrice: 0.25, priceChangePercent: -1.4, quoteVolume: 400_000_000 },
+  ];
+
+  assert.equal(normalizeScannerCategory("TRENDING", false), "HOT");
+  assert.equal(normalizeScannerCategory(undefined, true), "ALL");
+  assert.equal(normalizeScannerCategory(undefined, false), "FAV");
+
+  const gainers = filterTickersByScannerCategory(tickers, "GAINERS", ["TRXUSDT"]);
+  assert.deepEqual(gainers.map((t) => t.symbol), ["ALPHAUSDT", "GAMMAUSDT"]);
+
+  const losers = filterTickersByScannerCategory(tickers, "LOSERS", ["TRXUSDT"]);
+  assert.deepEqual(losers.map((t) => t.symbol), ["BETAUSDT", "TRXUSDT"]);
+
+  const favOnly = filterTickersByScannerCategory(tickers, "FAV", ["TRXUSDT"]);
+  assert.deepEqual(favOnly.map((t) => t.symbol), ["TRXUSDT"]);
+
+  const hotRanked = filterTickersByScannerCategory(tickers, "HOT", ["TRXUSDT"]);
+  assert.equal(hotRanked[0].symbol, "ALPHAUSDT");
+
+  // Build 40 trending candles capped under 102.0 resistance on bars 0..38, then bar 39 breaks out cleanly to 104.8
+  const breakoutCandles: OHLCVCandle[] = [];
+  for (let i = 0; i < 40; i++) {
+    const t = 1700000000000 + i * 3600000;
+    if (i < 39) {
+      const base = 92.0 + i * 0.24;
+      const close = Math.min(101.6, base + (i % 3 === 0 ? -0.15 : 0.22));
+      breakoutCandles.push({
+        openTime: t,
+        open: base - 0.12,
+        high: i === 38 ? 102.0 : Math.min(102.0, close + 0.35),
+        low: Math.max(91.5, close - 0.5),
+        close,
+        volume: 10_000 + i * 100,
+        closeTime: t + 3599000,
+      });
+    } else {
+      breakoutCandles.push({
+        openTime: t,
+        open: 101.5,
+        high: 105.0,
+        low: 101.3,
+        close: 104.8,
+        volume: 32_000,
+        closeTime: t + 3599000,
+      });
+    }
+  }
+  const snap = buildTechnicalSnapshot("ALPHAUSDT", breakoutCandles, 5.2, 500_000_000, "BULLISH", 0.01);
+  assert.equal(snap.priorResistance, 102.0);
+  assert.ok(snap.priorSupport < 102.0);
+  assert.equal(snap.breakoutSignal, "BULL_BREAKOUT");
+  assert.ok(snap.breakoutStrength >= 60);
+
+  const filtersMap = new Map([["ALPHAUSDT", { minNotional: 5, minQty: 1, stepSize: 1 }]]);
+  const eligCfgSmall = {
+    availableUsdt: 25,
+    usedMarginUsdt: 0,
+    configuredLeverage: 5,
+    noLeverageMode: false,
+    maxRiskPerTradePct: 5,
+    maxExposurePct: 80,
+    openSymbols: [],
+  };
+  const eligSmall = evaluateMarketEligibilityBatch(
+    [{ symbol: "ALPHAUSDT", lastPrice: snap.lastPrice, minNotional: 5, minQty: 1, stepSize: 1, atrPct: snap.atrPct, quantScore: snap.quantScore }],
+    eligCfgSmall
+  );
+  const kMap = new Map([["ALPHAUSDT", breakoutCandles]]);
+  const rankedSmall = evaluateRankedCandidatesPipeline({
+    totalMarketsAnalyzed: 1,
+    allSnapshots: [snap],
+    aiDecisions: [],
+    filtersMap,
+    eligibilityReport: eligSmall,
+    eligibilityCfg: eligCfgSmall,
+    strategyRules: [],
+    klines1hMap: kMap,
+    riskEngine: new DeterministicRiskEngine(),
+    riskConfigBase: {
+      allocatedCapitalUsdt: 25,
+      tradingMode: "PAPER",
+      liveModeUnlocked: false,
+      marketCategory: "FUTURES",
+      futuresLeverage: 5,
+      noLeverageMode: false,
+      maxRiskPerTradePct: 5,
+      maxDailyLossPct: 5,
+      maxOpenPositions: 4,
+      maxExposurePct: 80,
+      minRiskRewardRatio: 1.5,
+    },
+    runtimeSnapshot: {
+      status: "RUNNING",
+      allocatedUsedUsdt: 0,
+      dailyPnlUsdt: 0,
+      openPositionsCount: 0,
+      openSymbols: [],
+      recentOrderTimestampsMs: {},
+    },
+    minConfidence: 0.65,
+    minRiskRewardRatio: 1.5,
+    futuresLeverage: 5,
+    scannerCategory: "GAINERS",
+  });
+  assert.equal(rankedSmall.report.diagnosis?.code, "MIN_NOTIONAL_AND_BALANCE");
+
+  const eligCfg = {
+    ...eligCfgSmall,
+    availableUsdt: 150,
+  };
+  const elig = evaluateMarketEligibilityBatch(
+    [{ symbol: "ALPHAUSDT", lastPrice: snap.lastPrice, minNotional: 5, minQty: 1, stepSize: 1, atrPct: snap.atrPct, quantScore: snap.quantScore }],
+    eligCfg
+  );
+  const ranked = evaluateRankedCandidatesPipeline({
+    totalMarketsAnalyzed: 1,
+    allSnapshots: [snap],
+    aiDecisions: [],
+    filtersMap,
+    eligibilityReport: elig,
+    eligibilityCfg: eligCfg,
+    strategyRules: [],
+    klines1hMap: kMap,
+    riskEngine: new DeterministicRiskEngine(),
+    riskConfigBase: {
+      allocatedCapitalUsdt: 150,
+      tradingMode: "PAPER",
+      liveModeUnlocked: false,
+      marketCategory: "FUTURES",
+      futuresLeverage: 5,
+      noLeverageMode: false,
+      maxRiskPerTradePct: 5,
+      maxDailyLossPct: 5,
+      maxOpenPositions: 4,
+      maxExposurePct: 80,
+      minRiskRewardRatio: 1.5,
+    },
+    runtimeSnapshot: {
+      status: "RUNNING",
+      allocatedUsedUsdt: 0,
+      dailyPnlUsdt: 0,
+      openPositionsCount: 0,
+      openSymbols: [],
+      recentOrderTimestampsMs: {},
+    },
+    minConfidence: 0.65,
+    minRiskRewardRatio: 1.5,
+    futuresLeverage: 5,
+    scannerCategory: "GAINERS",
+  });
+  const top = ranked.report.candidates[0];
+  assert.ok(top.qualityScore >= 70 && top.qualityScore <= 100);
+  assert.equal(top.breakoutSignal, "BULL_BREAKOUT");
+  assert.ok(top.trendScore >= 18);
+  assert.ok(top.breakoutSrScore >= 18);
+  assert.equal(ranked.report.diagnosis?.code, "OPPORTUNITY_VALID");
+
+  // Empty performance endpoint should return 0 trades & 0 win rate with zero mock values
+  const env = makeEnv();
+  const emptyPerf = await worker.fetch(
+    new Request("https://worker.example.dev/api/v1/performance", {
+      headers: { Authorization: "Bearer test-worker-secret-token" },
+    }),
+    env,
+    dummyCtx
+  );
+  assert.equal(emptyPerf.status, 200);
+  const emptyJson = (await emptyPerf.json()) as { trades: unknown[]; summary: { totalTrades: number; winRatePct: number; profitFactor: number } };
+  assert.equal(emptyJson.trades.length, 0);
+  assert.equal(emptyJson.summary.totalTrades, 0);
+  assert.equal(emptyJson.summary.winRatePct, 0);
+  assert.equal(emptyJson.summary.profitFactor, 0);
+});
+
+test("MultiProviderAiGateway normalizes modes, strips reasoning/markdown, parses quotas, and calls Groq/OpenRouter/SambaNova/Gemini", async () => {
+  assert.equal(normalizeAiGatewayMode("groq"), "GROQ");
+  assert.equal(normalizeAiGatewayMode("openrouter"), "OPENROUTER");
+  assert.equal(normalizeAiGatewayMode("samba-nova"), "SAMBANOVA");
+  assert.equal(normalizeAiGatewayMode("google"), "GEMINI");
+  assert.equal(normalizeAiGatewayMode("anything_else"), "AUTO");
+  assert.equal(normalizeAiProviderId("AUTO"), null);
+  assert.equal(normalizeAiProviderId("SAMBA_NOVA"), "SAMBANOVA");
+
+  assert.equal(parseDurationHintMs("15"), 15_000);
+  assert.equal(parseDurationHintMs("1m30s"), 90_000);
+  assert.equal(parseDurationHintMs("500ms"), 500);
+  assert.equal(
+    stripReasoningAndMarkdown('<think>chain of thought</think>\n```json\n{"status":"READY"}\n```'),
+    '{"status":"READY"}'
+  );
+
+  const env = makeEnv({
+    GROQ_API_KEY: "gsk_test_groq_key",
+    GROQ_BASE_URL: "https://api.groq.com/openai/v1",
+    GROQ_MODEL: "openai/gpt-oss-120b",
+    OPENROUTER_API_KEY: "sk-or-test-key",
+    OPENROUTER_BASE_URL: "https://openrouter.ai/api/v1",
+    OPENROUTER_MODEL: "openrouter/free",
+    OPENROUTER_APP_NAME: "NEMOTRADE AI",
+    SAMBANOVA_API_KEY: "sn-test-key",
+    SAMBANOVA_BASE_URL: "https://api.sambanova.ai/v1",
+    SAMBANOVA_MODEL: "gpt-oss-120b",
+    GEMINI_API_KEY: "gem-test-key",
+  });
+  const gateway = new MultiProviderAiGateway(env);
+  const originalFetch = globalThis.fetch;
+  const capturedCalls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headersObj = new Headers(init?.headers || {});
+      const headersRec: Record<string, string> = {};
+      headersObj.forEach((v, k) => {
+        headersRec[k.toLowerCase()] = v;
+      });
+      const bodyObj = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      capturedCalls.push({ url, headers: headersRec, body: bodyObj });
+
+      if (url.startsWith("https://api.groq.com/openai/v1/chat/completions")) {
+        return new Response(
+          JSON.stringify({
+            model: "openai/gpt-oss-120b",
+            choices: [{ message: { content: '<think>checking</think>{"status":"READY"}' } }],
+            usage: { prompt_tokens: 18, completion_tokens: 9, total_tokens: 27 },
+          }),
+          {
+            status: 200,
+            headers: { "x-ratelimit-remaining-requests": "29", "x-ratelimit-remaining-tokens": "5800" },
+          }
+        );
+      }
+      if (url.startsWith("https://openrouter.ai/api/v1/chat/completions")) {
+        return new Response(
+          JSON.stringify({
+            model: "meta-llama/llama-3.3-70b-instruct:free",
+            choices: [{ message: { content: '{"status":"READY"}' } }],
+            usage: { prompt_tokens: 20, completion_tokens: 8, total_tokens: 28 },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("https://api.sambanova.ai/v1/chat/completions")) {
+        return new Response(
+          JSON.stringify({
+            model: "gpt-oss-120b",
+            choices: [{ message: { content: '```json\n{"status":"READY"}\n```' } }],
+            usage: { prompt_tokens: 22, completion_tokens: 10, total_tokens: 32 },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes(":generateContent")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"status":"READY"}' }] } }],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const batch = await gateway.testAllProvidersIndependently();
+    assert.equal(batch.configuredCount, 4);
+    assert.equal(batch.passedCount, 4);
+    assert.equal(batch.anyOk, true);
+
+    const groqRes = batch.results.find((r) => r.provider === "GROQ")!;
+    const openRouterRes = batch.results.find((r) => r.provider === "OPENROUTER")!;
+    const sambaRes = batch.results.find((r) => r.provider === "SAMBANOVA")!;
+    const geminiRes = batch.results.find((r) => r.provider === "GEMINI")!;
+
+    assert.equal(groqRes.ok, true);
+    assert.equal(groqRes.modelRequested, "openai/gpt-oss-120b");
+    assert.equal(groqRes.tokenUsage.totalTokens, 27);
+    assert.equal(groqRes.remainingRequests, 29);
+
+    assert.equal(openRouterRes.ok, true);
+    assert.equal(openRouterRes.modelRequested, "openrouter/free");
+    assert.equal(openRouterRes.resolvedModel, "meta-llama/llama-3.3-70b-instruct:free");
+
+    assert.equal(sambaRes.ok, true);
+    assert.equal(sambaRes.modelRequested, "gpt-oss-120b");
+    assert.equal(sambaRes.tokenUsage.totalTokens, 32);
+
+    assert.equal(geminiRes.ok, true);
+
+    const groqCall = capturedCalls.find((c) => c.url.includes("api.groq.com"))!;
+    assert.equal(groqCall.headers["authorization"], "Bearer gsk_test_groq_key");
+    assert.deepEqual(groqCall.body.response_format, { type: "json_object" });
+
+    const orCall = capturedCalls.find((c) => c.url.includes("openrouter.ai"))!;
+    assert.equal(orCall.headers["authorization"], "Bearer sk-or-test-key");
+    assert.equal(orCall.headers["x-title"], "NEMOTRADE AI");
+    assert.ok(Boolean(orCall.headers["http-referer"]));
+
+    const snCall = capturedCalls.find((c) => c.url.includes("api.sambanova.ai"))!;
+    assert.equal(snCall.headers["authorization"], "Bearer sn-test-key");
+    assert.equal(snCall.body.model, "gpt-oss-120b");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Multi-Provider AI Gateway failover, rate-limit cooldown, manual pinning (no silent switch), and telemetry endpoints", async () => {
+  const env = makeEnv({
+    GROQ_API_KEY: "gsk_test",
+    OPENROUTER_API_KEY: "sk-or_test",
+    SAMBANOVA_API_KEY: "sn_test",
+    GEMINI_API_KEY: "gem_test",
+  });
+  const headers = {
+    Authorization: "Bearer test-worker-secret-token",
+    "Content-Type": "application/json",
+    "CF-Connecting-IP": "203.0.113.31",
+  };
+  const originalFetch = globalThis.fetch;
+  let groqCalls = 0;
+  let openRouterCalls = 0;
+  let sambaCalls = 0;
+  let geminiCalls = 0;
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("api.groq.com")) {
+        groqCalls++;
+        return new Response(
+          JSON.stringify({ error: { message: "Rate limit reached for model", code: "rate_limit_exceeded" } }),
+          {
+            status: 429,
+            headers: { "retry-after": "20", "x-ratelimit-remaining-requests": "0" },
+          }
+        );
+      }
+      if (url.includes("openrouter.ai")) {
+        openRouterCalls++;
+        return new Response(JSON.stringify({ error: { message: "Upstream overloaded" } }), { status: 503 });
+      }
+      if (url.includes("api.sambanova.ai")) {
+        sambaCalls++;
+        return new Response(
+          JSON.stringify({
+            model: "gpt-oss-120b",
+            choices: [{ message: { content: "SambaNova institutional quant reply: LONG bias above VWAP." } }],
+            usage: { prompt_tokens: 40, completion_tokens: 15, total_tokens: 55 },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes(":generateContent")) {
+        geminiCalls++;
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"status":"ready"}' }] } }] }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    // 1. AUTO failover: Groq 429 -> OpenRouter 503 -> SambaNova 200
+    const chatRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/chat", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          question: "Summarize BTCUSDT perp bias",
+          contextSummary: "BTCUSDT 95000",
+          preferredProvider: "AUTO",
+          allowProviderFailover: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(chatRes.status, 200);
+    const chatJson = (await chatRes.json()) as {
+      providerUsed: string;
+      resolvedModel: string;
+      failoverOccurred: boolean;
+      tokenUsage: { totalTokens: number };
+      attempts: Array<{ provider: string; ok: boolean; httpStatus: number; rateLimited: boolean }>;
+    };
+    assert.equal(chatJson.providerUsed, "SAMBANOVA");
+    assert.equal(chatJson.resolvedModel, "gpt-oss-120b");
+    assert.equal(chatJson.failoverOccurred, true);
+    assert.equal(chatJson.tokenUsage.totalTokens, 55);
+    assert.equal(chatJson.attempts.length, 3);
+    assert.equal(chatJson.attempts[0].provider, "GROQ");
+    assert.equal(chatJson.attempts[0].rateLimited, true);
+    assert.equal(chatJson.attempts[1].provider, "OPENROUTER");
+    assert.equal(chatJson.attempts[2].provider, "SAMBANOVA");
+    assert.equal(chatJson.attempts[2].ok, true);
+    assert.equal(groqCalls, 1);
+
+    // 2. Immediate subsequent AUTO call respects Groq's KV cooldownUntilMs without hitting Groq again
+    const chatRes2 = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/chat", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          question: "Check cooling state",
+          preferredProvider: "AUTO",
+          allowProviderFailover: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(chatRes2.status, 200);
+    const chatJson2 = (await chatRes2.json()) as {
+      providerUsed: string;
+      attempts: Array<{ provider: string; httpStatus: number; error: string }>;
+    };
+    assert.equal(chatJson2.providerUsed, "SAMBANOVA");
+    assert.equal(groqCalls, 1, "Cooling Groq must be skipped via stored cooldownUntilMs");
+    assert.ok(chatJson2.attempts[0].error.includes("cooldown"));
+
+    // 3. Manual pin with allowProviderFailover=false MUST NOT silently switch away from Groq
+    const pinnedRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/chat", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          question: "Test strict pinning",
+          preferredProvider: "GROQ",
+          modelId: "openai/gpt-oss-120b",
+          allowProviderFailover: false,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(pinnedRes.status, 429);
+    const pinnedJson = (await pinnedRes.json()) as {
+      error: string;
+      attempts: Array<{ provider: string }>;
+    };
+    assert.equal(pinnedJson.attempts.length, 1);
+    assert.equal(pinnedJson.attempts[0].provider, "GROQ");
+    assert.equal(groqCalls, 2);
+    assert.equal(sambaCalls, 2, "SambaNova must NOT run when failover is disabled");
+
+    // 4. Chart vision with pinned text-only provider & allowProviderFailover=false must fail cleanly without silent Gemini switch
+    const visionPinnedRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/vision", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          imageBase64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          mimeType: "image/png",
+          preferredProvider: "SAMBANOVA",
+          allowProviderFailover: false,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(visionPinnedRes.status, 400);
+    const visionErr = (await visionPinnedRes.json()) as { component: string; error: string };
+    assert.equal(visionErr.component, "VISION_UNSUPPORTED_BY_PROVIDER");
+    assert.equal(geminiCalls, 0);
+
+    // 5. Telemetry endpoint aggregates calls, tokens, rate limits, and recentAttempts
+    const telRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/telemetry", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(telRes.status, 200);
+    const telJson = (await telRes.json()) as {
+      providers: Record<string, { requestsTotal: number; successTotal: number; failureTotal: number; totalTokens: number; cooldownUntilMs: number }>;
+      recentAttempts: Array<{ provider: string }>;
+    };
+    assert.ok(telJson.providers.GROQ.failureTotal >= 2);
+    assert.ok(telJson.providers.GROQ.cooldownUntilMs > Date.now());
+    assert.equal(telJson.providers.SAMBANOVA.successTotal, 2);
+    assert.equal(telJson.providers.SAMBANOVA.totalTokens, 110);
+    assert.ok(telJson.recentAttempts.length >= 4);
+
+    // 6. POST /api/v1/ai/providers/test tests all 4 providers independently
+    const testAllRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/providers/test", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({}),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(testAllRes.status, 200);
+    const testAllJson = (await testAllRes.json()) as {
+      passedCount: number;
+      configuredCount: number;
+      results: Array<{ provider: string; status: string; ok: boolean }>;
+    };
+    assert.equal(testAllJson.configuredCount, 4);
+    assert.equal(testAllJson.passedCount, 2); // SambaNova & Gemini pass; Groq 429 & OpenRouter 503 fail
+    assert.equal(testAllJson.results.find((r) => r.provider === "GROQ")?.status, "FAIL");
+    assert.equal(testAllJson.results.find((r) => r.provider === "OPENROUTER")?.status, "FAIL");
+    assert.equal(testAllJson.results.find((r) => r.provider === "SAMBANOVA")?.status, "PASS");
+    assert.equal(testAllJson.results.find((r) => r.provider === "GEMINI")?.status, "PASS");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Unverified or malformed AI fallback response is blocked from executing a trade in /api/v1/ai/analyze-now", async () => {
+  const env = makeEnv({
+    GROQ_API_KEY: "gsk_test",
+    SAMBANOVA_API_KEY: "sn_test",
+  });
+  const headers = {
+    Authorization: "Bearer test-worker-secret-token",
+    "Content-Type": "application/json",
+    "CF-Connecting-IP": "203.0.113.32",
+  };
+  const originalFetch = globalThis.fetch;
+
+  await worker.fetch(
+    new Request("https://worker.example.dev/api/v1/engine/config", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        tradingMode: "PAPER",
+        allocatedCapitalUsdt: 100,
+        futuresLeverage: 1,
+        noLeverageMode: true,
+        scanAllMarkets: false,
+        watchlistPairs: ["TRXUSDT"],
+        preferredProvider: "GROQ",
+        preferredModel: "openai/gpt-oss-120b",
+        allowProviderFailover: true,
+      }),
+    }),
+    env,
+    dummyCtx
+  );
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/fapi/v1/exchangeInfo")) {
+        return new Response(
+          JSON.stringify({
+            symbols: [
+              {
+                symbol: "TRXUSDT",
+                status: "TRADING",
+                filters: [
+                  { filterType: "LOT_SIZE", stepSize: "1", minQty: "1" },
+                  { filterType: "MIN_NOTIONAL", notional: "5" },
+                ],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/ticker/24hr")) {
+        return new Response(
+          JSON.stringify([{ symbol: "TRXUSDT", lastPrice: "0.25", priceChangePercent: "0.1", quoteVolume: "300000000", highPrice: "0.252", lowPrice: "0.248" }]),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/premiumIndex")) {
+        return new Response(JSON.stringify([{ symbol: "TRXUSDT", markPrice: "0.25", lastFundingRate: "0.0001" }]), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/klines")) {
+        // Flat chop candles
+        const flat = Array.from({ length: 60 }, (_, i) => {
+          const p = (0.25 + (i % 2 === 0 ? 0.0001 : -0.0001)).toFixed(5);
+          const t = 1700000000000 + i * 3600000;
+          return [t, p, "0.2505", "0.2495", p, "10000", t + 3599000];
+        });
+        return new Response(JSON.stringify(flat), { status: 200 });
+      }
+      if (url.includes("api.groq.com")) {
+        return new Response(JSON.stringify({ error: { message: "Temporary 503" } }), { status: 503 });
+      }
+      if (url.includes("api.sambanova.ai")) {
+        // Fallback tries to push an invalid/unverified LONG with inverted SL > Entry!
+        return new Response(
+          JSON.stringify({
+            model: "gpt-oss-120b",
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    candidates: [
+                      {
+                        action: "LONG",
+                        symbol: "TRXUSDT",
+                        confidence: 0.92,
+                        entryPrice: 0.25,
+                        stopLoss: 0.28, // INVALID: SL above entry for LONG
+                        takeProfit: 0.27,
+                        positionFraction: 0.5,
+                        recommendedLeverage: 1,
+                        technicalSummary: "Unverified fallback",
+                        reasoning: "Bad geometry",
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 30, total_tokens: 130 },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const res = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          tradingMode: "PAPER",
+          allocatedCapitalUsdt: 100,
+          noLeverageMode: true,
+          preferredProvider: "GROQ",
+          allowProviderFailover: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as {
+      approved: boolean;
+      providerUsed: string;
+      failoverOccurred: boolean;
+      decision: { action: string };
+    };
+    assert.equal(json.providerUsed, "SAMBANOVA");
+    assert.equal(json.failoverOccurred, true);
+    assert.equal(json.approved, false, "Unverified invalid fallback decision must NEVER be approved");
+    assert.equal(json.decision.action, "NO_TRADE");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Decimal qualityScore values (21.6, 23.4, 65.75, 99.99) and candidate scaling 1/10/50/100 isolate bad rows without crashing", () => {
+  const sampleSnap: ReturnType<typeof buildTechnicalSnapshot> = {
+    symbol: "SOLUSDT",
+    lastPrice: 120,
+    change24hPct: 2.1,
+    quoteVolume24h: 18_000_000,
+    trendBias: "NEUTRAL",
+    htfTrendBias: "NEUTRAL",
+    ema9: 120.2,
+    ema21: 119.8,
+    ema50: 119.0,
+    emaAlignment: "MIXED",
+    adx14: 18.4,
+    rsi14: 48.2,
+    macdLine: 0.05,
+    macdSignal: 0.04,
+    vwap: 119.75,
+    vwapDistancePct: 0.2,
+    bbPercentB: 0.55,
+    atr14: 1.8,
+    atrPct: 1.5,
+    recentSupport: 118,
+    recentResistance: 123,
+    priorSupport: 118,
+    priorResistance: 123,
+    breakoutSignal: "NONE",
+    breakoutStrength: 0,
+    volumeSurgeRatio: 0.9,
+    fundingRatePct: 0.01,
+    quantScore: 21.6,
+  };
+  const b1 = computeMultiLayerQualityBreakdown(
+    {
+      action: "LONG",
+      symbol: "SOLUSDT",
+      confidence: 0.6575,
+      entryPrice: 120,
+      stopLoss: 117.5,
+      takeProfit: 125.5,
+      positionFraction: 0.25,
+      setupType: "TREND_CONTINUATION",
+      recommendedLeverage: 1,
+      technicalSummary: "Test decimal scoring",
+      reasoning: "Decimal precision check",
+      rejectedPairs: [],
+    },
+    sampleSnap,
+    1.8,
+    true
+  );
+  assert.ok(Number.isFinite(b1.qualityScore));
+  assert.equal(typeof b1.qualityScore, "number");
+  assert.ok(b1.qualityScore > 0 && b1.qualityScore <= 100);
+
+  const makeSnap = (idx: number): ReturnType<typeof buildTechnicalSnapshot> => ({
+    symbol: idx === 0 ? "TRXUSDT" : idx === 9 ? "ADAUSDT" : `ASSET${idx}USDT`,
+    lastPrice: 1.25 + idx * 0.01,
+    change24hPct: idx % 2 === 0 ? 3.5 : -2.2,
+    quoteVolume24h: 25_000_000,
+    trendBias: idx % 3 === 0 ? "NEUTRAL" : idx % 2 === 0 ? "BULLISH" : "BEARISH",
+    htfTrendBias: idx % 2 === 0 ? "BULLISH" : "BEARISH",
+    ema9: 1.26,
+    ema21: 1.24,
+    ema50: 1.2,
+    emaAlignment: idx % 2 === 0 ? "BULL_STACK" : "BEAR_STACK",
+    rsi14: 54 + (idx % 12),
+    adx14: 24 + (idx % 10) * 0.6,
+    macdLine: 0.03,
+    macdSignal: 0.01,
+    vwap: 1.22,
+    vwapDistancePct: 0.8,
+    bbPercentB: 0.65,
+    atr14: 0.02,
+    atrPct: 1.6,
+    recentSupport: 1.19,
+    recentResistance: 1.31,
+    priorSupport: 1.19,
+    priorResistance: 1.31,
+    breakoutSignal: idx % 5 === 0 ? "BULL_BREAKOUT" : "NONE",
+    breakoutStrength: idx % 5 === 0 ? 74.5 : 18.25,
+    volumeSurgeRatio: 1.45,
+    fundingRatePct: 0.01,
+    quantScore: idx % 3 === 0 ? 21.6 : idx === 9 ? -23.4 : 42.75,
+  });
+
+  for (const count of [1, 10, 50, 100]) {
+    const snaps = Array.from({ length: count }, (_, i) => makeSnap(i));
+    // Inject one corrupt NaN snapshot when count >= 10 to verify row isolation
+    if (count >= 10) {
+      snaps[5] = {
+        ...snaps[5],
+        lastPrice: Number.NaN,
+        adx14: Number.POSITIVE_INFINITY,
+        rsi14: Number.NaN,
+        quantScore: Number.NaN,
+        breakoutStrength: Number.NaN,
+      };
+    }
+    const filtersMap = new Map(
+      snaps.map((s) => [s.symbol.toUpperCase(), { minNotional: 5, minQty: 1, stepSize: 1 }])
+    );
+    const eligibilityCfg = {
+      availableUsdt: 100,
+      usedMarginUsdt: 0,
+      configuredLeverage: 1,
+      noLeverageMode: true,
+      maxRiskPerTradePct: 5,
+      maxExposurePct: 90,
+      openSymbols: [] as string[],
+    };
+    const eligReport = evaluateMarketEligibilityBatch(
+      snaps.map((s) => ({
+        symbol: s.symbol,
+        lastPrice: Number.isFinite(s.lastPrice) ? s.lastPrice : 1.0,
+        minNotional: 5,
+        minQty: 1,
+        stepSize: 1,
+        atrPct: 1.6,
+        quantScore: Number.isFinite(s.quantScore) ? s.quantScore : 0,
+      })),
+      eligibilityCfg
+    );
+    const riskEngine = new DeterministicRiskEngine();
+    const res = evaluateRankedCandidatesPipeline({
+      totalMarketsAnalyzed: count,
+      allSnapshots: snaps,
+      aiDecisions: [],
+      filtersMap,
+      eligibilityReport: eligReport,
+      eligibilityCfg,
+      strategyRules: [],
+      klines1hMap: new Map(),
+      riskEngine,
+      riskConfigBase: {
+        allocatedCapitalUsdt: 100,
+        tradingMode: "PAPER",
+        liveModeUnlocked: false,
+        marketCategory: "FUTURES",
+        futuresLeverage: 1,
+        noLeverageMode: true,
+        maxRiskPerTradePct: 5,
+        maxDailyLossPct: 10,
+        maxOpenPositions: 4,
+        maxExposurePct: 90,
+        minRiskRewardRatio: 1.5,
+      },
+      runtimeSnapshot: {
+        status: "RUNNING",
+        allocatedUsedUsdt: 0,
+        dailyPnlUsdt: 0,
+        openPositionsCount: 0,
+        openSymbols: [],
+        recentOrderTimestampsMs: {},
+      },
+      minConfidence: 0.65,
+      minRiskRewardRatio: 1.5,
+      futuresLeverage: 1,
+      noLeverageMode: true,
+      scannerCategory: "ALL",
+      watchlistPairs: ["TRXUSDT"],
+    });
+    assert.equal(res.report.candidates.length, count);
+    for (const c of res.report.candidates) {
+      assert.ok(Number.isFinite(c.qualityScore), `qualityScore must be finite for ${c.symbol}`);
+      assert.ok(c.qualityScore >= 0 && c.qualityScore <= 100);
+      assert.ok(Number.isFinite(c.trendScore) && Number.isFinite(c.technicalScore));
+      assert.ok(Number.isFinite(c.breakoutSrScore) && Number.isFinite(c.riskScore));
+    }
+  }
+});
+
+test("AI Gateway separates configured vs reachable vs healthy states, auto-selects Groq (200) on Gemini 504, and completes end-to-end scan", async () => {
+  const env = makeEnv({
+    GROQ_API_KEY: "gsk-live-test",
+    OPENROUTER_API_KEY: "or-live-test",
+    SAMBANOVA_API_KEY: "sn-live-test",
+    GEMINI_API_KEY: "gem-live-test",
+    BINANCE_API_KEY: "b-key",
+    BINANCE_API_SECRET: "b-sec",
+    AI_DEFAULT_PROVIDER: "AUTO",
+  });
+  const headers = {
+    "X-Worker-Token": "test-worker-secret-token",
+    "Content-Type": "application/json",
+    "CF-Connecting-IP": "203.0.113.34",
+  };
+  const originalFetch = globalThis.fetch;
+
+  const trendingCandles = Array.from({ length: 60 }, (_, i) => {
+    const o = 0.20 + i * 0.0012;
+    const c = o + 0.0009;
+    const t = 1700000000000 + i * 3600000;
+    return [t, o.toFixed(5), (c + 0.0006).toFixed(5), (o - 0.0004).toFixed(5), c.toFixed(5), "800000", t + 3599000];
+  });
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/fapi/v1/time")) {
+        return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+      }
+      if (url.includes("/sapi/v1/account/apiRestrictions")) {
+        return new Response(JSON.stringify({ enableWithdrawals: false, enableFutures: true }), { status: 200 });
+      }
+      if (url.includes("/fapi/v2/account")) {
+        return new Response(JSON.stringify({ availableBalance: "25.00", assets: [], positions: [] }), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/openOrders")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/exchangeInfo")) {
+        return new Response(
+          JSON.stringify({
+            symbols: [
+              {
+                symbol: "TRXUSDT",
+                status: "TRADING",
+                contractType: "PERPETUAL",
+                filters: [
+                  { filterType: "MIN_NOTIONAL", notional: "5" },
+                  { filterType: "LOT_SIZE", minQty: "1", stepSize: "1" },
+                ],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/ticker/24hr")) {
+        return new Response(
+          JSON.stringify([
+            { symbol: "TRXUSDT", lastPrice: "0.272", priceChangePercent: "6.4", quoteVolume: "90000000" },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/fapi/v1/premiumIndex")) {
+        return new Response(JSON.stringify([{ symbol: "TRXUSDT", lastFundingRate: "0.0001" }]), { status: 200 });
+      }
+      if (url.includes("/fapi/v1/klines")) {
+        return new Response(JSON.stringify(trendingCandles), { status: 200 });
+      }
+      if (url.includes("api.groq.com")) {
+        const bodyTxt = String(init?.body || "");
+        const isAnalyze = bodyTxt.includes("TRXUSDT");
+        return new Response(
+          JSON.stringify({
+            model: "openai/gpt-oss-120b",
+            choices: [
+              {
+                message: {
+                  content: isAnalyze
+                    ? JSON.stringify({
+                        candidates: [
+                          {
+                            action: "LONG",
+                            symbol: "TRXUSDT",
+                            confidence: 0.84,
+                            entryPrice: 0.272,
+                            stopLoss: 0.264,
+                            takeProfit: 0.292,
+                            positionFraction: 0.5,
+                            recommendedLeverage: 1,
+                            setupType: "TREND_BREAKOUT",
+                            technicalSummary: "Aligned 1h+4h bullish stack",
+                            reasoning: "Clean momentum continuation",
+                          },
+                        ],
+                      })
+                    : JSON.stringify({ status: "READY" }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 120, completion_tokens: 40, total_tokens: 160 },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("openrouter.ai")) {
+        return new Response(JSON.stringify({ error: { message: "Bad gateway" } }), { status: 502 });
+      }
+      if (url.includes("api.sambanova.ai")) {
+        return new Response(JSON.stringify({ error: { message: "Gateway timeout" } }), { status: 504 });
+      }
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(JSON.stringify({ error: { message: "Deadline expired", status: "DEADLINE_EXCEEDED" } }), { status: 504 });
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    // 1. Configure pinned GEMINI with failover ON -> diagnostics must recover to GROQ automatically
+    await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/engine/config", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          tradingMode: "PAPER",
+          allocatedCapitalUsdt: 25,
+          noLeverageMode: true,
+          futuresLeverage: 1,
+          scannerCategory: "FAV",
+          watchlistPairs: ["TRXUSDT"],
+          preferredProvider: "GEMINI",
+          preferredModel: "gemini-4-hydrogen",
+          allowProviderFailover: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+
+    // 2. Test all 4 providers independently: Groq 200, Gemini 504, SambaNova 504, OpenRouter 502
+    const matrixRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/providers/test", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({}),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(matrixRes.status, 200);
+    const matrixJson = (await matrixRes.json()) as {
+      anyOk: boolean;
+      passedCount: number;
+      configuredCount: number;
+      aiGatewayOk: boolean;
+      aiGatewayStatus: string;
+      aiActiveProvider: string;
+      aiActiveModel: string;
+      aiSwitchReason: string;
+      aiProvidersConfiguredCount: number;
+      aiProvidersReachableCount: number;
+      aiProvidersHealthyCount: number;
+      telemetry: Parameters<typeof summarizeGatewayReadiness>[1];
+    };
+    assert.equal(matrixJson.configuredCount, 4);
+    assert.equal(matrixJson.passedCount, 1);
+    assert.equal(matrixJson.aiProvidersConfiguredCount, 4);
+    assert.equal(matrixJson.aiProvidersReachableCount, 1);
+    assert.equal(matrixJson.aiProvidersHealthyCount, 1);
+    assert.equal(matrixJson.aiGatewayOk, true);
+    assert.equal(matrixJson.aiGatewayStatus, "FAILOVER_ACTIVE");
+    assert.equal(matrixJson.aiActiveProvider, "GROQ");
+    assert.equal(matrixJson.aiActiveModel, "openai/gpt-oss-120b");
+    assert.ok(matrixJson.aiSwitchReason.includes("GROQ"));
+
+    // Strictly pinned GEMINI with failover OFF must NOT silently switch to GROQ
+    const pinnedGateway = new MultiProviderAiGateway(env);
+    const pinnedReadiness = summarizeGatewayReadiness(
+      pinnedGateway,
+      matrixJson.telemetry,
+      "GEMINI",
+      "gemini-4-hydrogen",
+      false
+    );
+    assert.equal(pinnedReadiness.activeProvider, "GEMINI");
+    assert.equal(pinnedReadiness.gatewayOk, false);
+    assert.equal(pinnedReadiness.gatewayStatus, "ERROR");
+
+    // 3. Diagnostics endpoint must still show GEMINI_CONNECTED FAIL while overallReady & aiGatewayOk = true via GROQ
+    const diagRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/diagnostics?env=TESTNET", { headers }),
+      env,
+      dummyCtx
+    );
+    assert.equal(diagRes.status, 200);
+    const diagJson = (await diagRes.json()) as {
+      overallReady: boolean;
+      aiGatewayOk: boolean;
+      aiGatewayStatus: string;
+      aiActiveProvider: string;
+      aiActiveModel: string;
+      aiProvidersConfiguredCount: number;
+      aiProvidersReachableCount: number;
+      aiProvidersHealthyCount: number;
+      checks: Array<{ key: string; status: string }>;
+    };
+    assert.equal(diagJson.checks.find((c) => c.key === "GEMINI_CONNECTED")?.status, "FAIL");
+    assert.equal(diagJson.aiGatewayOk, true);
+    assert.equal(diagJson.aiActiveProvider, "GROQ");
+    assert.equal(diagJson.aiActiveModel, "openai/gpt-oss-120b");
+    assert.equal(diagJson.aiProvidersConfiguredCount, 4);
+    assert.equal(diagJson.aiProvidersHealthyCount, 1);
+    assert.equal(diagJson.overallReady, true);
+
+    // 4. End-to-end scan -> Groq selection -> decimal qualityScore -> Strategy & Capital gates -> approved
+    const analyzeRes = await worker.fetch(
+      new Request("https://worker.example.dev/api/v1/ai/analyze-now", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          tradingMode: "PAPER",
+          allocatedCapitalUsdt: 25,
+          noLeverageMode: true,
+          futuresLeverage: 1,
+          scannerCategory: "FAV",
+          symbols: ["TRXUSDT"],
+          preferredProvider: "GEMINI",
+          allowProviderFailover: true,
+          engineRunning: true,
+        }),
+      }),
+      env,
+      dummyCtx
+    );
+    assert.equal(analyzeRes.status, 200);
+    const analyzeJson = (await analyzeRes.json()) as {
+      approved: boolean;
+      providerUsed: string;
+      resolvedModel: string;
+      failoverOccurred: boolean;
+      aiGatewayOk: boolean;
+      aiActiveProvider: string;
+      rankedSelection: { candidates: Array<{ qualityScore: number }> };
+      decision: { action: string; symbol: string };
+    };
+    assert.equal(analyzeJson.providerUsed, "GROQ");
+    assert.equal(analyzeJson.resolvedModel, "openai/gpt-oss-120b");
+    assert.equal(analyzeJson.failoverOccurred, true);
+    assert.equal(analyzeJson.aiGatewayOk, true);
+    assert.equal(analyzeJson.aiActiveProvider, "GROQ");
+    assert.equal(analyzeJson.decision.action, "LONG");
+    assert.equal(analyzeJson.decision.symbol, "TRXUSDT");
+    assert.equal(analyzeJson.approved, true);
+    assert.ok(analyzeJson.rankedSelection.candidates[0].qualityScore > 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+
 
 

@@ -1,8 +1,14 @@
+import { AI_PROVIDER_CATALOG, AI_PROVIDER_PRIORITY, MultiProviderAiGateway } from "./aiGateway";
 import { decryptCredentialSecret, encryptCredentialSecret, maskApiKey } from "./cryptoWeb";
 import {
+  AiGatewayAttemptLog,
+  AiProviderId,
+  AiProviderStatsRecord,
   BinanceEnvironment,
   EncryptedBlob,
+  StoredAiGatewayTelemetry,
   StoredBinanceStatus,
+  StoredClosedTradeRecord,
   StoredDiagnosticExecutionState,
   StoredEngineConfig,
   StoredEngineRuntime,
@@ -25,6 +31,8 @@ const memoryEngineConfig = new Map<string, StoredEngineConfig>();
 const memoryTrackedPositions = new Map<string, StoredTrackedPosition[]>();
 const memoryNotifications = new Map<string, StoredNotificationEvent[]>();
 const memoryDiagState = new Map<string, StoredDiagnosticExecutionState>();
+const memoryClosedTrades = new Map<string, StoredClosedTradeRecord[]>();
+const memoryAiTelemetry = new Map<string, StoredAiGatewayTelemetry>();
 const memoryRegisteredUids = new Set<string>(["worker_owner"]);
 
 export interface DecryptedCredentials {
@@ -278,10 +286,26 @@ export class FreePlanStorageVault {
   async getEngineConfig(uid: string): Promise<StoredEngineConfig> {
     if (this.env.NEMOTRADE_KV) {
       const stored = await this.getJson<StoredEngineConfig>(`engine_cfg:${uid}`);
-      if (stored) return stored;
+      if (stored) {
+        return {
+          ...stored,
+          scannerCategory: stored.scannerCategory ?? (stored.scanAllMarkets ? "ALL" : "FAV"),
+          preferredProvider: stored.preferredProvider ?? "AUTO",
+          preferredModel: stored.preferredModel ?? "",
+          allowProviderFailover: stored.allowProviderFailover ?? true,
+        };
+      }
     } else {
       const mem = memoryEngineConfig.get(uid);
-      if (mem) return mem;
+      if (mem) {
+        return {
+          ...mem,
+          scannerCategory: mem.scannerCategory ?? (mem.scanAllMarkets ? "ALL" : "FAV"),
+          preferredProvider: mem.preferredProvider ?? "AUTO",
+          preferredModel: mem.preferredModel ?? "",
+          allowProviderFailover: mem.allowProviderFailover ?? true,
+        };
+      }
     }
     return {
       userId: uid,
@@ -299,9 +323,13 @@ export class FreePlanStorageVault {
       minConfidence: 0.7,
       allowNoTrade: true,
       keepTrackingEnabled: true,
-      scanAllMarkets: true,
-      watchlistPairs: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"],
+      scanAllMarkets: false,
+      scannerCategory: "FAV",
+      watchlistPairs: [],
       strategyRules: [],
+      preferredProvider: "AUTO",
+      preferredModel: "",
+      allowProviderFailover: true,
       updatedAtIso: new Date().toISOString(),
     };
   }
@@ -382,5 +410,149 @@ export class FreePlanStorageVault {
     } else {
       memoryDiagState.set(state.userId, state);
     }
+  }
+
+  async getClosedTrades(uid: string): Promise<StoredClosedTradeRecord[]> {
+    if (this.env.NEMOTRADE_KV) {
+      return (await this.getJson<StoredClosedTradeRecord[]>(`perf_trades:${uid}`)) || [];
+    }
+    return memoryClosedTrades.get(uid) || [];
+  }
+
+  async saveClosedTrade(uid: string, record: StoredClosedTradeRecord): Promise<void> {
+    const existing = await this.getClosedTrades(uid);
+    const deduped = [record, ...existing.filter((t) => t.id !== record.id)]
+      .sort((a, b) => b.closedAtMs - a.closedAtMs)
+      .slice(0, 200);
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(`perf_trades:${uid}`, deduped);
+    } else {
+      memoryClosedTrades.set(uid, deduped);
+    }
+  }
+
+  private buildEmptyAiTelemetry(uid: string): StoredAiGatewayTelemetry {
+    const gateway = new MultiProviderAiGateway(this.env);
+    const providers = {} as Record<AiProviderId, AiProviderStatsRecord>;
+    for (const pid of AI_PROVIDER_PRIORITY) {
+      const desc = AI_PROVIDER_CATALOG[pid];
+      providers[pid] = {
+        provider: pid,
+        displayName: desc.displayName,
+        defaultModel: gateway.resolveDefaultModel(pid),
+        configured: gateway.isProviderConfigured(pid),
+        requestsTotal: 0,
+        successTotal: 0,
+        failureTotal: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        lastLatencyMs: 0,
+        lastHttpStatus: 0,
+        lastResolvedModel: gateway.resolveDefaultModel(pid),
+        cooldownUntilMs: 0,
+        remainingRequests: null,
+        remainingTokens: null,
+        lastError: "",
+        lastSuccessAtMs: 0,
+        lastAttemptAtMs: 0,
+      };
+    }
+    return {
+      userId: uid,
+      providers,
+      recentAttempts: [],
+      updatedAtMs: Date.now(),
+    };
+  }
+
+  async getAiTelemetry(uid: string): Promise<StoredAiGatewayTelemetry> {
+    const gateway = new MultiProviderAiGateway(this.env);
+    const base = this.buildEmptyAiTelemetry(uid);
+    const stored = this.env.NEMOTRADE_KV
+      ? await this.getJson<StoredAiGatewayTelemetry>(`ai_telemetry:${uid}`)
+      : memoryAiTelemetry.get(uid) || null;
+    if (!stored) return base;
+
+    const mergedProviders = { ...base.providers };
+    for (const pid of AI_PROVIDER_PRIORITY) {
+      const prev = stored.providers?.[pid];
+      if (prev) {
+        mergedProviders[pid] = {
+          ...base.providers[pid],
+          ...prev,
+          displayName: AI_PROVIDER_CATALOG[pid].displayName,
+          defaultModel: gateway.resolveDefaultModel(pid),
+          configured: gateway.isProviderConfigured(pid),
+        };
+      }
+    }
+    return {
+      userId: uid,
+      providers: mergedProviders,
+      recentAttempts: Array.isArray(stored.recentAttempts) ? stored.recentAttempts.slice(0, 25) : [],
+      updatedAtMs: stored.updatedAtMs || Date.now(),
+    };
+  }
+
+  async recordAiGatewayTelemetry(
+    uid: string,
+    attempts: AiGatewayAttemptLog[]
+  ): Promise<StoredAiGatewayTelemetry> {
+    const current = await this.getAiTelemetry(uid);
+    if (!attempts || attempts.length === 0) return current;
+    const now = Date.now();
+    const providers = { ...current.providers };
+
+    for (const attempt of attempts) {
+      const prev = providers[attempt.provider];
+      if (!prev) continue;
+      const nextCooldown =
+        attempt.cooldownAppliedMs > 0
+          ? Math.max(prev.cooldownUntilMs || 0, attempt.timestampMs + attempt.cooldownAppliedMs)
+          : attempt.ok
+          ? 0
+          : prev.cooldownUntilMs;
+
+      providers[attempt.provider] = {
+        ...prev,
+        requestsTotal: prev.requestsTotal + 1,
+        successTotal: prev.successTotal + (attempt.ok ? 1 : 0),
+        failureTotal: prev.failureTotal + (attempt.ok ? 0 : 1),
+        promptTokens: prev.promptTokens + (attempt.promptTokens || 0),
+        completionTokens: prev.completionTokens + (attempt.completionTokens || 0),
+        totalTokens: prev.totalTokens + (attempt.totalTokens || 0),
+        lastLatencyMs: attempt.latencyMs || prev.lastLatencyMs,
+        lastHttpStatus: attempt.httpStatus || prev.lastHttpStatus,
+        lastResolvedModel: attempt.resolvedModel || prev.lastResolvedModel,
+        cooldownUntilMs: nextCooldown,
+        remainingRequests:
+          attempt.remainingRequests !== undefined && attempt.remainingRequests !== null
+            ? attempt.remainingRequests
+            : prev.remainingRequests,
+        remainingTokens:
+          attempt.remainingTokens !== undefined && attempt.remainingTokens !== null
+            ? attempt.remainingTokens
+            : prev.remainingTokens,
+        lastError: attempt.ok ? "" : attempt.error || prev.lastError,
+        lastSuccessAtMs: attempt.ok ? attempt.timestampMs : prev.lastSuccessAtMs,
+        lastAttemptAtMs: attempt.timestampMs,
+      };
+    }
+
+    const recentAttempts = [...[...attempts].reverse(), ...current.recentAttempts].slice(0, 25);
+    const updated: StoredAiGatewayTelemetry = {
+      userId: uid,
+      providers,
+      recentAttempts,
+      updatedAtMs: now,
+    };
+
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(`ai_telemetry:${uid}`, updated);
+    } else {
+      memoryAiTelemetry.set(uid, updated);
+    }
+    return updated;
   }
 }

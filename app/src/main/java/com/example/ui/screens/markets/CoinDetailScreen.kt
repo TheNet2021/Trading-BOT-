@@ -1,10 +1,5 @@
 package com.example.ui.screens.markets
 
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.fastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,17 +8,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddAlert
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,6 +44,7 @@ import com.example.domain.CandleBar
 import com.example.domain.IndicatorSnapshot
 import com.example.domain.VolatilitySnapshot
 import com.example.domain.formatCryptoPrice
+import com.example.ui.components.GlassCard
 import com.example.ui.components.MetricKeyValueRow
 import com.example.ui.components.PremiumButton
 import com.example.ui.components.PremiumOutlinedButton
@@ -98,13 +100,13 @@ fun CoinDetailScreen(
           )
         )
       )
+      .verticalScroll(rememberScrollState())
   ) {
-    Box(modifier = Modifier.fillMaxWidth()) {
       // Premium header
       GlassCard(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp, top = 24.dp, bottom = 12.dp),
+          .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 12.dp),
         borderColor = CardBorderNavy.copy(alpha = 0.5f),
         glowColor = ElectricPurple.copy(alpha = 0.15f)
       ) {
@@ -164,7 +166,7 @@ fun CoinDetailScreen(
       GlassCard(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp, bottom = 12.dp),
+          .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
         borderColor = CardBorderNavy.copy(alpha = 0.5f),
         glowColor = ElectricBlue.copy(alpha = 0.1f)
       ) {
@@ -187,7 +189,7 @@ fun CoinDetailScreen(
         GlassCard(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, bottom = 12.dp),
+            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
           borderColor = CardBorderNavy.copy(alpha = 0.5f)
         ) {
           Column(modifier = Modifier.padding(20.dp)) {
@@ -211,7 +213,7 @@ fun CoinDetailScreen(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp, bottom = 24.dp),
+          .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
       ) {
         PremiumButton(
@@ -228,7 +230,6 @@ fun CoinDetailScreen(
           accentColor = ElectricPurple
         )
       }
-    }
   }
 
   if (showAlertDialog) {

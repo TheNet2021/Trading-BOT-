@@ -302,7 +302,7 @@ fun PortfolioAssetScreen(
             modifier = Modifier.weight(1f).height(48.dp).testTag("portfolio_trade_btn"),
             leadingIcon = Icons.Default.AccountBalanceWallet,
             accentColor = ElectricPurple
-          }
+          )
         }
       }
     }
@@ -464,7 +464,7 @@ fun PortfolioAssetScreen(
                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("close_live_futures_${fp.symbol}"),
                 leadingIcon = Icons.Default.Close,
                 accentColor = WarningAmber
-              }
+              )
             }
           }
           items(openPos, key = { it.id }) { pos ->
@@ -508,7 +508,7 @@ fun PortfolioAssetScreen(
                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("close_pos_${pos.symbol}"),
                 leadingIcon = Icons.Default.Close,
                 accentColor = WarningAmber
-              }
+              )
               }
             }
           }
@@ -565,7 +565,7 @@ fun PortfolioAssetScreen(
               modifier = Modifier.fillMaxWidth().height(48.dp).testTag("portfolio_tab_open_performance_btn"),
               leadingIcon = Icons.Default.Analytics,
               accentColor = ProfitEmerald
-            }
+            )
           }
         }
       }

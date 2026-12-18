@@ -1,10 +1,5 @@
 package com.example.ui.screens.markets
 
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.fastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,6 +54,7 @@ import com.example.domain.ScannerCategory
 import com.example.domain.formatCryptoPrice
 import com.example.domain.formatSyncAgeLabel
 import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.GlassCard
 import com.example.ui.components.LiveStreamPill
 import com.example.ui.components.PriceFlashText
 import com.example.ui.components.SegmentedTabRow
@@ -171,19 +167,18 @@ fun MarketsExplorerScreen(
         )
       )
   ) {
-    Box(modifier = Modifier.fillMaxWidth()) {
       // Premium hero header
       GlassCard(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp, top = 24.dp, bottom = 12.dp),
+          .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 12.dp),
         borderColor = CardBorderNavy.copy(alpha = 0.5f),
         glowColor = ElectricPurple.copy(alpha = 0.15f)
       ) {
         Column(modifier = Modifier.padding(20.dp)) {
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spaceBetween,
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
           ) {
             Column {
@@ -213,11 +208,15 @@ fun MarketsExplorerScreen(
         GlassCard(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, bottom = 12.dp),
+            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
           borderColor = LossCrimson.copy(alpha = 0.55f)
         ) {
-          Text(lastFeedError, style = MaterialTheme.typography.bodyMedium, color = LossCrimson)
-            .padding(16.dp)
+          Text(
+            text = lastFeedError,
+            style = MaterialTheme.typography.bodyMedium,
+            color = LossCrimson,
+            modifier = Modifier.padding(16.dp)
+          )
         }
       }
 
@@ -225,7 +224,7 @@ fun MarketsExplorerScreen(
       GlassCard(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp, bottom = 12.dp),
+          .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
         borderColor = CardBorderNavy.copy(alpha = 0.4f)
       ) {
         OutlinedTextField(
@@ -240,7 +239,7 @@ fun MarketsExplorerScreen(
       }
 
       // Scanner category tabs
-      Column(modifier = Modifier.padding(horizontal = 16.dp, bottom = 12.dp)) {
+      Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
@@ -274,7 +273,7 @@ fun MarketsExplorerScreen(
       GlassCard(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp, bottom = 16.dp),
+          .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
         borderColor = CardBorderNavy.copy(alpha = 0.4f)
       ) {
         Row(
@@ -311,12 +310,12 @@ fun MarketsExplorerScreen(
           onAction = onRefreshMarkets,
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, bottom = 24.dp)
+            .padding(start = 16.dp, end = 16.dp, bottom = 24.dp)
         )
       } else {
         val rangeEnd = (pageStartIndex + pagedItems.size).coerceAtMost(filtered.size)
         Row(
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
@@ -338,9 +337,10 @@ fun MarketsExplorerScreen(
 
         LazyColumn(
           modifier = Modifier
+            .weight(1f)
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, bottom = 24.dp),
-          contentPadding = PaddingValues(0)
+            .padding(horizontal = 16.dp),
+          contentPadding = PaddingValues(bottom = 16.dp)
         ) {
           items(pagedItems, key = { it.symbol }) { ticker ->
             val isFav = ticker.symbol in watchlistPairs
@@ -362,15 +362,15 @@ fun MarketsExplorerScreen(
                   .padding(horizontal = 16.dp, vertical = 12.dp)
                   .clickable { onOpenCoinDetail(ticker.symbol) }
                   .testTag("market_row_${ticker.symbol}"),
-                contentAlignment = Alignment.CenterVertically
+                contentAlignment = Alignment.Center
               ) {
                 Row(
                   modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(12.dp)
+                  horizontalArrangement = Arrangement.spacedBy(12.dp),
+                  verticalAlignment = Alignment.CenterVertically
                 ) {
                   IconButton(
-                    onClick = { onToggleFavorite(ticker.symbol) },
-                    modifier = Modifier.size(44.dp)
+                    onClick = { onToggleFavorite(ticker.symbol) }
                   ) {
                     Icon(
                       imageVector = if (isFav) Icons.Filled.Star else Icons.Outlined.StarBorder,
@@ -413,24 +413,25 @@ fun MarketsExplorerScreen(
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .padding(horizontal = 16.dp, bottom = 24.dp),
+              .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
           ) {
             PremiumOutlinedButton(
               text = "Prev Page",
               onClick = { if (safePage > 1) currentPage = safePage - 1 },
-              enabled = safePage > 1
+              enabled = safePage > 1,
+              modifier = Modifier.weight(1f)
             )
             PremiumOutlinedButton(
               text = "Next Page ($safePage/$totalPages)",
               onClick = { if (safePage < totalPages) currentPage = safePage + 1 },
-              enabled = safePage < totalPages
+              enabled = safePage < totalPages,
+              modifier = Modifier.weight(1f)
             )
           }
         }
       }
-    }
   }
 }
 

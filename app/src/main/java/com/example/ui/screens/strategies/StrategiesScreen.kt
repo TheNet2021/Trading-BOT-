@@ -227,7 +227,7 @@ fun StrategiesScreen(
               modifier = Modifier.fillMaxWidth().height(48.dp).testTag("run_tpl_${tpl.id}"),
               leadingIcon = Icons.Default.Analytics,
               accentColor = ElectricBlue
-            }
+            )
           }
         }
 
@@ -273,7 +273,7 @@ fun StrategiesScreen(
                 enabled = !isBusy,
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 accentColor = ElectricBlue
-              }
+              )
             }
           }
         }
@@ -350,7 +350,7 @@ fun StrategiesScreen(
               modifier = Modifier.fillMaxWidth().height(50.dp).testTag("build_run_strategy_btn"),
               leadingIcon = Icons.Default.Add,
               accentColor = ElectricPurple
-            }
+            )
           }
         }
       }

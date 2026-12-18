@@ -1,12 +1,7 @@
 package com.example.ui.screens.home
 
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.fastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -18,35 +13,34 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,7 +55,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -85,19 +78,16 @@ import com.example.domain.ScannerCategory
 import com.example.domain.SelfDiagnosisUiModel
 import com.example.domain.formatCryptoPrice
 import com.example.domain.formatSyncAgeLabel
-import kotlin.math.abs
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GlowHeroCard
 import com.example.ui.components.LiveStreamPill
 import com.example.ui.components.MetricKeyValueRow
 import com.example.ui.components.OrderEligibilityPanel
+import com.example.ui.components.PremiumButton
+import com.example.ui.components.PremiumOutlinedButton
 import com.example.ui.components.PriceFlashText
 import com.example.ui.components.RankedCandidatesPanel
 import com.example.ui.components.SectionHeaderRow
-import com.example.ui.components.SegmentedTabRow
 import com.example.ui.components.SelfDiagnosisCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
@@ -106,13 +96,7 @@ import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
 import com.example.ui.theme.ElevatedNavySurface
-import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.GlassGradient
-import com.example.ui.theme.GlassSurface
-import com.example.ui.theme.GlassSurfaceStrong
-import com.example.ui.theme.LocalNemotradeAccents
 import com.example.ui.theme.LossCrimson
-import com.example.ui.theme.MidnightNavy
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ProfitEmerald
 import com.example.ui.theme.TextMuted
@@ -120,289 +104,637 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WarningAmber
 import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun HomeDashboardScreen(
-  aiConfig: AiConfig?,
-  aiDecisionLog: AiDecisionLog?,
-  binanceStatus: BinanceStatus?,
-  engineState: EngineState?,
-  openOrders: List<OpenOrder>,
+  profile: UserProfile,
+  tradingConfig: TradingConfig,
+  aiConfig: AiConfig,
+  engineState: EngineState,
+  binanceStatus: BinanceStatus,
   positions: List<SpotPosition>,
+  openOrders: List<OpenOrder>,
   trades: List<TradeRecord>,
-  config: TradingConfig?,
-  userProfile: UserProfile?,
-  onStartEngine: () -> Unit,
-  onStopEngine: () -> Unit,
-  onOpenTrade: (symbol: String) -> Unit,
-  onOpenAiCenter: () -> Unit,
-  onOpenPortfolio: () -> Unit,
-  onOpenNotifications: () -> Unit,
-  onOpenTools: () -> Unit,
-  onOpenStrategies: () -> Unit,
-  onOpenSettings: () -> Unit,
-  onEngineStatusChanged: (Boolean) -> Unit,
-  onToggleAutoTrade: (Boolean) -> Unit,
-  onOpenScanner: (ScannerCategory) -> Unit,
+  decisions: List<AiDecisionLog>,
+  tickers: List<CachedTickerEntity>,
+  realBinanceFreeUsdt: Double,
+  realBinanceEquityUsdt: Double,
+  lastMarketSyncMs: Long,
+  isWebSocketConnected: Boolean,
+  workerLatencyMs: Long,
+  liveFuturesPositions: List<BinanceFuturesPositionDto>,
+  currencyDisplay: String,
+  widgetOrder: List<String>,
+  hiddenWidgets: Set<String>,
+  isBusy: Boolean,
+  strings: AppStrings,
+  keepTrackingEnabled: Boolean,
+  scanAllMarkets: Boolean,
+  scannerCategory: String,
+  selfDiagnosis: SelfDiagnosisUiModel?,
+  liveEnginePhase: String,
+  liveActivityFeed: List<LiveEngineEvent>,
+  lastScannedMarketsCount: Int,
+  eligibilityReport: EligibilityReportDto?,
+  rankedSelection: RankedSelectionReportDto?,
+  onStartAi: () -> Unit,
+  onStopAi: () -> Unit,
+  onEmergencyStop: () -> Unit,
+  onSelectMode: (String) -> Unit,
+  onSelectLeverage: (Int) -> Unit,
+  onToggleNoLeverageMode: (Boolean) -> Unit,
+  onToggleKeepTracking: (Boolean) -> Unit,
+  onToggleScanAllMarkets: (Boolean) -> Unit,
+  onSelectScannerCategory: (String) -> Unit,
+  onFixDiagnosis: (SelfDiagnosisUiModel) -> Unit,
+  onAnalyzeNow: () -> Unit,
+  onCheckEligibility: () -> Unit,
+  onSyncRealCapital: () -> Unit,
+  onResetCapital: () -> Unit,
   onOpenCoinDetail: (String) -> Unit,
-  onOpenTradeTerminal: () -> Unit,
-  onOpenAiPerformance: () -> Unit,
-  onOpenLogs: () -> Unit,
-  onOpenOrderDetails: (OpenOrder) -> Unit,
-  onOpenPositionDetails: (SpotPosition) -> Unit,
-  onOpenTradeHistory: () -> Unit,
-  onOpenEditConfig: () -> Unit,
-  onOpenAuth: () -> Unit,
-  onSignedOut: () -> Unit,
+  onNavigateRoute: (String) -> Unit,
+  onMoveWidget: (String, Boolean) -> Unit,
+  onToggleWidget: (String) -> Unit
 ) {
-  val accents = LocalNemotradeAccents.current
-  val scrollState = rememberScrollState()
-  val isEngineRunning = engineState?.status == "RUNNING" || engineState?.status == "CONNECTED"
-  val balance = userProfile?.usdtBalance ?: 0.0
-  val equity = userProfile?.equity ?: balance
-  val pnl = equity - balance
-  val pnlColor = if (pnl >= 0) ProfitEmerald else LossCrimson
+  var showCustomizeDialog by remember { mutableStateOf(false) }
+  var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-  Column(
-    modifier = Modifier
-      .fillMaxSize()
-      .background(
-        Brush.verticalGradient(
-          colors = listOf(
-            ObsidianSurface,
-            DarkNavySurface,
-            MidnightNavy
-          )
-        )
-      )
-      .verticalScroll(scrollState)
+  LaunchedEffect(Unit) {
+    while (true) {
+      nowMs = System.currentTimeMillis()
+      delay(1000L)
+    }
+  }
+
+  val openPositions = remember(positions) { positions.filter { it.status == "OPEN" } }
+  val activeLivePositions = remember(liveFuturesPositions) {
+    liveFuturesPositions.filter { abs(it.positionAmt) > 0.0 }
+  }
+  val isRunning = engineState.status == "RUNNING"
+  val isHalted = engineState.status == "EMERGENCY_HALT"
+  val effectiveLev = if (tradingConfig.noLeverageMode) 1 else tradingConfig.futuresLeverage.toInt().coerceIn(1, 20)
+  val unrealizedPnl = remember(binanceStatus.connected, activeLivePositions, openPositions) {
+    if (binanceStatus.connected && activeLivePositions.isNotEmpty()) {
+      activeLivePositions.sumOf { it.unrealizedProfit }
+    } else {
+      openPositions.sumOf { it.unrealizedPnlUsdt }
+    }
+  }
+  val displayBalance = if (binanceStatus.connected && realBinanceEquityUsdt > 0.0) {
+    realBinanceEquityUsdt
+  } else {
+    tradingConfig.allocatedCapitalUsdt + unrealizedPnl
+  }
+  val displayFreeUsdt = if (binanceStatus.connected) {
+    realBinanceFreeUsdt
+  } else {
+    (tradingConfig.allocatedCapitalUsdt - engineState.allocatedUsedUsdt).coerceAtLeast(0.0)
+  }
+
+  val orderedWidgets = remember(widgetOrder) {
+    if (widgetOrder.isEmpty()) DashboardWidgetIds.DEFAULT_ORDER
+    else (widgetOrder + DashboardWidgetIds.DEFAULT_ORDER).distinct()
+  }
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp)
   ) {
-    Box(modifier = Modifier.fillMaxWidth()) {
-      // Premium hero balance card
-      GlassCard(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, top = 24.dp, bottom = 12.dp),
-        borderColor = CardBorderNavy.copy(alpha = 0.5f),
-        glowColor = ElectricPurple.copy(alpha = 0.15f)
-      ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-          Text("Account Balance", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
-          Spacer(modifier = Modifier.height(8.dp))
-          Text(
-            text = formatCryptoPrice(balance),
-            style = MaterialTheme.typography.displaySmall.copy(
-              fontWeight = FontWeight.Bold,
-              color = TextPrimary,
-              letterSpacing = -0.5.dp.toFloat()
-            )
-          )
-          Spacer(modifier = Modifier.height(4.dp))
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-              imageVector = Icons.Default.TrendingUp,
-              contentDescription = null,
-              tint = pnlColor,
-              modifier = Modifier.size(14.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-              text = "${if (pnl >= 0) "+" else ""}${formatCryptoPrice(pnl)}",
-              style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = FontWeight.Medium,
-                color = pnlColor
-              )
-            )
-          }
-          Spacer(modifier = Modifier.height(12.dp))
-          Row(horizontalArrangement = Arrangement.spaceBetween) {
-            MetricKeyValueRow(
-              label = "EQUITY",
-              value = formatCryptoPrice(equity),
-              color = ElectricBlue
-            )
-            MetricKeyValueRow(
-              label = "24H VOLUME",
-              value = formatCryptoPrice(userProfile?.volume24h ?: 0.0),
-              color = ElectricPurple
-            )
-            MetricKeyValueRow(
-              label = "WIN RATE",
-              value = "${userProfile?.winRate ?: 0}%",
-              color = ProfitEmerald
-            )
-          }
-        }
-      }
-
-      // Engine status bar
-      GlassCard(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, bottom = 12.dp),
-        borderColor = CardBorderNavy.copy(alpha = 0.5f),
-        glowColor = if (isEngineRunning) ProfitEmerald.copy(alpha = 0.15f) else LossCrimson.copy(alpha = 0.15f)
-      ) {
-        Row(
-          modifier = Modifier.padding(16.dp),
-          horizontalArrangement = Arrangement.spaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Column {
-            Text("Trading Engine", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-              text = engineState?.status?.uppercase(Locale.ROOT) ?: "DISCONNECTED",
-              style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = FontWeight.Medium,
-                color = if (isEngineRunning) ProfitEmerald else TextMuted
-              )
-            )
-          }
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PremiumButton(
-              text = if (isEngineRunning) "STOP" else "START",
-              onClick = { if (isEngineRunning) onStopEngine() else onStartEngine() },
-              modifier = Modifier.width(80.dp),
-              enabled = true,
-              loading = false,
-              color = if (isEngineRunning) LossCrimson else ProfitEmerald
-            )
-            PremiumOutlinedButton(
-              text = "CONFIG",
-              onClick = onOpenEditConfig,
-              modifier = Modifier.width(80.dp)
-            )
-          }
-        }
-      }
-
-      // Quick action chips
+    item {
       Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, bottom = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
       ) {
-        PremiumButton(
-          text = "NEW TRADE",
-          onClick = onOpenTradeTerminal,
-          color = ElectricPurple
-        )
-        PremiumOutlinedButton(
-          text = "MARKETS",
-          onClick = { onOpenScanner(ScannerCategory.ALL) }
-        )
-        PremiumOutlinedButton(
-          text = "POSITIONS",
-          onClick = onOpenPortfolio
-        )
-        PremiumOutlinedButton(
-          text = "NOTIFICATIONS",
-          onClick = onOpenNotifications
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = strings.screenDashboard,
+            style = MaterialTheme.typography.headlineMedium,
+            color = TextPrimary
+          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            LiveStreamPill(isWebSocketConnected, formatSyncAgeLabel(lastMarketSyncMs, nowMs))
+            if (workerLatencyMs > 0L) {
+              Text("${workerLatencyMs}ms", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+            }
+          }
+        }
+        IconButton(
+          onClick = { showCustomizeDialog = true },
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("home_customize_widgets_button")
+        ) {
+          Icon(
+            imageVector = Icons.Default.DashboardCustomize,
+            contentDescription = "Customize Dashboard Widgets",
+            tint = ElectricBlue
+          )
+        }
+      }
+    }
+
+    if (selfDiagnosis != null) {
+      item {
+        SelfDiagnosisCard(
+          diagnosis = selfDiagnosis,
+          onFixAction = onFixDiagnosis
         )
       }
+    }
 
-      // Live ticker stream
-      LiveStreamPill(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, bottom = 16.dp),
-        tickers = openOrders.map { it.symbol }
-      )
-
-      // Scanner section
-      SectionHeaderRow(
-        title = "Market Scanner",
-        subtitle = "AI-ranked opportunities",
-        onSeeAll = { onOpenScanner(ScannerCategory.ALL) },
-        modifier = Modifier.padding(horizontal = 16.dp, bottom = 12.dp)
-      )
-
-      RankedCandidatesPanel(
-        modifier = Modifier.fillMaxWidth(),
-        onCandidateClick = onOpenCoinDetail,
-        onScannerClick = onOpenScanner
-      )
-
-      // Order eligibility panel
-      OrderEligibilityPanel(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, bottom = 16.dp),
-        onOpenTradeTerminal = onOpenTradeTerminal
-      )
-
-      // Open orders section
-      SectionHeaderRow(
-        title = "Open Orders",
-        subtitle = "${openOrders.size} active positions",
-        onSeeAll = onOpenTradeHistory,
-        modifier = Modifier.padding(horizontal = 16.dp, bottom = 12.dp)
-      )
-
-      if (openOrders.isEmpty()) {
-        EmptyStatePanel(
-          icon = Icons.Default.AssignmentTurnedIn,
-          title = "No open orders",
-          subtitle = "Start trading to see your active positions here.",
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, bottom = 24.dp)
-        )
-      } else {
-        LazyColumn(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, bottom = 24.dp),
-          contentPadding = PaddingValues(0)
-        ) {
-          items(openOrders, key = { it.orderId }) { order ->
-            GlassCard(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 12.dp),
-              borderColor = CardBorderNavy.copy(alpha = 0.4f)
-            ) {
-              Box(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(16.dp)
-                  .clickable { onOpenOrderDetails(order) }
+    orderedWidgets.forEach { widgetId ->
+      if (widgetId in hiddenWidgets) return@forEach
+      when (widgetId) {
+        DashboardWidgetIds.BALANCE -> {
+          item(key = "widget_$widgetId") {
+            GlowHeroCard {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
               ) {
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  verticalAlignment = Alignment.CenterVertically
-                ) {
-                  Column {
-                    Text(order.symbol, style = MaterialTheme.typography.titleMedium.copy(
-                      fontWeight = FontWeight.Bold,
-                      color = TextPrimary
-                    ))
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                      text = order.side.uppercase(Locale.ROOT),
-                      style = MaterialTheme.typography.labelSmall.copy(
-                        color = if (order.side == "BUY") ProfitEmerald else LossCrimson,
-                        fontWeight = FontWeight.Medium
-                      )
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = if (binanceStatus.connected) {
+                      "Futures Equity (${binanceStatus.environment} • $currencyDisplay)"
+                    } else {
+                      "${strings.allocatedCapital} ($currencyDisplay)"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                  )
+                  Text(
+                    text = "$${"%,.2f".format(displayBalance)}",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold
+                  )
+                }
+                StatusPill(
+                  text = "${effectiveLev}x • ${tradingConfig.tradingMode}",
+                  color = if (tradingConfig.tradingMode == "LIVE") LossCrimson else if (tradingConfig.tradingMode == "TESTNET") WarningAmber else ElectricBlue
+                )
+              }
+
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DashboardMiniMetric(
+                  label = "Available Margin",
+                  value = "$${"%,.2f".format(displayFreeUsdt)}",
+                  color = ElectricBlue,
+                  modifier = Modifier.weight(1f)
+                )
+                DashboardMiniMetric(
+                  label = strings.dailyPnl,
+                  value = "${if (engineState.dailyPnlUsdt >= 0) "+" else ""}${"%.2f".format(engineState.dailyPnlUsdt)}",
+                  color = if (engineState.dailyPnlUsdt >= 0) ProfitEmerald else LossCrimson,
+                  modifier = Modifier.weight(1f)
+                )
+                DashboardMiniMetric(
+                  label = strings.totalPnl,
+                  value = "${if (engineState.totalRealizedPnlUsdt >= 0) "+" else ""}${"%.2f".format(engineState.totalRealizedPnlUsdt)}",
+                  color = if (engineState.totalRealizedPnlUsdt >= 0) ProfitEmerald else LossCrimson,
+                  modifier = Modifier.weight(1f)
+                )
+              }
+
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (binanceStatus.connected) {
+                  PremiumOutlinedButton(
+                    text = "Sync Real Capital",
+                    onClick = onSyncRealCapital,
+                    enabled = !isBusy,
+                    leadingIcon = Icons.Default.Sync,
+                    accentColor = ProfitEmerald,
+                    modifier = Modifier.weight(1f).testTag("home_sync_capital_btn")
+                  )
+                } else {
+                  PremiumOutlinedButton(
+                    text = "Link Binance",
+                    onClick = { onNavigateRoute("binance") },
+                    accentColor = ElectricBlue,
+                    modifier = Modifier.weight(1f).testTag("home_link_binance_btn")
+                  )
+                }
+                PremiumOutlinedButton(
+                  text = "Capital Config",
+                  onClick = { onNavigateRoute("capital") },
+                  accentColor = ElectricPurple,
+                  modifier = Modifier.weight(1f).testTag("home_capital_config_btn")
+                )
+              }
+            }
+          }
+        }
+
+        DashboardWidgetIds.ENGINE_STATUS -> {
+          item(key = "widget_$widgetId") {
+            val statusColor = when {
+              isHalted -> LossCrimson
+              isRunning -> ProfitEmerald
+              else -> WarningAmber
+            }
+            TerminalCard(borderColor = statusColor.copy(alpha = 0.5f)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text("Autonomous AI Engine", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                  Text(
+                    text = "Stage: $liveEnginePhase • Model: ${aiConfig.modelId} • Scanned: $lastScannedMarketsCount",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ElectricBlue
+                  )
+                }
+                StatusPill(
+                  text = when {
+                    isHalted -> strings.engineHalted
+                    isRunning -> strings.engineRunning
+                    else -> strings.engineStopped
+                  },
+                  color = statusColor
+                )
+              }
+
+              Text(
+                text = engineState.lastActionSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+              )
+
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PremiumButton(
+                  text = if (isRunning) strings.stopAi else strings.startAi,
+                  onClick = { if (isRunning) onStopAi() else onStartAi() },
+                  enabled = !isBusy || isRunning,
+                  leadingIcon = if (isRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
+                  accentColor = if (isRunning) WarningAmber else ProfitEmerald,
+                  modifier = Modifier.weight(1f).testTag("home_start_stop_ai_btn")
+                )
+                PremiumOutlinedButton(
+                  text = strings.emergencyStop,
+                  onClick = onEmergencyStop,
+                  leadingIcon = Icons.Default.Warning,
+                  accentColor = LossCrimson,
+                  modifier = Modifier.weight(1f).testTag("home_emergency_stop_btn")
+                )
+              }
+
+              // Execution mode selector
+              Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
+                listOf("PAPER" to strings.modePaper, "TESTNET" to strings.modeTestnet, "LIVE" to strings.modeLive).forEach { (modeKey, modeLabel) ->
+                  val locked = modeKey == "LIVE" && !profile.liveModeUnlocked
+                  FilterChip(
+                    selected = tradingConfig.tradingMode == modeKey,
+                    onClick = {
+                      if (locked) onNavigateRoute("capital") else onSelectMode(modeKey)
+                    },
+                    label = { Text(if (locked) "$modeLabel (Locked)" else modeLabel) },
+                    modifier = Modifier.testTag("home_mode_chip_${modeKey.lowercase()}")
+                  )
+                }
+              }
+
+              // Leverage & No-Leverage sync
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = if (tradingConfig.noLeverageMode) "No Leverage Mode (Strict 1x)" else "Futures Leverage ($effectiveLev" + "x)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold
+                  )
+                  Text(
+                    text = "Synced across UI, AI Engine & Binance",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted
+                  )
+                }
+                Switch(
+                  checked = tradingConfig.noLeverageMode,
+                  onCheckedChange = onToggleNoLeverageMode,
+                  modifier = Modifier.testTag("home_no_leverage_switch")
+                )
+              }
+
+              Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
+                listOf(1, 3, 5, 10, 20).forEach { lev ->
+                  FilterChip(
+                    selected = effectiveLev == lev,
+                    enabled = !tradingConfig.noLeverageMode || lev == 1,
+                    onClick = { onSelectLeverage(lev) },
+                    label = { Text("${lev}x") },
+                    modifier = Modifier.testTag("home_lev_chip_${lev}x")
+                  )
+                }
+              }
+
+              // Scanner category & Keep Tracking sync
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(strings.keepTrackingLabel, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                  Text(
+                    text = if (keepTrackingEnabled) "Breakeven + ATR Trail active" else "Paused",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (keepTrackingEnabled) ProfitEmerald else TextMuted
+                  )
+                }
+                Switch(
+                  checked = keepTrackingEnabled,
+                  onCheckedChange = onToggleKeepTracking,
+                  modifier = Modifier.testTag("home_keep_tracking_switch")
+                )
+              }
+
+              val normCat = ScannerCategory.normalize(scannerCategory, scanAllMarkets)
+              Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
+                ScannerCategory.ALL_CATEGORIES.forEach { cat ->
+                  FilterChip(
+                    selected = normCat == cat,
+                    onClick = {
+                      onSelectScannerCategory(cat)
+                      onToggleScanAllMarkets(cat != ScannerCategory.FAV)
+                    },
+                    label = { Text(ScannerCategory.label(cat, strings.isArabic)) },
+                    modifier = Modifier.testTag("home_scanner_cat_${cat.lowercase()}")
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        DashboardWidgetIds.POSITIONS_ORDERS -> {
+          item(key = "widget_$widgetId") {
+            TerminalCard {
+              SectionHeaderRow(
+                title = "${strings.openPositions} & Orders",
+                subtitle = "${activeLivePositions.size + openPositions.size} positions • ${openOrders.size} orders",
+                actionLabel = "Portfolio",
+                onAction = { onNavigateRoute("portfolio") }
+              )
+              if (activeLivePositions.isEmpty() && openPositions.isEmpty() && openOrders.isEmpty()) {
+                EmptyStatePanel(
+                  title = "No active positions or open orders",
+                  subtitle = "Start the AI Engine or open the Futures Terminal to place a managed trade.",
+                  actionLabel = "Open Trade Terminal",
+                  onAction = { onNavigateRoute("trade") }
+                )
+              } else {
+                activeLivePositions.forEach { fp ->
+                  val pnlPos = fp.unrealizedProfit >= 0.0
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clip(RoundedCornerShape(12.dp))
+                      .background(ObsidianSurface)
+                      .border(1.dp, (if (pnlPos) ProfitEmerald else LossCrimson).copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                      .clickable { onOpenCoinDetail(fp.symbol) }
+                      .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    Column {
+                      Text("${fp.symbol} (${fp.positionSide} ${fp.leverage}x LIVE)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                      Text("Qty ${"%.4f".format(fp.positionAmt)} • Entry ${formatCryptoPrice(fp.entryPrice)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    }
+                    StatusPill(
+                      text = "${if (pnlPos) "+" else ""}${"%.2f".format(fp.unrealizedProfit)} USDT",
+                      color = if (pnlPos) ProfitEmerald else LossCrimson
                     )
                   }
-                  Spacer(modifier = Modifier.weight(1f))
-                  Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                      text = formatCryptoPrice(order.price),
-                      style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary
-                      )
+                }
+                openPositions.forEach { pos ->
+                  val pnlPos = pos.unrealizedPnlUsdt >= 0.0
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clip(RoundedCornerShape(12.dp))
+                      .background(ObsidianSurface)
+                      .border(1.dp, (if (pnlPos) ProfitEmerald else LossCrimson).copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+                      .clickable { onOpenCoinDetail(pos.symbol) }
+                      .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    Column {
+                      Text("${pos.symbol} (${pos.positionSide} ${pos.leverage}x • ${pos.mode})", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                      Text("SL ${formatCryptoPrice(pos.stopLoss)} • TP ${formatCryptoPrice(pos.takeProfit)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    }
+                    StatusPill(
+                      text = "${if (pnlPos) "+" else ""}${"%.2f".format(pos.unrealizedPnlUsdt)} USDT",
+                      color = if (pnlPos) ProfitEmerald else LossCrimson
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                      text = formatCryptoPrice(order.quantity),
-                      style = MaterialTheme.typography.bodySmall.copy(
-                        color = TextMuted
+                  }
+                }
+                openOrders.take(4).forEach { ord ->
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clip(RoundedCornerShape(12.dp))
+                      .background(ElevatedNavySurface)
+                      .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    Column {
+                      Text("${ord.symbol} • ${ord.side} ${ord.orderType}", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                      Text("Qty ${"%.4f".format(ord.quantity)} • ${formatCryptoPrice(ord.limitPrice.takeIf { it > 0.0 } ?: ord.stopPrice)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    }
+                    StatusPill(ord.status, ElectricBlue)
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        DashboardWidgetIds.MARKET_OVERVIEW -> {
+          item(key = "widget_$widgetId") {
+            val watchlistTickers = remember(tickers, tradingConfig.watchlistPairs) {
+              val favs = tickers.filter { it.symbol in tradingConfig.watchlistPairs }
+              (favs.ifEmpty { tickers.sortedByDescending { it.quoteVolume } }).take(6)
+            }
+            TerminalCard {
+              SectionHeaderRow(
+                title = strings.screenLiveMarkets,
+                subtitle = if (tradingConfig.watchlistPairs.isNotEmpty()) {
+                  "${tradingConfig.watchlistPairs.size} Watchlist pairs • ${tickers.size} synced"
+                } else {
+                  "${tickers.size} USD-M perpetuals synced"
+                },
+                actionLabel = "Explore",
+                onAction = { onNavigateRoute("markets") }
+              )
+              if (watchlistTickers.isEmpty()) {
+                Text("Syncing live Binance USD-M Futures tickers...", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+              } else {
+                watchlistTickers.forEach { t ->
+                  val pos = t.priceChangePercent >= 0.0
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clip(RoundedCornerShape(12.dp))
+                      .background(ObsidianSurface)
+                      .clickable { onOpenCoinDetail(t.symbol) }
+                      .padding(horizontal = 12.dp, vertical = 10.dp)
+                      .testTag("home_ticker_${t.symbol}"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    Column {
+                      Text(t.symbol, style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
+                      Text("H ${formatCryptoPrice(t.highPrice)} • L ${formatCryptoPrice(t.lowPrice)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                      PriceFlashText(t.lastPrice, formatCryptoPrice(t.lastPrice), style = MaterialTheme.typography.titleSmall)
+                      StatusPill("${if (pos) "+" else ""}${"%.2f".format(t.priceChangePercent)}%", if (pos) ProfitEmerald else LossCrimson)
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        DashboardWidgetIds.AI_INSIGHTS -> {
+          item(key = "widget_$widgetId") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+              RankedCandidatesPanel(
+                report = rankedSelection,
+                isBusy = isBusy,
+                onScanNow = onAnalyzeNow,
+                compact = true,
+                selfDiagnosis = selfDiagnosis,
+                onFixDiagnosis = onFixDiagnosis
+              )
+              OrderEligibilityPanel(
+                report = eligibilityReport,
+                isBusy = isBusy,
+                onRefreshEligibility = onCheckEligibility,
+                compact = true
+              )
+              if (liveActivityFeed.isNotEmpty() || decisions.isNotEmpty()) {
+                val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+                TerminalCard {
+                  SectionHeaderRow(
+                    title = strings.liveFeedTitle,
+                    subtitle = "${decisions.size} logged decisions",
+                    actionLabel = "AI Center",
+                    onAction = { onNavigateRoute("agent") }
+                  )
+                  liveActivityFeed.take(4).forEach { ev ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                      Text(
+                        "[${ev.phase}] ${ev.title}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (ev.isPositive) ProfitEmerald else WarningAmber,
+                        modifier = Modifier.weight(1f)
                       )
+                      Text(timeFmt.format(Date(ev.timestampMs)), style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        DashboardWidgetIds.QUICK_TOOLS -> {
+          item(key = "widget_$widgetId") {
+            TerminalCard {
+              SectionHeaderRow("Quick Navigation", subtitle = "Terminal, Analytics & Risk Tools")
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PremiumButton(
+                  text = strings.navTrade,
+                  onClick = { onNavigateRoute("trade") },
+                  leadingIcon = Icons.Default.CandlestickChart,
+                  accentColor = ElectricPurple,
+                  modifier = Modifier.weight(1f).testTag("home_quick_trade_btn")
+                )
+                PremiumOutlinedButton(
+                  text = strings.navAiCenter,
+                  onClick = { onNavigateRoute("agent") },
+                  leadingIcon = Icons.Default.Psychology,
+                  accentColor = ElectricBlue,
+                  modifier = Modifier.weight(1f).testTag("home_quick_ai_btn")
+                )
+              }
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PremiumOutlinedButton(
+                  text = strings.screenTools,
+                  onClick = { onNavigateRoute("tools") },
+                  leadingIcon = Icons.Default.Build,
+                  accentColor = ElectricBlue,
+                  modifier = Modifier.weight(1f)
+                )
+                PremiumOutlinedButton(
+                  text = "Stats",
+                  onClick = { onNavigateRoute("performance") },
+                  leadingIcon = Icons.Default.Analytics,
+                  accentColor = ProfitEmerald,
+                  modifier = Modifier.weight(1f)
+                )
+              }
+            }
+          }
+        }
+
+        DashboardWidgetIds.RECENT_TRADES -> {
+          item(key = "widget_$widgetId") {
+            TerminalCard {
+              SectionHeaderRow(
+                title = strings.screenTradingHistory,
+                subtitle = "${trades.size} recent fills",
+                actionLabel = "All Trades",
+                onAction = { onNavigateRoute("history") }
+              )
+              if (trades.isEmpty()) {
+                Text("No executed trades recorded yet.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+              } else {
+                trades.take(4).forEach { tr ->
+                  val pnlPos = tr.realizedPnlUsdt >= 0.0
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(ObsidianSurface)
+                      .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    Column {
+                      Text("${tr.side} ${tr.symbol} (${tr.mode})", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                      Text("Px ${formatCryptoPrice(tr.price)} • Qty ${"%.4f".format(tr.quantity)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    }
+                    StatusPill(
+                      text = "${if (pnlPos) "+" else ""}${"%.2f".format(tr.realizedPnlUsdt)} USDT",
+                      color = if (pnlPos) ProfitEmerald else LossCrimson
                     )
                   }
                 }
@@ -411,14 +743,58 @@ fun HomeDashboardScreen(
           }
         }
       }
-
-      // Self diagnosis card
-      SelfDiagnosisCard(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, bottom = 24.dp),
-        onOpenDiagnostics = { /* handled by nav */ }
-      )
     }
+  }
+
+  if (showCustomizeDialog) {
+    AlertDialog(
+      onDismissRequest = { showCustomizeDialog = false },
+      containerColor = DarkNavySurface,
+      title = { Text("Customize Dashboard Widgets", color = TextPrimary) },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          orderedWidgets.forEach { wId ->
+            val visible = wId !in hiddenWidgets
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Text(wId.replace("_", " "), style = MaterialTheme.typography.labelMedium, color = TextPrimary, modifier = Modifier.weight(1f))
+              IconButton(onClick = { onMoveWidget(wId, true) }) {
+                Icon(Icons.Default.ArrowUpward, contentDescription = "Move $wId Up", tint = ElectricBlue)
+              }
+              IconButton(onClick = { onMoveWidget(wId, false) }) {
+                Icon(Icons.Default.ArrowDownward, contentDescription = "Move $wId Down", tint = ElectricBlue)
+              }
+              Switch(checked = visible, onCheckedChange = { onToggleWidget(wId) })
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showCustomizeDialog = false }) { Text("Done", color = ProfitEmerald) }
+      }
+    )
+  }
+}
+
+@Composable
+private fun DashboardMiniMetric(
+  label: String,
+  value: String,
+  color: androidx.compose.ui.graphics.Color,
+  modifier: Modifier = Modifier
+) {
+  Column(
+    modifier = modifier
+      .clip(RoundedCornerShape(12.dp))
+      .background(ObsidianSurface)
+      .border(1.dp, CardBorderNavy, RoundedCornerShape(12.dp))
+      .padding(horizontal = 10.dp, vertical = 8.dp),
+    verticalArrangement = Arrangement.spacedBy(2.dp)
+  ) {
+    Text(label, style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1)
+    Text(value, style = MaterialTheme.typography.titleSmall, color = color, fontWeight = FontWeight.Bold, maxLines = 1)
   }
 }

@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ShowChart
@@ -42,16 +44,18 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Divider
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -105,6 +109,7 @@ import com.example.data.model.UserProfile
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.TradingFeaturesRepository
 import com.example.data.repository.TradingRepository
+import com.example.domain.AppStrings
 import com.example.domain.SelfDiagnosisUiModel
 import com.example.domain.stringsFor
 import androidx.core.content.ContextCompat
@@ -491,7 +496,7 @@ private fun AuthenticatedAppShell(
                           realBinanceEquityUsdt = realBinanceEquityUsdt,
                           lastMarketSyncMs = lastMarketSyncMs,
                           isWebSocketConnected = isWebSocketConnected,
-                          workerLatencyMs = workerLatencyMs,
+                          workerLatencyMs = workerLatencyMs ?: 0L,
                           liveFuturesPositions = futuresAccount?.positions.orEmpty(),
                           currencyDisplay = currencyDisplay,
                           widgetOrder = widgetOrder,
@@ -863,7 +868,7 @@ private fun AuthenticatedAppShell(
 @Composable
 private fun PremiumTopAppBar(
   currentRoute: String,
-  strings: com.example.domain.Strings,
+  strings: AppStrings,
   isWebSocketConnected: Boolean,
   unreadCount: Int,
   selectedSymbol: String,
@@ -944,7 +949,7 @@ private fun PremiumTopAppBar(
           badge = {
             if (unreadCount > 0) {
               Badge(containerColor = LossCrimson) {
-                Text("$unreadCount", )
+                Text("$unreadCount")
               }
             }
           }
@@ -1023,8 +1028,13 @@ private fun PremiumBottomNav(
           )
         },
         modifier = Modifier.testTag("nav_tab_$route"),
-        selectedContentColor = ElectricPurple,
-        unselectedContentColor = TextMuted
+        colors = NavigationBarItemDefaults.colors(
+          selectedIconColor = ElectricPurple,
+          selectedTextColor = ElectricPurple,
+          unselectedIconColor = TextMuted,
+          unselectedTextColor = TextMuted,
+          indicatorColor = ElectricPurple.copy(alpha = 0.14f)
+        )
       )
     }
   }
@@ -1067,8 +1077,7 @@ private fun PremiumNavRail(
               color = if (currentRoute == route) ElectricPurple else TextMuted,
               maxLines = 1
             )
-          },
-          selected = currentRoute == route
+          }
         )
       }
     }
@@ -1077,7 +1086,7 @@ private fun PremiumNavRail(
 
 @Composable
 private fun PremiumDrawerContent(
-  strings: com.example.domain.Strings,
+  strings: AppStrings,
   navController: androidx.navigation.NavController,
   drawerState: DrawerState,
   onNavigate: (String) -> Unit
@@ -1089,12 +1098,13 @@ private fun PremiumDrawerContent(
       .border(
         width = 1.dp,
         brush = NavyGlassBorder,
-        shape = RoundedCornerShape(0, 24, 24, 0)
+        shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp)
       )
   ) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .padding(24.dp),
       horizontalAlignment = Alignment.Start
     ) {
@@ -1112,33 +1122,33 @@ private fun PremiumDrawerContent(
           Text(
             strings.navMore,
             fontWeight = FontWeight.Bold,
-            ,
+            style = MaterialTheme.typography.titleLarge,
             color = TextPrimary
           )
           Spacer(modifier = Modifier.height(4.dp))
           Text(
             "Advanced controls & configuration",
-            ,
+            style = MaterialTheme.typography.bodySmall,
             color = TextSecondary
           )
         }
       }
 
-      Divider(color = SubtleBorderGlow.copy(alpha = 0.2f), modifier = Modifier.padding(vertical = 8.dp))
+      HorizontalDivider(color = SubtleBorderGlow.copy(alpha = 0.2f), modifier = Modifier.padding(vertical = 8.dp))
 
       // Navigation items
       val drawerItems = listOf(
-        Triple(strings.screenBinanceConnection, "binance"),
-        Triple(strings.screenAiAgentConfig, "ai_config"),
-        Triple(strings.screenCapitalManagement, "capital"),
-        Triple(strings.screenRiskManagement, "risk"),
-        Triple(strings.screenAppSettings, "settings"),
-        Triple(strings.screenTradingHistory, "history"),
-        Triple(strings.screenAiDecisionLogs, "decisions"),
-        Triple(strings.screenTools, "tools"),
-        Triple(strings.screenNotifications, "notifications"),
-        Triple(strings.screenAiPerformance, "performance"),
-        Triple(strings.screenStrategies, "strategies")
+        strings.screenBinanceConnection to "binance",
+        strings.screenAiAgentConfig to "ai_config",
+        strings.screenCapitalManagement to "capital",
+        strings.screenRiskManagement to "risk",
+        strings.screenAppSettings to "settings",
+        strings.screenTradingHistory to "history",
+        strings.screenAiDecisionLogs to "decisions",
+        strings.screenTools to "tools",
+        strings.screenNotifications to "notifications",
+        strings.screenAiPerformance to "performance",
+        strings.screenStrategies to "strategies"
       )
 
       drawerItems.forEachIndexed { index, (title, route) ->
@@ -1166,7 +1176,7 @@ private fun PremiumDrawerContent(
             Text(
               title,
               fontWeight = FontWeight.Medium,
-              ,
+              style = MaterialTheme.typography.bodyMedium,
               color = TextPrimary
             )
           }

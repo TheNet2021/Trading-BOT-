@@ -1554,14 +1554,14 @@ object NetworkFactory {
         path.endsWith("/api/binance/balances") ||
         path.endsWith("/api/binance/account")
     val readMs = when {
-      isSlowAiEndpoint -> 28_000
-      isDiagnosticOrTestEndpoint -> 22_000
+      isSlowAiEndpoint -> 34_000
+      isDiagnosticOrTestEndpoint -> 24_000
       else -> 12_000
     }
     val writeMs = if (isSlowAiEndpoint) 15_000 else 10_000
     val callSec = when {
-      isSlowAiEndpoint -> 32L
-      isDiagnosticOrTestEndpoint -> 26L
+      isSlowAiEndpoint -> 38L
+      isDiagnosticOrTestEndpoint -> 28L
       else -> 16L
     }
     runCatching { chain.call().timeout().timeout(callSec, TimeUnit.SECONDS) }

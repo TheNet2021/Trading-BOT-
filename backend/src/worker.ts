@@ -1546,7 +1546,7 @@ export default {
       // --- 10-Point Structured Diagnostics ---
       if (method === "GET" && (path === "/api/binance/diagnostics" || path === "/api/v1/diagnostics")) {
         const diagStartMs = Date.now();
-        const diagDeadline = linkAbortSignals(11_500);
+        const diagDeadline = linkAbortSignals(14_500);
         try {
           const creds = await vault.getCredentials(uid);
           const requestedEnv = url.searchParams.get("env");
@@ -1594,49 +1594,54 @@ export default {
             aiProvidersConfigured.GROQ ||
             aiProvidersConfigured.OPENROUTER ||
             aiProvidersConfigured.SAMBANOVA;
-          const [hosts, geminiCheck, credOutcome, diagExec, engineCfg, engineRuntime, tracked, aiTelemetryBefore] =
-            await Promise.all([
-              binanceClient.diagnoseConnectivity(binEnv, {
-                timeoutMs: 4_000,
-                signal: diagDeadline.signal,
-              }),
-              (async () => {
-                const model = GeminiAgentClient.sanitizeSupportedModel(
-                  env.GEMINI_MODEL || "gemini-4-hydrogen"
-                );
-                const agent = new GeminiAgentClient(
-                  (env.GEMINI_API_KEY || "").trim(),
-                  (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
-                  model
-                );
-                return agent.testConnectivity({
-                  deadlineMs: 7_500,
-                  signal: diagDeadline.signal,
-                });
-              })(),
-              credCheckPromise,
-              vault.getDiagnosticExecutionState(uid),
-              vault.getEngineConfig(uid),
-              vault.getEngineRuntime(uid),
-              vault.getTrackedPositions(uid),
-              vault.getAiTelemetry(uid),
-            ]);
-
+          const [diagExec, engineCfg, engineRuntime, tracked, aiTelemetryBefore] = await Promise.all([
+            vault.getDiagnosticExecutionState(uid),
+            vault.getEngineConfig(uid),
+            vault.getEngineRuntime(uid),
+            vault.getTrackedPositions(uid),
+            vault.getAiTelemetry(uid),
+          ]);
           const effectiveGatewayMode = normalizeAiGatewayMode(
             engineCfg.preferredProvider || diagGateway.defaultProviderMode()
           );
           const effectiveFailover = engineCfg.allowProviderFailover ?? true;
-          let gatewayTestRes = null as Awaited<ReturnType<MultiProviderAiGateway["testGatewayConnection"]>> | null;
-          if (hasNonGeminiProvider && effectiveGatewayMode !== "GEMINI") {
-            gatewayTestRes = await diagGateway.testGatewayConnection({
-              preferredProvider: effectiveGatewayMode,
-              modelId: engineCfg.preferredModel || "",
-              allowProviderFailover: effectiveFailover,
-              telemetry: aiTelemetryBefore,
-              deadlineMs: 4_500,
+          const parallelGatewayPromise =
+            hasNonGeminiProvider && effectiveGatewayMode !== "GEMINI"
+              ? diagGateway.testGatewayConnection({
+                  preferredProvider: effectiveGatewayMode,
+                  modelId: engineCfg.preferredModel || "",
+                  allowProviderFailover: effectiveFailover,
+                  telemetry: aiTelemetryBefore,
+                  deadlineMs: 7_500,
+                  signal: diagDeadline.signal,
+                })
+              : Promise.resolve(null);
+
+          const [hosts, geminiCheck, credOutcome, initialGatewayTestRes] = await Promise.all([
+            binanceClient.diagnoseConnectivity(binEnv, {
+              timeoutMs: 4_000,
               signal: diagDeadline.signal,
-            });
-          } else if (hasNonGeminiProvider && effectiveGatewayMode === "GEMINI" && !geminiCheck.ok && effectiveFailover) {
+            }),
+            (async () => {
+              const model = GeminiAgentClient.sanitizeSupportedModel(
+                env.GEMINI_MODEL || "gemini-4-hydrogen"
+              );
+              const agent = new GeminiAgentClient(
+                (env.GEMINI_API_KEY || "").trim(),
+                (env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").trim(),
+                model
+              );
+              return agent.testConnectivity({
+                deadlineMs: 9_000,
+                signal: diagDeadline.signal,
+              });
+            })(),
+            credCheckPromise,
+            parallelGatewayPromise,
+          ]);
+
+          let gatewayTestRes = initialGatewayTestRes;
+          if (!gatewayTestRes && hasNonGeminiProvider && effectiveGatewayMode === "GEMINI" && !geminiCheck.ok && effectiveFailover) {
             gatewayTestRes = await diagGateway.testGatewayConnection({
               preferredProvider: "AUTO",
               allowProviderFailover: true,
@@ -1860,7 +1865,7 @@ export default {
               httpStatus: slOk ? 200 : diagExec.lastHttpStatus || 0,
               binanceCode: diagExec.lastBinanceCode ?? null,
               message: slOk
-                ? "STOP_MARKET closePosition=true order verified in Binance openOrders."
+                ? "STOP_MARKET closePosition=true order verified in Binance openOrders/openAlgoOrders."
                 : "No active/verified STOP_MARKET bracket recorded yet (verified automatically on next live/testnet order).",
               recommendedAction: slOk ? "Ready" : "Place a Futures order with SL or keep an open SL bracket.",
             },
@@ -2765,7 +2770,7 @@ export default {
 
       if (method === "POST" && path === "/api/v1/ai/analyze-now") {
         const cycleStartMs = Date.now();
-        const CYCLE_DEADLINE_MS = 22_000;
+        const CYCLE_DEADLINE_MS = 23_000;
         const cycleDeadline = linkAbortSignals(CYCLE_DEADLINE_MS);
         const stageTimingsMs: Record<string, number> = {};
         try {

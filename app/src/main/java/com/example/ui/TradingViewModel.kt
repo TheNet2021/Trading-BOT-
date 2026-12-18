@@ -433,6 +433,7 @@ class TradingViewModel(
   @Volatile private var isStartingEngine = false
   @Volatile private var lastAutoVerifiedSignature: String = ""
   @Volatile private var lastAutoVerifiedAtMs: Long = 0L
+  @Volatile private var workerBinanceEdgeBlocked: Boolean = false
   private val trackedLivePositions = mutableMapOf<String, TrackedLivePositionMeta>()
   private val recentlyClosedLiveKeys = mutableMapOf<String, Long>()
   private val lastKeepTrackingAdjustMs = mutableMapOf<String, Long>()
@@ -1384,6 +1385,7 @@ class TradingViewModel(
     prefsStore.setBackendUrl(normalized)
     tradingRepo.updateUserSettings(currentUserId, backendBaseUrl = normalized)
     _actionBanner.value = "Cloudflare Worker URL saved ($normalized). Verifying connection..."
+    workerBinanceEdgeBlocked = false
     lastAutoVerifiedSignature = ""
     autoVerifyCloudflareIfNeeded(force = true)
   }
@@ -1657,6 +1659,20 @@ class TradingViewModel(
         )
       }
 
+      if (workerDiag != null) {
+        val workerEdgeRestricted = !workerDiag.tradingReachable &&
+          workerDiag.hosts.any { it.httpStatus == 403 || it.geoRestricted451 }
+        workerBinanceEdgeBlocked = workerEdgeRestricted
+      }
+
+      val deviceDiagOpenOrders = if (workerDiag != null && localCreds != null &&
+        _futuresAccount.value?.positions.orEmpty().isNotEmpty()
+      ) {
+        runCatching { directBinanceClient.getOpenOrders(localCreds.apiKey, localCreds.apiSecret, localCreds.environment) }.getOrDefault(emptyList())
+      } else emptyList()
+      val deviceHasSlOrder = deviceDiagOpenOrders.any { it.type.contains("STOP", true) && !it.type.contains("TAKE_PROFIT", true) }
+      val deviceHasTpOrder = deviceDiagOpenOrders.any { it.type.contains("TAKE_PROFIT", true) }
+
       val synthesizedChecks: List<DiagnosticCheckDto> = if (workerDiag != null && workerDiag.checks.isNotEmpty()) {
         workerDiag.checks.map { chk ->
           when (chk.key) {
@@ -1665,7 +1681,7 @@ class TradingViewModel(
                 ok = true,
                 status = "WARN",
                 message = "${chk.message} | Device Direct -> Binance $binEnv REACHABLE.",
-                recommendedAction = "Device supplies live candles & snapshots automatically to Worker Gemini AI."
+                recommendedAction = "Device supplies live candles & snapshots automatically to Worker AI Gateway."
               )
             } else chk
             "BINANCE_AUTHENTICATED", "FUTURES_PERMISSION_ENABLED", "ACCOUNT_BALANCE_SYNCED", "ORDER_EXECUTION_READY" -> {
@@ -1678,6 +1694,24 @@ class TradingViewModel(
                 )
               } else chk
             }
+            "STOP_LOSS_VERIFIED" -> if (!chk.ok && deviceHasSlOrder) {
+              chk.copy(
+                ok = true,
+                status = "PASS",
+                httpStatus = 200,
+                message = "STOP_MARKET verified directly in Binance openOrders/openAlgoOrders.",
+                recommendedAction = "Ready"
+              )
+            } else chk
+            "TAKE_PROFIT_VERIFIED" -> if (!chk.ok && deviceHasTpOrder) {
+              chk.copy(
+                ok = true,
+                status = "PASS",
+                httpStatus = 200,
+                message = "TAKE_PROFIT_MARKET verified directly in Binance openOrders/openAlgoOrders.",
+                recommendedAction = "Ready"
+              )
+            } else chk
             else -> chk
           }
         }
@@ -1828,8 +1862,8 @@ class TradingViewModel(
           DiagnosticCheckDto("ACCOUNT_BALANCE_SYNCED", "ACCOUNT_BALANCE_SYNCED", _futuresAccount.value != null, if (_futuresAccount.value != null) "PASS" else "WARN", "BINANCE_FUTURES_ACCOUNT", if (_futuresAccount.value != null) 200 else 0, null, "Available Futures margin: $${"%.4f".format(availBal)} USDT.", "Tap Sync Futures Balances."),
           DiagnosticCheckDto("MARKET_DATA_CONNECTED", "MARKET_DATA_CONNECTED", deviceDiag.tradingReachable, if (deviceDiag.tradingReachable) "PASS" else "FAIL", "BINANCE_MARKET_DATA", deviceDiag.hosts.firstOrNull()?.httpStatus ?: 0, null, if (deviceDiag.tradingReachable) "Device -> Binance $binEnv public endpoints OK." else "Device cannot reach Binance market endpoints.", "Check internet/VPN connectivity."),
           DiagnosticCheckDto("ORDER_EXECUTION_READY", "ORDER_EXECUTION_READY", hasDeviceAuth && deviceDiag.tradingReachable, if (hasDeviceAuth && deviceDiag.tradingReachable) "PASS" else "FAIL", "BINANCE_ORDER_ENGINE", if (hasDeviceAuth) 200 else 0, null, if (hasDeviceAuth) "Direct 12-step Futures order verifier ready." else "Connect API key first.", "Ready when Binance is authenticated."),
-          DiagnosticCheckDto("STOP_LOSS_VERIFIED", "STOP_LOSS_VERIFIED", slOk, if (slOk) "PASS" else "WARN", "BINANCE_BRACKET_SL", if (slOk) 200 else 0, null, if (slOk) "STOP_MARKET verified in openOrders." else "Verified automatically on next order with SL.", "Place order with Stop Loss."),
-          DiagnosticCheckDto("TAKE_PROFIT_VERIFIED", "TAKE_PROFIT_VERIFIED", tpOk, if (tpOk) "PASS" else "WARN", "BINANCE_BRACKET_TP", if (tpOk) 200 else 0, null, if (tpOk) "TAKE_PROFIT_MARKET verified in openOrders." else "Verified automatically on next order with TP.", "Place order with Take Profit."),
+          DiagnosticCheckDto("STOP_LOSS_VERIFIED", "STOP_LOSS_VERIFIED", slOk, if (slOk) "PASS" else "WARN", "BINANCE_BRACKET_SL", if (slOk) 200 else 0, null, if (slOk) "STOP_MARKET verified in openOrders/openAlgoOrders." else "Verified automatically on next order with SL.", "Place order with Stop Loss."),
+          DiagnosticCheckDto("TAKE_PROFIT_VERIFIED", "TAKE_PROFIT_VERIFIED", tpOk, if (tpOk) "PASS" else "WARN", "BINANCE_BRACKET_TP", if (tpOk) 200 else 0, null, if (tpOk) "TAKE_PROFIT_MARKET verified in openOrders/openAlgoOrders." else "Verified automatically on next order with TP.", "Place order with Take Profit."),
           DiagnosticCheckDto("KEEP_TRACKING_ACTIVE", "KEEP_TRACKING_ACTIVE", keepTrackingEnabledState.value, if (keepTrackingEnabledState.value) "PASS" else "WARN", "KEEP_TRACKING_ENGINE", 200, null, if (keepTrackingEnabledState.value) "Device Keep Tracking loop active." else "Keep Tracking is paused.", "Toggle KEEP TRACKING on Home or Risk.")
         )
       }
@@ -3436,22 +3470,42 @@ class TradingViewModel(
           allowProviderFailover = reqFailover
         )
         runCatching {
-          val t0 = System.currentTimeMillis()
-          val res = withTimeout(28_000L) { api.analyzeMarketsNow(b, ac, baseReq) }
-          recordWorkerSync(t0, res.serverTimestampMs)
-          Triple(b to ac, aiCfgReq, liveOpenSyms to res)
+          if (workerBinanceEdgeBlocked) {
+            emitLiveEvent("SCANNING", "Device Direct Market Scan", "Worker Edge PoP blocked Binance -> building $catLabel USD-M snapshots on device...", "", true)
+            val (deviceSnaps, totalScanned) = buildDeviceMarketSnapshotsForWorker(cleanWatchlist, scannerCat)
+            if (deviceSnaps.isEmpty()) throw IllegalStateException("No valid $catLabel USD-M market snapshots available from device.")
+            val t0 = System.currentTimeMillis()
+            val res = withTimeout(30_000L) {
+              api.analyzeMarketsNow(
+                b,
+                ac,
+                baseReq.copy(
+                  marketSnapshots = deviceSnaps,
+                  scannedMarketsCount = totalScanned
+                )
+              )
+            }
+            recordWorkerSync(t0, res.serverTimestampMs)
+            Triple(b to ac, aiCfgReq, liveOpenSyms to res)
+          } else {
+            val t0 = System.currentTimeMillis()
+            val res = withTimeout(30_000L) { api.analyzeMarketsNow(b, ac, baseReq) }
+            recordWorkerSync(t0, res.serverTimestampMs)
+            Triple(b to ac, aiCfgReq, liveOpenSyms to res)
+          }
         }.recoverCatching { err ->
           if (err is CancellationException && err !is TimeoutCancellationException) throw err
           if (DirectBinanceFuturesClient.isBinanceCredentialRejection(err)) throw err
           val isTokenError = err is retrofit2.HttpException && err.code() == 401
           if (isTokenError) throw err
-          if (!DirectBinanceFuturesClient.isWorkerEdgeBlocked(err)) throw err
+          if (workerBinanceEdgeBlocked || !DirectBinanceFuturesClient.isWorkerEdgeBlocked(err)) throw err
 
+          workerBinanceEdgeBlocked = true
           emitLiveEvent("SCANNING", "Worker Edge Blocked -> Building Device Snapshots", "Scanning $catLabel USD-M perpetuals directly from device...", "", true)
           val (deviceSnaps, totalScanned) = buildDeviceMarketSnapshotsForWorker(cleanWatchlist, scannerCat)
           if (deviceSnaps.isEmpty()) throw err
           val t0 = System.currentTimeMillis()
-          val res = withTimeout(22_000L) {
+          val res = withTimeout(30_000L) {
             api.analyzeMarketsNow(
               b,
               ac,
@@ -4942,20 +4996,20 @@ class TradingViewModel(
     } else emptyList()
     val scannedTotal = if (allTickers.isNotEmpty()) allTickers.size else watchlist.size
     val symbolsPool = if (scanBroad && allTickers.isNotEmpty()) {
-      ScannerCategory.filterAndRankTickers(normCat, allTickers, watchlist, 24).map { it.symbol }
+      ScannerCategory.filterAndRankTickers(normCat, allTickers, watchlist, 16).map { it.symbol }
     } else {
       watchlist.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct().take(15)
     }
     val tickerBySym = (allTickers + tickersState.value).associateBy { it.symbol }
     val fundingBySym = fundingRatesState.value.associate { it.symbol to it.fundingRatePct }
-    val sem = Semaphore(4)
+    val sem = Semaphore(6)
 
-    val initial = withTimeoutOrNull(10_000L) {
+    val initial = withTimeoutOrNull(8_000L) {
       coroutineScope {
         symbolsPool.map { sym ->
           async {
             sem.withPermit {
-              val bars = withTimeoutOrNull(4_000L) {
+              val bars = withTimeoutOrNull(3_500L) {
                 marketRepo.fetchKlines(sym, "1h", 80, false).getOrNull()
               }?.takeIf { it.size >= 25 } ?: return@async null
               sym to TechnicalIndicators.analyze(sym, bars)

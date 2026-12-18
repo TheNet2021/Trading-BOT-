@@ -67,6 +67,8 @@ class DirectBinanceFuturesClient {
   private val bulkExchangeInfoTimestampMs = ConcurrentHashMap<String, Long>()
   private val positionModeCache = ConcurrentHashMap<String, CachedMode>()
   private val maxLeverageCache = ConcurrentHashMap<String, CachedMaxLeverage>()
+  private val algoOrderEndpointPreferred = ConcurrentHashMap<String, Boolean>()
+  private val knownAlgoOrderIds = ConcurrentHashMap.newKeySet<String>()
 
   private fun hostsFor(env: String): List<String> =
     if (normalizeEnv(env) == "TESTNET") TESTNET_HOSTS else MAINNET_HOSTS
@@ -481,40 +483,64 @@ class DirectBinanceFuturesClient {
     apiSecret: String,
     env: String,
     symbol: String? = null
-  ): List<BinanceOpenOrderDto> {
+  ): List<BinanceOpenOrderDto> = coroutineScope {
     val normEnv = normalizeEnv(env)
+    val hosts = hostsFor(normEnv)
     val params = LinkedHashMap<String, String>()
     if (!symbol.isNullOrBlank()) params["symbol"] = symbol.uppercase()
-    val arr = JSONArray(
-      signedRequestAcrossHosts(
-        hosts = hostsFor(normEnv),
-        path = "/fapi/v1/openOrders",
-        method = "GET",
-        apiKey = apiKey,
-        apiSecret = apiSecret,
-        env = normEnv,
-        params = params
-      )
-    )
-    val out = mutableListOf<BinanceOpenOrderDto>()
-    for (i in 0 until arr.length()) {
-      val o = arr.optJSONObject(i) ?: continue
-      out.add(
-        BinanceOpenOrderDto(
-          symbol = o.optString("symbol", ""),
-          orderId = o.opt("orderId")?.toString().orEmpty(),
-          side = o.optString("side", ""),
-          type = o.optString("type", ""),
-          status = o.optString("status", ""),
-          price = o.optString("price", "0").toDoubleOrNull() ?: 0.0,
-          stopPrice = o.optString("stopPrice", "0").toDoubleOrNull() ?: 0.0,
-          origQty = o.optString("origQty", "0").toDoubleOrNull() ?: 0.0,
-          executedQty = o.optString("executedQty", "0").toDoubleOrNull() ?: 0.0,
-          time = o.optLong("time", 0L)
+
+    val stdDeferred = async {
+      JSONArray(
+        signedRequestAcrossHosts(
+          hosts = hosts,
+          path = "/fapi/v1/openOrders",
+          method = "GET",
+          apiKey = apiKey,
+          apiSecret = apiSecret,
+          env = normEnv,
+          params = params
         )
       )
     }
-    return out
+    val algoDeferred = async {
+      runCatching {
+        JSONArray(
+          signedRequestAcrossHosts(
+            hosts = hosts,
+            path = "/fapi/v1/openAlgoOrders",
+            method = "GET",
+            apiKey = apiKey,
+            apiSecret = apiSecret,
+            env = normEnv,
+            params = params
+          )
+        )
+      }.getOrNull()
+    }
+
+    val arr = stdDeferred.await()
+    val algoArr = algoDeferred.await()
+    val out = mutableListOf<BinanceOpenOrderDto>()
+    val seenIds = mutableSetOf<String>()
+
+    for (i in 0 until arr.length()) {
+      val o = arr.optJSONObject(i) ?: continue
+      val dto = parseOpenOrderJson(o, isAlgo = false)
+      if (dto.orderId.isNotBlank()) seenIds.add(dto.orderId)
+      out.add(dto)
+    }
+    if (algoArr != null) {
+      for (i in 0 until algoArr.length()) {
+        val o = algoArr.optJSONObject(i) ?: continue
+        val dto = parseOpenOrderJson(o, isAlgo = true)
+        if (dto.orderId.isNotBlank()) {
+          knownAlgoOrderIds.add(dto.orderId)
+          if (!seenIds.add(dto.orderId)) continue
+        }
+        out.add(dto)
+      }
+    }
+    out
   }
 
   suspend fun getAccountTrades(
@@ -934,25 +960,25 @@ class DirectBinanceFuturesClient {
   ): String {
     val normEnv = normalizeEnv(env)
     var currentStop = stopPrice
+    var useAlgoEndpoint = algoOrderEndpointPreferred[normEnv] == true
     var lastErr: Exception? = null
-    for (attempt in 0..1) {
-      val params = LinkedHashMap<String, String>().apply {
-        put("symbol", symbol.uppercase())
-        put("side", side)
-        put("type", type)
-        put("stopPrice", formatStep(currentStop, tickSize))
-        put("closePosition", "true")
-        put("workingType", "MARK_PRICE")
-        put("priceProtect", "TRUE")
-        if (dualSidePosition) {
-          put("positionSide", positionSide)
-        }
-      }
+    for (attempt in 0..2) {
+      val formattedTrigger = formatStep(currentStop, tickSize)
+      val path = if (useAlgoEndpoint) "/fapi/v1/algoOrder" else "/fapi/v1/order"
+      val params = buildBracketOrderParams(
+        symbol = symbol,
+        side = side,
+        type = type,
+        formattedTrigger = formattedTrigger,
+        dualSidePosition = dualSidePosition,
+        positionSide = positionSide,
+        useAlgoEndpoint = useAlgoEndpoint
+      )
       try {
         val res = JSONObject(
           signedRequestAcrossHosts(
             hosts = hostsFor(normEnv),
-            path = "/fapi/v1/order",
+            path = path,
             method = "POST",
             apiKey = apiKey,
             apiSecret = apiSecret,
@@ -960,11 +986,28 @@ class DirectBinanceFuturesClient {
             params = params
           )
         )
-        return res.opt("orderId")?.toString().orEmpty()
+        val id = if (useAlgoEndpoint) {
+          res.opt("algoId")?.toString().orEmpty().ifBlank { res.opt("orderId")?.toString().orEmpty() }
+        } else {
+          res.opt("orderId")?.toString().orEmpty().ifBlank { res.opt("algoId")?.toString().orEmpty() }
+        }
+        if (id.isBlank()) {
+          throw IllegalStateException("Binance returned no orderId/algoId for $symbol $type bracket.")
+        }
+        if (useAlgoEndpoint || res.has("algoId")) {
+          algoOrderEndpointPreferred[normEnv] = true
+          knownAlgoOrderIds.add(id)
+        }
+        return id
       } catch (e: Exception) {
         lastErr = e
         val msg = e.message.orEmpty()
-        if (attempt == 0 && msg.contains("-2021")) {
+        if (!useAlgoEndpoint && isAlgoOrderUnsupportedError(msg)) {
+          useAlgoEndpoint = true
+          algoOrderEndpointPreferred[normEnv] = true
+          continue
+        }
+        if (attempt < 2 && msg.contains("-2021")) {
           val liveMark = getFuturesMarkPrice(symbol, normEnv)
           if (liveMark > 0.0) {
             currentStop = sanitizeBracketStopPrice(currentStop, liveMark, tickSize, type, positionSide)
@@ -1112,28 +1155,61 @@ class DirectBinanceFuturesClient {
       params["workingType"] = "MARK_PRICE"
     }
 
-    // Step 8: Submit signed order to Binance
-    val rawOrder = JSONObject(
-      signedRequestAcrossHosts(
-        hosts = hosts,
-        path = "/fapi/v1/order",
-        method = "POST",
-        apiKey = apiKey,
-        apiSecret = apiSecret,
-        env = normEnv,
-        params = params
+    val isConditionalOrder =
+      mappedType == "STOP" || mappedType == "STOP_MARKET" || mappedType == "TAKE_PROFIT_MARKET"
+
+    // Step 8: Submit signed order to Binance (using Algo Order API when required for conditional orders)
+    var submittedViaAlgo = isConditionalOrder && algoOrderEndpointPreferred[normEnv] == true
+    val rawOrder = try {
+      val submitPath = if (submittedViaAlgo) "/fapi/v1/algoOrder" else "/fapi/v1/order"
+      val submitParams = if (submittedViaAlgo) buildConditionalOrderAlgoParams(params) else params
+      JSONObject(
+        signedRequestAcrossHosts(
+          hosts = hosts,
+          path = submitPath,
+          method = "POST",
+          apiKey = apiKey,
+          apiSecret = apiSecret,
+          env = normEnv,
+          params = submitParams
+        )
       )
-    )
-    val orderId = rawOrder.opt("orderId")?.toString().orEmpty()
+    } catch (e: Exception) {
+      if (isConditionalOrder && !submittedViaAlgo && isAlgoOrderUnsupportedError(e.message.orEmpty())) {
+        submittedViaAlgo = true
+        algoOrderEndpointPreferred[normEnv] = true
+        JSONObject(
+          signedRequestAcrossHosts(
+            hosts = hosts,
+            path = "/fapi/v1/algoOrder",
+            method = "POST",
+            apiKey = apiKey,
+            apiSecret = apiSecret,
+            env = normEnv,
+            params = buildConditionalOrderAlgoParams(params)
+          )
+        )
+      } else {
+        throw e
+      }
+    }
+    val orderId = if (submittedViaAlgo) {
+      rawOrder.opt("algoId")?.toString().orEmpty().ifBlank { rawOrder.opt("orderId")?.toString().orEmpty() }
+    } else {
+      rawOrder.opt("orderId")?.toString().orEmpty().ifBlank { rawOrder.opt("algoId")?.toString().orEmpty() }
+    }
     if (orderId.isBlank()) {
       throw IllegalStateException("Binance did not return an orderId for $cleanSym $cleanSide $mappedType.")
+    }
+    if (submittedViaAlgo || rawOrder.has("algoId")) {
+      knownAlgoOrderIds.add(orderId)
     }
 
     // Step 9: Verify actual Binance order state via GET /fapi/v1/order (NEVER fabricate executedQty)
     var verifiedOrder = rawOrder
-    var status = verifiedOrder.optString("status", "NEW").uppercase()
+    var status = verifiedOrder.optString("status", verifiedOrder.optString("algoStatus", "NEW")).uppercase()
     var execQty = verifiedOrder.optString("executedQty", "0").toDoubleOrNull() ?: 0.0
-    if (mappedType == "MARKET" && execQty <= 0.0) {
+    if (!submittedViaAlgo && mappedType == "MARKET" && execQty <= 0.0) {
       for (attempt in 0..1) {
         delay(if (attempt == 0) 250L else 500L)
         runCatching { getFuturesOrder(apiKey, apiSecret, normEnv, cleanSym, orderId) }
@@ -1375,19 +1451,50 @@ class DirectBinanceFuturesClient {
     orderId: String
   ) {
     val normEnv = normalizeEnv(env)
+    val cleanSym = symbol.uppercase()
+    val hosts = hostsFor(normEnv)
+    val cancelAlgo: suspend () -> Unit = {
+      val algoParams = LinkedHashMap<String, String>().apply {
+        put("symbol", cleanSym)
+        put("algoId", orderId)
+      }
+      signedRequestAcrossHosts(
+        hosts = hosts,
+        path = "/fapi/v1/algoOrder",
+        method = "DELETE",
+        apiKey = apiKey,
+        apiSecret = apiSecret,
+        env = normEnv,
+        params = algoParams
+      )
+    }
+
+    if (knownAlgoOrderIds.contains(orderId)) {
+      cancelAlgo()
+      return
+    }
+
     val params = LinkedHashMap<String, String>().apply {
-      put("symbol", symbol.uppercase())
+      put("symbol", cleanSym)
       put("orderId", orderId)
     }
-    signedRequestAcrossHosts(
-      hosts = hostsFor(normEnv),
-      path = "/fapi/v1/order",
-      method = "DELETE",
-      apiKey = apiKey,
-      apiSecret = apiSecret,
-      env = normEnv,
-      params = params
-    )
+    try {
+      signedRequestAcrossHosts(
+        hosts = hosts,
+        path = "/fapi/v1/order",
+        method = "DELETE",
+        apiKey = apiKey,
+        apiSecret = apiSecret,
+        env = normEnv,
+        params = params
+      )
+    } catch (e: Exception) {
+      if (isAlgoCancellationFallbackError(e.message.orEmpty())) {
+        runCatching { cancelAlgo() }.onFailure { throw e }
+      } else {
+        throw e
+      }
+    }
   }
 
   suspend fun updateFuturesProtection(
@@ -1707,6 +1814,149 @@ class DirectBinanceFuturesClient {
         msg.contains("(451)") ||
         msg.contains("restricted location", ignoreCase = true) ||
         msg.contains("HTTP 502", ignoreCase = true)
+    }
+
+    fun isAlgoOrderUnsupportedError(message: String): Boolean {
+      return message.contains("-4120") ||
+        message.contains("Algo Order API", ignoreCase = true) ||
+        message.contains("not supported for this endpoint", ignoreCase = true)
+    }
+
+    fun isAlgoCancellationFallbackError(message: String): Boolean {
+      return isAlgoOrderUnsupportedError(message) || message.contains("-2011")
+    }
+
+    fun buildBracketOrderParams(
+      symbol: String,
+      side: String,
+      type: String,
+      formattedTrigger: String,
+      dualSidePosition: Boolean,
+      positionSide: String,
+      useAlgoEndpoint: Boolean
+    ): LinkedHashMap<String, String> = LinkedHashMap<String, String>().apply {
+      if (useAlgoEndpoint) {
+        put("algoType", "CONDITIONAL")
+      }
+      put("symbol", symbol.uppercase())
+      put("side", side)
+      put("type", type)
+      if (useAlgoEndpoint) {
+        put("triggerPrice", formattedTrigger)
+      } else {
+        put("stopPrice", formattedTrigger)
+      }
+      put("closePosition", "true")
+      put("workingType", "MARK_PRICE")
+      put("priceProtect", "TRUE")
+      if (dualSidePosition) {
+        put("positionSide", positionSide)
+      }
+    }
+
+    fun buildConditionalOrderAlgoParams(standardParams: Map<String, String>): LinkedHashMap<String, String> =
+      LinkedHashMap<String, String>().apply {
+        put("algoType", "CONDITIONAL")
+        standardParams["symbol"]?.let { put("symbol", it) }
+        standardParams["side"]?.let { put("side", it) }
+        standardParams["type"]?.let { put("type", it) }
+        standardParams["quantity"]?.let { put("quantity", it) }
+        standardParams["positionSide"]?.let { put("positionSide", it) }
+        standardParams["reduceOnly"]?.let { put("reduceOnly", it) }
+        standardParams["price"]?.let { put("price", it) }
+        standardParams["timeInForce"]?.let { put("timeInForce", it) }
+        standardParams["stopPrice"]?.let { put("triggerPrice", it) }
+        put("workingType", "MARK_PRICE")
+        put("priceProtect", "TRUE")
+      }
+
+    fun parseOpenOrderFields(
+      symbol: String,
+      orderId: String,
+      algoId: String,
+      side: String,
+      type: String,
+      orderType: String,
+      algoType: String,
+      status: String,
+      algoStatus: String,
+      price: String,
+      stopPrice: String,
+      triggerPrice: String,
+      origQty: String,
+      quantity: String,
+      executedQty: String,
+      time: Long,
+      createTime: Long,
+      updateTime: Long,
+      isAlgo: Boolean
+    ): BinanceOpenOrderDto {
+      val id = if (isAlgo) algoId.ifBlank { orderId } else orderId.ifBlank { algoId }
+      val resolvedType = if (isAlgo) {
+        orderType.ifBlank { type.ifBlank { algoType } }
+      } else {
+        type
+      }
+      val resolvedStatus = if (isAlgo) {
+        algoStatus.ifBlank { status.ifBlank { "NEW" } }
+      } else {
+        status
+      }
+      val resolvedTrigger = if (isAlgo) {
+        triggerPrice.toDoubleOrNull() ?: stopPrice.toDoubleOrNull() ?: 0.0
+      } else {
+        stopPrice.toDoubleOrNull() ?: 0.0
+      }
+      val resolvedQty = if (isAlgo) {
+        quantity.toDoubleOrNull() ?: origQty.toDoubleOrNull() ?: 0.0
+      } else {
+        origQty.toDoubleOrNull() ?: 0.0
+      }
+      val resolvedTime = if (isAlgo) {
+        when {
+          createTime > 0L -> createTime
+          updateTime > 0L -> updateTime
+          else -> time
+        }
+      } else {
+        time
+      }
+      return BinanceOpenOrderDto(
+        symbol = symbol,
+        orderId = id,
+        side = side,
+        type = resolvedType,
+        status = resolvedStatus,
+        price = price.toDoubleOrNull() ?: 0.0,
+        stopPrice = resolvedTrigger,
+        origQty = resolvedQty,
+        executedQty = executedQty.toDoubleOrNull() ?: 0.0,
+        time = resolvedTime
+      )
+    }
+
+    fun parseOpenOrderJson(o: JSONObject, isAlgo: Boolean): BinanceOpenOrderDto {
+      return parseOpenOrderFields(
+        symbol = o.optString("symbol", ""),
+        orderId = o.opt("orderId")?.toString().orEmpty(),
+        algoId = o.opt("algoId")?.toString().orEmpty(),
+        side = o.optString("side", ""),
+        type = o.optString("type", ""),
+        orderType = o.optString("orderType", ""),
+        algoType = o.optString("algoType", ""),
+        status = o.optString("status", ""),
+        algoStatus = o.optString("algoStatus", ""),
+        price = o.optString("price", "0"),
+        stopPrice = o.optString("stopPrice", "0"),
+        triggerPrice = o.optString("triggerPrice", ""),
+        origQty = o.optString("origQty", "0"),
+        quantity = o.optString("quantity", ""),
+        executedQty = o.optString("executedQty", "0"),
+        time = o.optLong("time", 0L),
+        createTime = o.optLong("createTime", 0L),
+        updateTime = o.optLong("updateTime", 0L),
+        isAlgo = isAlgo
+      )
     }
   }
 }

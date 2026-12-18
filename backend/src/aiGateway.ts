@@ -667,10 +667,12 @@ export class MultiProviderAiGateway {
         continue;
       }
 
-      const attemptBudget = Math.min(
-        11_000,
-        i === chain.length - 1 ? remainingBudget : Math.max(3_000, Math.round(remainingBudget * 0.6))
-      );
+      const remainingChainCount = Math.max(1, chain.length - i);
+      const multiProviderCapMs =
+        remainingChainCount > 1
+          ? Math.min(deadline <= 12_000 ? 4_500 : 7_500, Math.max(3_200, Math.floor(remainingBudget * 0.45)))
+          : remainingBudget;
+      const attemptBudget = Math.min(11_000, multiProviderCapMs);
       const attemptStart = Date.now();
 
       try {

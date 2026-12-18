@@ -2106,6 +2106,98 @@ class ExampleUnitTest {
     assertFalse(pinnedState.gatewayOk)
     assertEquals("ERROR", pinnedState.gatewayStatus)
   }
+
+  @Test
+  fun `DirectBinanceFuturesClient algo order mapping handles -4120 and openAlgoOrders`() {
+    assertTrue(
+      com.example.data.remote.DirectBinanceFuturesClient.isAlgoOrderUnsupportedError(
+        "Binance Futures API error (400/-4120): Order type not supported for this endpoint. Please use the Algo Order API endpoints instead."
+      )
+    )
+    assertTrue(
+      com.example.data.remote.DirectBinanceFuturesClient.isAlgoCancellationFallbackError(
+        "Binance Futures API error (400/-2011): Unknown order sent."
+      )
+    )
+    assertFalse(
+      com.example.data.remote.DirectBinanceFuturesClient.isAlgoOrderUnsupportedError(
+        "Binance Futures API error (400/-2021): Order would immediately trigger."
+      )
+    )
+
+    val algoBracket = com.example.data.remote.DirectBinanceFuturesClient.buildBracketOrderParams(
+      symbol = "TAKEUSDT",
+      side = "SELL",
+      type = "STOP_MARKET",
+      formattedTrigger = "0.0602",
+      dualSidePosition = true,
+      positionSide = "LONG",
+      useAlgoEndpoint = true
+    )
+    assertEquals("CONDITIONAL", algoBracket["algoType"])
+    assertEquals("TAKEUSDT", algoBracket["symbol"])
+    assertEquals("0.0602", algoBracket["triggerPrice"])
+    assertFalse(algoBracket.containsKey("stopPrice"))
+    assertEquals("true", algoBracket["closePosition"])
+    assertEquals("MARK_PRICE", algoBracket["workingType"])
+    assertEquals("TRUE", algoBracket["priceProtect"])
+    assertEquals("LONG", algoBracket["positionSide"])
+
+    val stdBracket = com.example.data.remote.DirectBinanceFuturesClient.buildBracketOrderParams(
+      symbol = "TAKEUSDT",
+      side = "SELL",
+      type = "TAKE_PROFIT_MARKET",
+      formattedTrigger = "0.0650",
+      dualSidePosition = false,
+      positionSide = "LONG",
+      useAlgoEndpoint = false
+    )
+    assertFalse(stdBracket.containsKey("algoType"))
+    assertEquals("0.0650", stdBracket["stopPrice"])
+    assertFalse(stdBracket.containsKey("positionSide"))
+
+    val parsedAlgo = com.example.data.remote.DirectBinanceFuturesClient.parseOpenOrderFields(
+      symbol = "TAKEUSDT",
+      orderId = "",
+      algoId = "99887766",
+      side = "SELL",
+      type = "",
+      orderType = "STOP_MARKET",
+      algoType = "CONDITIONAL",
+      status = "",
+      algoStatus = "NEW",
+      price = "0",
+      stopPrice = "0",
+      triggerPrice = "0.0602",
+      origQty = "0",
+      quantity = "1388",
+      executedQty = "0",
+      time = 0L,
+      createTime = 1766050000000L,
+      updateTime = 0L,
+      isAlgo = true
+    )
+    assertEquals("99887766", parsedAlgo.orderId)
+    assertEquals("TAKEUSDT", parsedAlgo.symbol)
+    assertEquals("STOP_MARKET", parsedAlgo.type)
+    assertEquals("NEW", parsedAlgo.status)
+    assertEquals(0.0602, parsedAlgo.stopPrice, 1e-6)
+    assertEquals(1388.0, parsedAlgo.origQty, 1e-6)
+    assertEquals(1766050000000L, parsedAlgo.time)
+
+    val condAlgo = com.example.data.remote.DirectBinanceFuturesClient.buildConditionalOrderAlgoParams(
+      mapOf(
+        "symbol" to "TAKEUSDT",
+        "side" to "SELL",
+        "type" to "TAKE_PROFIT_MARKET",
+        "quantity" to "1388",
+        "stopPrice" to "0.0650"
+      )
+    )
+    assertEquals("CONDITIONAL", condAlgo["algoType"])
+    assertEquals("0.0650", condAlgo["triggerPrice"])
+    assertFalse(condAlgo.containsKey("stopPrice"))
+  }
 }
 
 

@@ -251,6 +251,8 @@ export class BinanceFuturesClient {
   private positionModeCache = new Map<string, { dualSidePosition: boolean; cachedAtMs: number }>();
   private bracketCache = new Map<string, { maxLeverage: number; cachedAtMs: number }>();
   private preferredHostByEnv = new Map<BinanceEnvironment, string>();
+  private algoOrderEndpointPreferred = new Map<BinanceEnvironment, boolean>();
+  private knownAlgoOrderIds = new Set<string>();
   private tickers24hCache = new Map<
     BinanceEnvironment,
     {
@@ -275,6 +277,15 @@ export class BinanceFuturesClient {
     this.klinesCache.clear();
     this.exchangeInfoCache.clear();
     this.preferredHostByEnv.clear();
+  }
+
+  private static isAlgoOrderEndpointRequired(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err || "");
+    return (
+      msg.includes("-4120") ||
+      /Algo Order API/i.test(msg) ||
+      /not supported for this endpoint/i.test(msg)
+    );
   }
 
   getFuturesHosts(env: BinanceEnvironment): string[] {
@@ -1576,28 +1587,71 @@ export class BinanceFuturesClient {
   ): Promise<BinanceOpenOrderDto[]> {
     const hosts = this.getFuturesHosts(env);
     const params: Record<string, string | number> = symbol ? { symbol: symbol.toUpperCase() } : {};
-    const raw = (await this.signedRequestAcrossHosts(
-      hosts,
-      "/fapi/v1/openOrders",
-      "GET",
-      apiKey,
-      apiSecret,
-      env,
-      params
-    )) as Array<Record<string, string | number>>;
-    return raw.map((o) => ({
-      symbol: String(o.symbol),
-      orderId: String(o.orderId),
-      side: String(o.side),
-      positionSide: o.positionSide ? String(o.positionSide) : undefined,
-      type: String(o.type),
-      status: String(o.status),
-      price: Number(o.price || 0),
-      stopPrice: Number(o.stopPrice || 0),
-      origQty: Number(o.origQty || 0),
-      executedQty: Number(o.executedQty || 0),
-      time: Number(o.time || 0),
-    }));
+    const [rawStandard, rawAlgo] = await Promise.all([
+      this.signedRequestAcrossHosts(
+        hosts,
+        "/fapi/v1/openOrders",
+        "GET",
+        apiKey,
+        apiSecret,
+        env,
+        params
+      ) as Promise<Array<Record<string, string | number>>>,
+      (this.signedRequestAcrossHosts(
+        hosts,
+        "/fapi/v1/openAlgoOrders",
+        "GET",
+        apiKey,
+        apiSecret,
+        env,
+        params
+      ) as Promise<Array<Record<string, string | number>>>).catch(() => []),
+    ]);
+
+    const merged: BinanceOpenOrderDto[] = [];
+    const seenIds = new Set<string>();
+
+    for (const o of Array.isArray(rawStandard) ? rawStandard : []) {
+      const id = String(o.orderId || "");
+      if (id) seenIds.add(id);
+      merged.push({
+        symbol: String(o.symbol || ""),
+        orderId: id,
+        side: String(o.side || ""),
+        positionSide: o.positionSide ? String(o.positionSide) : undefined,
+        type: String(o.type || ""),
+        status: String(o.status || ""),
+        price: Number(o.price || 0),
+        stopPrice: Number(o.stopPrice || 0),
+        origQty: Number(o.origQty || 0),
+        executedQty: Number(o.executedQty || 0),
+        time: Number(o.time || 0),
+      });
+    }
+
+    for (const o of Array.isArray(rawAlgo) ? rawAlgo : []) {
+      const id = String(o.algoId ?? o.orderId ?? "");
+      if (id) {
+        this.knownAlgoOrderIds.add(id);
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+      }
+      merged.push({
+        symbol: String(o.symbol || ""),
+        orderId: id,
+        side: String(o.side || ""),
+        positionSide: o.positionSide ? String(o.positionSide) : undefined,
+        type: String(o.orderType || o.type || o.algoType || ""),
+        status: String(o.algoStatus || o.status || "NEW"),
+        price: Number(o.price || 0),
+        stopPrice: Number(o.triggerPrice ?? o.stopPrice ?? 0),
+        origQty: Number(o.quantity ?? o.origQty ?? 0),
+        executedQty: Number(o.executedQty || 0),
+        time: Number(o.createTime ?? o.updateTime ?? o.time ?? 0),
+      });
+    }
+
+    return merged;
   }
 
   async getFuturesTrades(
@@ -1667,45 +1721,68 @@ export class BinanceFuturesClient {
   ): Promise<string> {
     const hosts = this.getFuturesHosts(env);
     let currentStopPrice = stopPrice;
+    let useAlgoEndpoint = this.algoOrderEndpointPreferred.get(env) === true;
 
     let lastErr: Error | null = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const params: Record<string, string | number> = {
-        symbol: symbol.toUpperCase(),
-        side,
-        type,
-        stopPrice: this.formatStep(currentStopPrice, tickSize),
-        closePosition: "true",
-        workingType: "MARK_PRICE",
-        priceProtect: "TRUE",
-      };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const formattedTrigger = this.formatStep(currentStopPrice, tickSize);
+      const endpointPath = useAlgoEndpoint ? "/fapi/v1/algoOrder" : "/fapi/v1/order";
+      const params: Record<string, string | number> = useAlgoEndpoint
+        ? {
+            algoType: "CONDITIONAL",
+            symbol: symbol.toUpperCase(),
+            side,
+            type,
+            triggerPrice: formattedTrigger,
+            closePosition: "true",
+            workingType: "MARK_PRICE",
+            priceProtect: "TRUE",
+          }
+        : {
+            symbol: symbol.toUpperCase(),
+            side,
+            type,
+            stopPrice: formattedTrigger,
+            closePosition: "true",
+            workingType: "MARK_PRICE",
+            priceProtect: "TRUE",
+          };
       if (dualSidePosition) {
         params.positionSide = positionSide;
       }
       try {
         const res = (await this.signedRequestAcrossHosts(
           hosts,
-          "/fapi/v1/order",
+          endpointPath,
           "POST",
           apiKey,
           apiSecret,
           env,
           params
-        )) as { orderId?: number | string };
-        const id = String(res.orderId || "");
+        )) as { orderId?: number | string; algoId?: number | string };
+        const id = String(useAlgoEndpoint ? res.algoId ?? res.orderId ?? "" : res.orderId ?? res.algoId ?? "");
         if (!id) throw new Error(`${type} returned no orderId.`);
+        if (useAlgoEndpoint || res.algoId !== undefined) {
+          this.algoOrderEndpointPreferred.set(env, true);
+          this.knownAlgoOrderIds.add(id);
+        }
         return id;
       } catch (err) {
         lastErr = err instanceof Error ? err : new Error(String(err));
         const msg = lastErr.message;
-        if (attempt === 0 && msg.includes("-2021")) {
+        if (!useAlgoEndpoint && BinanceFuturesClient.isAlgoOrderEndpointRequired(err)) {
+          useAlgoEndpoint = true;
+          this.algoOrderEndpointPreferred.set(env, true);
+          continue;
+        }
+        if (attempt < 2 && msg.includes("-2021")) {
           const liveMark = await this.getFuturesMarkPrice(symbol, env).catch(() => 0);
           if (liveMark > 0) {
             currentStopPrice = this.sanitizeBracketStopPrice(currentStopPrice, liveMark, tickSize, type, positionSide);
             continue;
           }
         }
-        if (attempt === 0 && !msg.includes("-4061") && !msg.includes("-1111")) {
+        if (attempt === 0 && !msg.includes("-4061") && !msg.includes("-1111") && !msg.includes("-4120")) {
           await new Promise((r) => setTimeout(r, 250));
           continue;
         }
@@ -1895,30 +1972,76 @@ export class BinanceFuturesClient {
       params.workingType = "MARK_PRICE";
     }
 
-    // Step 8: Submit signed order
-    const res = (await this.signedRequestAcrossHosts(
-      hosts,
-      "/fapi/v1/order",
-      "POST",
-      apiKey,
-      apiSecret,
-      env,
-      params
-    )) as {
-      symbol: string;
-      orderId: number;
-      status: string;
+    const isConditionalOrder =
+      mappedType === "STOP" || mappedType === "STOP_MARKET" || mappedType === "TAKE_PROFIT_MARKET";
+
+    // Step 8: Submit signed order (using Algo Order API when required for conditional orders)
+    let submittedViaAlgo = isConditionalOrder && this.algoOrderEndpointPreferred.get(env) === true;
+    const buildSubmissionParams = (asAlgo: boolean): Record<string, string | number> => {
+      if (!asAlgo) return params;
+      const algoParams: Record<string, string | number> = {
+        algoType: "CONDITIONAL",
+        symbol: cleanSym,
+        side: opts.side,
+        type: mappedType,
+        quantity: params.quantity,
+        workingType: "MARK_PRICE",
+        priceProtect: "TRUE",
+      };
+      if (params.positionSide) algoParams.positionSide = params.positionSide;
+      if (params.reduceOnly) algoParams.reduceOnly = params.reduceOnly;
+      if (params.price) algoParams.price = params.price;
+      if (params.timeInForce) algoParams.timeInForce = params.timeInForce;
+      if (params.stopPrice) algoParams.triggerPrice = params.stopPrice;
+      return algoParams;
+    };
+
+    let res: {
+      symbol?: string;
+      orderId?: number | string;
+      algoId?: number | string;
+      status?: string;
+      algoStatus?: string;
       type?: string;
+      orderType?: string;
       side?: string;
       positionSide?: string;
       price?: string;
       avgPrice?: string;
       origQty?: string;
+      quantity?: string;
       executedQty?: string;
       cumQuote?: string;
     };
+    try {
+      res = (await this.signedRequestAcrossHosts(
+        hosts,
+        submittedViaAlgo ? "/fapi/v1/algoOrder" : "/fapi/v1/order",
+        "POST",
+        apiKey,
+        apiSecret,
+        env,
+        buildSubmissionParams(submittedViaAlgo)
+      )) as typeof res;
+    } catch (err) {
+      if (isConditionalOrder && !submittedViaAlgo && BinanceFuturesClient.isAlgoOrderEndpointRequired(err)) {
+        submittedViaAlgo = true;
+        this.algoOrderEndpointPreferred.set(env, true);
+        res = (await this.signedRequestAcrossHosts(
+          hosts,
+          "/fapi/v1/algoOrder",
+          "POST",
+          apiKey,
+          apiSecret,
+          env,
+          buildSubmissionParams(true)
+        )) as typeof res;
+      } else {
+        throw err;
+      }
+    }
 
-    const orderIdStr = String(res.orderId || "");
+    const orderIdStr = String(submittedViaAlgo ? res.algoId ?? res.orderId ?? "" : res.orderId ?? res.algoId ?? "");
     if (!orderIdStr) {
       throw new BinanceApiError({
         message: "Binance order response lacked orderId; execution unconfirmed.",
@@ -1926,29 +2049,34 @@ export class BinanceFuturesClient {
         httpStatus: 502,
       });
     }
+    if (submittedViaAlgo || res.algoId !== undefined) {
+      this.knownAlgoOrderIds.add(orderIdStr);
+    }
 
     // Step 9: Verify actual Binance order status & fill quantity via GET /fapi/v1/order (NEVER fabricate executedQty)
-    let verifiedStatus = res.status || "NEW";
+    let verifiedStatus = res.status || res.algoStatus || "NEW";
     let executedQty = Number(res.executedQty || 0);
     let avgFillPrice = Number(res.avgPrice || res.price || 0);
     let cumQuote = Number(res.cumQuote || 0);
-    let origQty = Number(res.origQty || roundedQty);
+    let origQty = Number(res.origQty || res.quantity || roundedQty);
 
-    for (let checkIdx = 0; checkIdx < 2; checkIdx++) {
-      try {
-        const queried = await this.getFuturesOrder(apiKey, apiSecret, env, cleanSym, orderIdStr);
-        verifiedStatus = queried.status || verifiedStatus;
-        if (queried.executedQty > 0) executedQty = queried.executedQty;
-        if (queried.avgPrice > 0) avgFillPrice = queried.avgPrice;
-        else if (queried.price > 0 && avgFillPrice <= 0) avgFillPrice = queried.price;
-        if (queried.cumQuote > 0) cumQuote = queried.cumQuote;
-        if (queried.origQty > 0) origQty = queried.origQty;
-        if (verifiedStatus === "FILLED" || executedQty > 0 || mappedType !== "MARKET") {
+    if (!submittedViaAlgo) {
+      for (let checkIdx = 0; checkIdx < 2; checkIdx++) {
+        try {
+          const queried = await this.getFuturesOrder(apiKey, apiSecret, env, cleanSym, orderIdStr);
+          verifiedStatus = queried.status || verifiedStatus;
+          if (queried.executedQty > 0) executedQty = queried.executedQty;
+          if (queried.avgPrice > 0) avgFillPrice = queried.avgPrice;
+          else if (queried.price > 0 && avgFillPrice <= 0) avgFillPrice = queried.price;
+          if (queried.cumQuote > 0) cumQuote = queried.cumQuote;
+          if (queried.origQty > 0) origQty = queried.origQty;
+          if (verifiedStatus === "FILLED" || executedQty > 0 || mappedType !== "MARKET") {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 200));
+        } catch {
           break;
         }
-        await new Promise((r) => setTimeout(r, 200));
-      } catch {
-        break;
       }
     }
 
@@ -2115,20 +2243,52 @@ export class BinanceFuturesClient {
     orderId: string
   ): Promise<{ symbol: string; orderId: string; status: string }> {
     const hosts = this.getFuturesHosts(env);
-    const res = (await this.signedRequestAcrossHosts(
-      hosts,
-      "/fapi/v1/order",
-      "DELETE",
-      apiKey,
-      apiSecret,
-      env,
-      { symbol: symbol.toUpperCase(), orderId }
-    )) as { symbol?: string; orderId?: number; status?: string };
-    return {
-      symbol: res.symbol || symbol,
-      orderId: String(res.orderId || orderId),
-      status: res.status || "CANCELED",
+    const cleanSym = symbol.toUpperCase();
+    const cancelViaAlgo = async () => {
+      const res = (await this.signedRequestAcrossHosts(
+        hosts,
+        "/fapi/v1/algoOrder",
+        "DELETE",
+        apiKey,
+        apiSecret,
+        env,
+        { symbol: cleanSym, algoId: orderId }
+      )) as { symbol?: string; algoId?: number | string; orderId?: number | string; status?: string };
+      return {
+        symbol: res.symbol || cleanSym,
+        orderId: String(res.algoId || res.orderId || orderId),
+        status: res.status || "CANCELED",
+      };
     };
+
+    if (this.knownAlgoOrderIds.has(orderId)) {
+      return await cancelViaAlgo();
+    }
+
+    try {
+      const res = (await this.signedRequestAcrossHosts(
+        hosts,
+        "/fapi/v1/order",
+        "DELETE",
+        apiKey,
+        apiSecret,
+        env,
+        { symbol: cleanSym, orderId }
+      )) as { symbol?: string; orderId?: number | string; status?: string };
+      return {
+        symbol: res.symbol || cleanSym,
+        orderId: String(res.orderId || orderId),
+        status: res.status || "CANCELED",
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("-2011") || msg.includes("-4120") || /Algo Order/i.test(msg)) {
+        return await cancelViaAlgo().catch(() => {
+          throw err;
+        });
+      }
+      throw err;
+    }
   }
 
   async updateFuturesProtection(

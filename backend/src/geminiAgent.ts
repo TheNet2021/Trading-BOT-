@@ -287,32 +287,63 @@ export class GeminiAgentClient {
     maxOutputTokens: number,
     responseMimeType: string | undefined = "application/json",
     historyContents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [],
-    budgetOpts: { deadlineMs?: number; signal?: AbortSignal; preferMinimalThinking?: boolean } = {}
+    budgetOpts: {
+      deadlineMs?: number;
+      signal?: AbortSignal;
+      preferMinimalThinking?: boolean;
+      probeMode?: boolean;
+      preferFastModelOnTightDeadline?: boolean;
+    } = {}
   ): Promise<{ text: string; modelUsed: string; latencyMs: number }> {
     const parts = typeof userTextOrParts === "string" ? [{ text: userTextOrParts }] : userTextOrParts;
     const start = Date.now();
     const totalBudget = Math.max(20, budgetOpts.deadlineMs ?? PRIMARY_TIMEOUT_MS + FALLBACK_TIMEOUT_MS);
-    const tightDeadline = totalBudget <= 3_500;
-    const candidates = tightDeadline ? [this.primaryModel] : GeminiAgentClient.buildFailoverChain(this.primaryModel);
+    const tightDeadline = !budgetOpts.probeMode && totalBudget <= 3_500;
+    const standardChain = GeminiAgentClient.buildFailoverChain(this.primaryModel);
+    const candidates = budgetOpts.probeMode
+      ? Array.from(
+          new Set([
+            this.primaryModel,
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-3.8-flash",
+            "gemini-4-argon",
+            ...GA_EMERGENCY_FALLBACK_MODELS,
+          ])
+        )
+      : tightDeadline && budgetOpts.preferFastModelOnTightDeadline
+      ? Array.from(new Set(["gemini-3.5-flash-lite", "gemini-2.5-flash", this.primaryModel]))
+      : tightDeadline
+      ? [this.primaryModel]
+      : budgetOpts.preferFastModelOnTightDeadline && totalBudget <= 5_500
+      ? Array.from(new Set(["gemini-3.5-flash-lite", "gemini-2.5-flash", ...standardChain]))
+      : standardChain;
 
     const attemptedModels: string[] = [];
     let lastError: unknown = null;
     let lastUpstreamError: GeminiUpstreamError | null = null;
     let sawTransient503Or429 = false;
+    const minAttemptFloorMs = budgetOpts.probeMode ? 1_800 : 2_500;
 
     for (let i = 0; i < candidates.length; i++) {
       const modelName = candidates[i];
       const elapsed = Date.now() - start;
       const remaining = totalBudget - elapsed;
-      if (i > 0 && (remaining < 2_500 || budgetOpts.signal?.aborted)) {
+      if (i > 0 && (remaining < minAttemptFloorMs || budgetOpts.signal?.aborted)) {
         break;
       }
 
-      const attemptBudget = tightDeadline
-        ? totalBudget
+      const attemptBudget = budgetOpts.probeMode
+        ? i === candidates.length - 1
+          ? remaining
+          : Math.min(i === 0 ? 3_500 : 3_200, Math.max(minAttemptFloorMs, Math.round(remaining * 0.48)))
+        : tightDeadline
+        ? i === candidates.length - 1
+          ? remaining
+          : Math.max(1_500, Math.round(remaining * 0.52))
         : Math.min(
             i === 0 ? PRIMARY_TIMEOUT_MS : FALLBACK_TIMEOUT_MS,
-            i === candidates.length - 1 ? remaining : Math.max(2_500, Math.round(remaining * 0.55))
+            i === candidates.length - 1 ? remaining : Math.max(minAttemptFloorMs, Math.round(remaining * 0.55))
           );
 
       attemptedModels.push(modelName);
@@ -351,7 +382,7 @@ export class GeminiAgentClient {
           // Non-timeout, non-HTTP error (e.g., network/TLS failure) - allow failover across remaining models
         }
 
-        if (tightDeadline) {
+        if (tightDeadline && i === candidates.length - 1) {
           throw err;
         }
 
@@ -441,6 +472,7 @@ export class GeminiAgentClient {
         {
           deadlineMs: budgetOpts.deadlineMs ?? 9_000,
           signal: budgetOpts.signal,
+          probeMode: true,
         }
       );
       return {
@@ -525,7 +557,11 @@ export class GeminiAgentClient {
       maxOutputTokens,
       responseMimeType,
       historyContents,
-      { deadlineMs: opts.deadlineMs, signal: opts.signal }
+      {
+        deadlineMs: opts.deadlineMs,
+        signal: opts.signal,
+        preferFastModelOnTightDeadline: opts.allowModelFailover !== false,
+      }
     );
   }
 

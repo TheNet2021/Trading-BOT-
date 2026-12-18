@@ -84,8 +84,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -922,8 +924,12 @@ private fun PremiumTopAppBar(
               "settings" -> strings.screenAppSettings
               else -> strings.appName
             },
+            style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            color = TextPrimary
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
           )
         }
       }
@@ -1022,9 +1028,16 @@ private fun PremiumBottomNav(
         },
         label = {
           Text(
-            label,
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontSize = 11.sp,
+              letterSpacing = (-0.2).sp
+            ),
             fontWeight = if (currentRoute == route) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (currentRoute == route) ElectricPurple else TextMuted
+            color = if (currentRoute == route) ElectricPurple else TextMuted,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
           )
         },
         modifier = Modifier.testTag("nav_tab_$route"),

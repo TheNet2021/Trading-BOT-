@@ -24,10 +24,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +46,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.sp
 import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.DeepBlack
 import com.example.ui.theme.DarkNavySurface
@@ -183,6 +190,29 @@ fun AnimatedMetric(
 }
 
 @Composable
+fun SectionHeaderRow(
+  title: String,
+  subtitle: String? = null,
+  modifier: Modifier = Modifier
+) {
+  Column(modifier = modifier.fillMaxWidth()) {
+    Text(
+      text = title,
+      style = MaterialTheme.typography.labelLarge,
+      color = TextPrimary,
+      fontWeight = FontWeight.Bold
+    )
+    if (!subtitle.isNullOrBlank()) {
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.bodySmall,
+        color = TextSecondary
+      )
+    }
+  }
+}
+
+@Composable
 fun GlowPill(
   text: String,
   accent: Color = ElectricPurple,
@@ -264,14 +294,25 @@ fun PremiumOutlinedButton(
 fun PremiumSwitch(
   checked: Boolean,
   onCheckedChange: (Boolean) -> Unit,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  label: String? = null
 ) {
-  Switch(
-    checked = checked,
-    onCheckedChange = onCheckedChange,
-    modifier = modifier
-      .background(GlassSurface)
-  )
+  Row(
+    modifier = modifier.background(GlassSurface),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    Switch(
+      checked = checked,
+      onCheckedChange = onCheckedChange
+    )
+    if (!label.isNullOrBlank()) {
+      Text(
+        text = label,
+        color = TextPrimary,
+        style = MaterialTheme.typography.labelMedium
+      )
+    }
+  }
 }
 
 @Composable
@@ -281,7 +322,8 @@ fun PremiumTextField(
   label: String,
   modifier: Modifier = Modifier,
   enabled: Boolean = true,
-  accent: Color = ElectricPurple
+  accent: Color = ElectricPurple,
+  keyboardOptions: KeyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
 ) {
   OutlinedTextField(
     value = value,
@@ -291,7 +333,7 @@ fun PremiumTextField(
     modifier = modifier
       .background(GlassSurface)
       .border(1.5.dp, if (enabled) accent else CardBorderNavy.copy(alpha = 0.5f), RoundedCornerShape(20.dp)),
-    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
+    keyboardOptions = keyboardOptions
   )
 }
 

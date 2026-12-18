@@ -15,11 +15,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -44,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,8 +54,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.example.data.model.OrderSide
 import com.example.data.model.TradeRecord
 import com.example.domain.formatCryptoPrice
 import com.example.ui.components.GlassCard
@@ -93,15 +96,15 @@ fun TradeScreen(
   val accents = LocalNemotradeAccents.current
   val pair by remember { mutableStateOf("BTCUSDT") }
   val market by remember { mutableStateOf("FUTURES") }
-  val side by remember { mutableStateOf(OrderSide.BUY) }
+  var side by remember { mutableStateOf("BUY") }
   val orderType by remember { mutableStateOf("MARKET") }
-  val quantity by remember { mutableStateOf("0.001") }
-  val price by remember { mutableStateOf("") }
-  val sl by remember { mutableStateOf("") }
-  val tp by remember { mutableStateOf("") }
-  val reduceOnly by remember { mutableStateOf(false) }
-  val postOnly by remember { mutableStateOf(false) }
-  val showConfirm by remember { mutableStateOf(false) }
+  var quantity by remember { mutableStateOf("0.001") }
+  var price by remember { mutableStateOf("") }
+  var sl by remember { mutableStateOf("") }
+  var tp by remember { mutableStateOf("") }
+  var reduceOnly by remember { mutableStateOf(false) }
+  var postOnly by remember { mutableStateOf(false) }
+  var showConfirm by remember { mutableStateOf(false) }
 
   Column(
     modifier = Modifier.fillMaxSize(),
@@ -132,28 +135,24 @@ fun TradeScreen(
           PremiumOutlinedButton(
             text = pair,
             onClick = { onPairSelected(pair) },
-            leadingIcon = Icons.Default.Search,
             modifier = Modifier.weight(1f)
           )
           PremiumOutlinedButton(
             text = market,
             onClick = { onMarketSelected(market) },
-            leadingIcon = Icons.Default.AccountBalanceWallet,
             modifier = Modifier.weight(1f)
           )
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
           PremiumOutlinedButton(
-            text = side.name,
-            onClick = { side = if (side == OrderSide.BUY) OrderSide.SELL else OrderSide.BUY },
-            leadingIcon = if (side == OrderSide.BUY) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+            text = side,
+            onClick = { side = if (side == "BUY") "SELL" else "BUY" },
             modifier = Modifier.weight(1f)
           )
           PremiumOutlinedButton(
             text = orderType,
             onClick = { /* order type picker handled by nav */ },
-            leadingIcon = Icons.Default.Tune,
             modifier = Modifier.weight(1f)
           )
         }
@@ -165,14 +164,14 @@ fun TradeScreen(
             label = "QUANTITY",
             value = quantity,
             onValueChange = { quantity = it },
-            keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.foundation.text.KeyboardType.Number),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
           )
           PremiumTextField(
             label = "PRICE",
             value = price,
             onValueChange = { price = it },
-            keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.foundation.text.KeyboardType.Number),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
           )
         }
@@ -182,14 +181,14 @@ fun TradeScreen(
             label = "STOP LOSS",
             value = sl,
             onValueChange = { sl = it },
-            keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.foundation.text.KeyboardType.Number),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
           )
           PremiumTextField(
             label = "TAKE PROFIT",
             value = tp,
             onValueChange = { tp = it },
-            keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.foundation.text.KeyboardType.Number),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
           )
         }
@@ -218,7 +217,7 @@ fun TradeScreen(
       Column(modifier = inner.padding(16.dp)) {
         SectionHeaderRow(title = "EXECUTION", subtitle = "Review and place your order")
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Text("ESTIMATED NOTIONAL", style = MaterialTheme.typography.bodySmall, color = TextMuted)
           Text(
             text = "≈ ${formatCryptoPrice((quantity.toDoubleOrNull() ?: 0.0) * (price.toDoubleOrNull() ?: 0.0))}",
@@ -231,18 +230,15 @@ fun TradeScreen(
         Spacer(modifier = Modifier.height(16.dp))
 
         PremiumButton(
-          text = "PLACE ${side.name} ORDER",
+          text = "PLACE $side ORDER",
           onClick = {
             val qty = quantity.toDoubleOrNull() ?: 0.0
             val px = price.toDoubleOrNull() ?: 0.0
-            val slVal = sl.toDoubleOrNullOrNull() ?: 0.0
-            val tpVal = tp.toDoubleOrNull() ?: 0.0
-            onOrderPlaced(pair, market, side.name, qty, px, reduceOnly)
+            onOrderPlaced(pair, market, side, qty, px, reduceOnly)
             showConfirm = true
           },
           modifier = Modifier.fillMaxWidth(),
-          isLoading = false,
-          accentColor = if (side == OrderSide.BUY) ProfitEmerald else LossCrimson
+          accent = if (side == "BUY") ProfitEmerald else LossCrimson
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -250,9 +246,8 @@ fun TradeScreen(
         PremiumOutlinedButton(
           text = "AI SUGGEST SETUP",
           onClick = onAiSuggested,
-          leadingIcon = Icons.Default.AutoAwesome,
           modifier = Modifier.fillMaxWidth(),
-          accentColor = ElectricPurple
+          accent = ElectricPurple
         )
       }
     }
@@ -260,5 +255,3 @@ fun TradeScreen(
     Spacer(modifier = Modifier.height(24.dp))
   }
 }
-
-private fun Double?.toDoubleOrNullOrNull(): Double = this ?: 0.0

@@ -68,9 +68,6 @@ class DirectBinanceFuturesClient {
   private val positionModeCache = ConcurrentHashMap<String, CachedMode>()
   private val maxLeverageCache = ConcurrentHashMap<String, CachedMaxLeverage>()
 
-  private fun normalizeEnv(env: String): String =
-    if (env.equals("MAINNET", ignoreCase = true)) "MAINNET" else "TESTNET"
-
   private fun hostsFor(env: String): List<String> =
     if (normalizeEnv(env) == "TESTNET") TESTNET_HOSTS else MAINNET_HOSTS
 
@@ -1522,6 +1519,9 @@ class DirectBinanceFuturesClient {
   companion object {
     const val DEFAULT_RECV_WINDOW_MS = 15_000L
     const val SAFE_BEHIND_BUFFER_MS = 400L
+
+    fun normalizeEnv(env: String): String =
+      if (env.equals("MAINNET", ignoreCase = true)) "MAINNET" else "TESTNET"
 
     val MAINNET_HOSTS = listOf(
       "https://fapi.binance.com",

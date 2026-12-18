@@ -98,6 +98,7 @@ import com.example.domain.TechnicalIndicators
 import com.example.domain.formatCryptoPrice
 import com.example.ui.notifications.TradeCloseSummary
 import com.example.ui.notifications.TradeNotificationDispatcher
+import com.example.ui.notifications.TradeOpenSummary
 import com.google.firebase.Firebase
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.auth.auth
@@ -180,6 +181,9 @@ class TradingViewModel(
     onBanner = { msg -> _actionBanner.value = msg },
     onTradeClosed = { summary ->
       notificationDispatcher?.postTradeClosedNotification(summary, notificationsEnabledState.value)
+    },
+    onOrderOpened = { summary ->
+      notificationDispatcher?.postOrderOpenedNotification(summary, notificationsEnabledState.value)
     },
     onLiveEvent = { phase, title, detail, sym, pos ->
       emitLiveEvent(phase, title, detail, sym, pos)
@@ -436,6 +440,8 @@ class TradingViewModel(
   @Volatile private var workerBinanceEdgeBlocked: Boolean = false
   private val trackedLivePositions = mutableMapOf<String, TrackedLivePositionMeta>()
   private val recentlyClosedLiveKeys = mutableMapOf<String, Long>()
+  private val recentlyOpenedLiveKeys = mutableMapOf<String, Long>()
+  @Volatile private var hasInitialLivePositionSync = false
   private val lastKeepTrackingAdjustMs = mutableMapOf<String, Long>()
   private val ackedWorkerNotificationIds = mutableSetOf<String>()
 
@@ -986,6 +992,15 @@ class TradingViewModel(
         emitLiveEvent("CLOSED", notif.title.ifBlank { "Closed ${tc.symbol}" }, notif.body, tc.symbol, tc.netPnlUsdt >= 0.0)
       } else {
         orderCoordinator.recordNotification(notif.category, notif.title, notif.body, notif.symbol)
+        if (notif.category.equals("ORDER", ignoreCase = true) && !notif.title.contains("SKIPPED", ignoreCase = true)) {
+          notificationDispatcher?.postGenericNotification(
+            idKey = notif.id,
+            title = notif.title,
+            body = notif.body,
+            notificationsEnabled = notificationsEnabledState.value,
+            highPriority = true
+          )
+        }
         emitLiveEvent(notif.category, notif.title, notif.body, notif.symbol, !notif.title.contains("SKIPPED", true))
       }
     }
@@ -2212,6 +2227,28 @@ class TradingViewModel(
               val res = executeFuturesOrderWithFallback(api, req)
               fetchBalancesInternal(false)
               val ord = res.order
+              if (!red) {
+                val openPosSide = if (ord.side.equals("SELL", ignoreCase = true)) "SHORT" else "LONG"
+                val liveKey = "${ord.symbol}_$openPosSide"
+                recentlyOpenedLiveKeys[liveKey] = System.currentTimeMillis()
+                notificationDispatcher?.postOrderOpenedNotification(
+                  TradeOpenSummary(
+                    symbol = ord.symbol,
+                    positionSide = openPosSide,
+                    leverage = effLev,
+                    mode = res.environment,
+                    source = "MANUAL",
+                    entryPrice = ord.avgFillPrice.takeIf { it > 0.0 } ?: ord.price,
+                    quantity = ord.executedQty.takeIf { it > 0.0 } ?: ord.origQty,
+                    stopLoss = slIn.takeIf { it > 0.0 },
+                    takeProfit = tpIn.takeIf { it > 0.0 },
+                    orderId = ord.orderId,
+                    stopLossVerified = ord.stopLossVerified,
+                    takeProfitVerified = ord.takeProfitVerified
+                  ),
+                  notificationsEnabledState.value
+                )
+              }
               val bracketNote = buildString {
                 if (ord.stopLossVerified || !ord.stopLossOrderId.isNullOrBlank()) append(" +SL")
                 if (ord.takeProfitVerified || !ord.takeProfitOrderId.isNullOrBlank()) append(" +TP")
@@ -2964,6 +3001,7 @@ class TradingViewModel(
   ) {
     val now = System.currentTimeMillis()
     recentlyClosedLiveKeys.entries.removeAll { now - it.value > 60_000L }
+    recentlyOpenedLiveKeys.entries.removeAll { now - it.value > 60_000L }
 
     val activePositions = futAcc.positions.filter { abs(it.positionAmt) > 0.0 }
     val activeKeys = mutableSetOf<String>()
@@ -2973,13 +3011,15 @@ class TradingViewModel(
       activeKeys += key
       val existing = trackedLivePositions[key]
       val qty = abs(pos.positionAmt)
-      val margin = pos.isolatedMargin.takeIf { it > 0.0 } ?: (abs(pos.notional) / pos.leverage.coerceAtLeast(1))
+      val lev = pos.leverage.coerceAtLeast(1)
+      val envMode = futAcc.environment.ifBlank { "TESTNET" }
+      val margin = pos.isolatedMargin.takeIf { it > 0.0 } ?: (abs(pos.notional) / lev)
       trackedLivePositions[key] = TrackedLivePositionMeta(
         key = key,
         symbol = pos.symbol,
         positionSide = pos.positionSide,
-        leverage = pos.leverage.coerceAtLeast(1),
-        mode = futAcc.environment.ifBlank { "TESTNET" },
+        leverage = lev,
+        mode = envMode,
         openedAtMs = existing?.openedAtMs ?: now,
         entryPrice = pos.entryPrice.takeIf { it > 0.0 } ?: (existing?.entryPrice ?: 0.0),
         lastMarkPrice = pos.markPrice.takeIf { it > 0.0 } ?: (existing?.lastMarkPrice ?: pos.entryPrice),
@@ -2991,7 +3031,22 @@ class TradingViewModel(
         stopLoss = existing?.stopLoss ?: 0.0,
         takeProfit = existing?.takeProfit ?: 0.0
       )
+      if (hasInitialLivePositionSync && existing == null && !recentlyOpenedLiveKeys.containsKey(key)) {
+        recentlyOpenedLiveKeys[key] = now
+        orderCoordinator.notifyOrderOpened(
+          TradeOpenSummary(
+            symbol = pos.symbol,
+            positionSide = pos.positionSide,
+            leverage = lev,
+            mode = envMode,
+            source = "EXCHANGE",
+            entryPrice = pos.entryPrice.takeIf { it > 0.0 } ?: pos.markPrice,
+            quantity = qty
+          )
+        )
+      }
     }
+    hasInitialLivePositionSync = true
 
     val localCreds = localCredsOrNull()
     val closedMetas = trackedLivePositions.keys.filter { it !in activeKeys }
@@ -4018,7 +4073,19 @@ class TradingViewModel(
             winningRr = rr
             winningLev = lev
             updateWorkingCandidate(candItem.symbol) { it.copy(status = "EXECUTED", rejectionReason = "") }
-            orderCoordinator.recordNotification("AI", "AI Paper Futures $posSide ${lev}x", "#${candItem.rank} ${candItem.symbol} @ ${formatCryptoPrice(entry)}", candItem.symbol)
+            orderCoordinator.notifyOrderOpened(
+              TradeOpenSummary(
+                symbol = candItem.symbol,
+                positionSide = posSide,
+                leverage = lev,
+                mode = "PAPER",
+                source = "AI",
+                entryPrice = entry,
+                quantity = risk.quantity,
+                stopLoss = sl,
+                takeProfit = tp
+              )
+            )
             emitLiveEvent("EXECUTED", "Opened Paper $posSide ${lev}x: #${candItem.rank} ${candItem.symbol}", "Entry ${formatCryptoPrice(entry)} • SL ${formatCryptoPrice(sl)} • TP ${formatCryptoPrice(tp)}", candItem.symbol, true)
             break
           } else if (effectiveStatus == "RUNNING") {
@@ -4094,6 +4161,7 @@ class TradingViewModel(
               )
             )
             val liveKey = "${candItem.symbol}_$posSide"
+            recentlyOpenedLiveKeys[liveKey] = System.currentTimeMillis()
             trackedLivePositions[liveKey] = TrackedLivePositionMeta(
               key = liveKey,
               symbol = candItem.symbol,
@@ -4114,11 +4182,21 @@ class TradingViewModel(
             fetchBalancesInternal(false)
             val slTpNote = "SL=${if (placed.order.stopLossVerified) "OK(${placed.order.stopLossOrderId})" else "PENDING"} TP=${if (placed.order.takeProfitVerified) "OK(${placed.order.takeProfitOrderId})" else "PENDING"}${placed.order.bracketWarning?.let { " [$it]" } ?: ""}"
             updateWorkingCandidate(candItem.symbol) { it.copy(status = "EXECUTED", rejectionReason = "") }
-            orderCoordinator.recordNotification(
-              "AI",
-              "AI ${cfg.tradingMode} Futures $posSide ${lev}x",
-              "#${candItem.rank} ${candItem.symbol} ID ${placed.order.orderId} Qty ${placed.order.executedQty} @ ${formatCryptoPrice(winningEntry)} ($slTpNote)",
-              candItem.symbol
+            orderCoordinator.notifyOrderOpened(
+              TradeOpenSummary(
+                symbol = candItem.symbol,
+                positionSide = posSide,
+                leverage = lev,
+                mode = cfg.tradingMode,
+                source = "AI",
+                entryPrice = winningEntry,
+                quantity = placed.order.executedQty.takeIf { it > 0.0 } ?: risk.quantity,
+                stopLoss = sl,
+                takeProfit = tp,
+                orderId = placed.order.orderId,
+                stopLossVerified = placed.order.stopLossVerified,
+                takeProfitVerified = placed.order.takeProfitVerified
+              )
             )
             emitLiveEvent(
               "EXECUTED",
@@ -4722,7 +4800,19 @@ class TradingViewModel(
           fallbackExecuted = true
           lastFallbackReason = risk.reason
           tradingRepo.updateEngineState(currentUserId, effectiveStatus, "PAPER", eng.allocatedUsedUsdt + marginUsed, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount + 1L, eng.cycleCount + 1L, "AI Paper Futures $posSide ${lev}x ${cItem.symbol} @ ${formatCryptoPrice(entry)}")
-          orderCoordinator.recordNotification("AI", "AI Paper Futures $posSide ${lev}x", "#${qIdx + 1} ${cItem.symbol} @ ${formatCryptoPrice(entry)}", cItem.symbol)
+          orderCoordinator.notifyOrderOpened(
+            TradeOpenSummary(
+              symbol = cItem.symbol,
+              positionSide = posSide,
+              leverage = lev,
+              mode = "PAPER",
+              source = "AI",
+              entryPrice = entry,
+              quantity = risk.quantity,
+              stopLoss = sl,
+              takeProfit = tp
+            )
+          )
           emitLiveEvent("EXECUTED", "Opened Paper $posSide ${lev}x: #${qIdx + 1} ${cItem.symbol}", "Entry ${formatCryptoPrice(entry)} • SL ${formatCryptoPrice(sl)} • TP ${formatCryptoPrice(tp)}", cItem.symbol, true)
           break
         } else if (effectiveStatus == "RUNNING") {
@@ -4783,6 +4873,7 @@ class TradingViewModel(
             )
           )
           val liveKey = "${cItem.symbol}_$posSide"
+          recentlyOpenedLiveKeys[liveKey] = System.currentTimeMillis()
           trackedLivePositions[liveKey] = TrackedLivePositionMeta(
             key = liveKey,
             symbol = cItem.symbol,
@@ -4813,7 +4904,22 @@ class TradingViewModel(
           fallbackExecuted = true
           lastFallbackReason = risk.reason
           tradingRepo.updateEngineState(currentUserId, effectiveStatus, cfg.tradingMode, eng.allocatedUsedUsdt, eng.dailyPnlUsdt, eng.totalRealizedPnlUsdt, eng.openPositionsCount, eng.cycleCount + 1L, "AI ${cfg.tradingMode} Futures $posSide ${lev}x ${cItem.symbol} @ ${formatCryptoPrice(fillPx)} ($slTpNote)")
-          orderCoordinator.recordNotification("AI", "AI ${cfg.tradingMode} Futures $posSide ${lev}x", "#${qIdx + 1} ${cItem.symbol} ID ${placed.order.orderId} Qty ${placed.order.executedQty} @ ${formatCryptoPrice(fillPx)} ($slTpNote)", cItem.symbol)
+          orderCoordinator.notifyOrderOpened(
+            TradeOpenSummary(
+              symbol = cItem.symbol,
+              positionSide = posSide,
+              leverage = lev,
+              mode = cfg.tradingMode,
+              source = "AI",
+              entryPrice = fillPx,
+              quantity = placed.order.executedQty.takeIf { it > 0.0 } ?: risk.quantity,
+              stopLoss = sl,
+              takeProfit = tp,
+              orderId = placed.order.orderId,
+              stopLossVerified = placed.order.stopLossVerified,
+              takeProfitVerified = placed.order.takeProfitVerified
+            )
+          )
           emitLiveEvent("EXECUTED", "Executed ${cfg.tradingMode} $posSide ${lev}x: #${qIdx + 1} ${cItem.symbol}", "Fill ${formatCryptoPrice(fillPx)} • Qty ${placed.order.executedQty} • $slTpNote", cItem.symbol, true)
           break
         } else {

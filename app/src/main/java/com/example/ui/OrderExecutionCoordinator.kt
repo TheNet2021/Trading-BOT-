@@ -15,6 +15,7 @@ import com.example.data.repository.TradingRepository
 import com.example.domain.DeterministicRiskValidator
 import com.example.domain.formatCryptoPrice
 import com.example.ui.notifications.TradeCloseSummary
+import com.example.ui.notifications.TradeOpenSummary
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -26,6 +27,7 @@ class OrderExecutionCoordinator(
   private val userId: String,
   private val onBanner: (String) -> Unit,
   private val onTradeClosed: (TradeCloseSummary) -> Unit = {},
+  private val onOrderOpened: (TradeOpenSummary) -> Unit = {},
   private val onLiveEvent: (phase: String, title: String, detail: String, symbol: String, isPositive: Boolean) -> Unit = { _, _, _, _, _ -> }
 ) {
   suspend fun placeManualFuturesOrder(
@@ -252,7 +254,19 @@ class OrderExecutionCoordinator(
         cycleCount = engine.cycleCount,
         lastActionSummary = "Paper Futures $positionSide ${cleanLev}x $symbol @ ${formatCryptoPrice(execPrice)}"
       )
-      recordNotification("ORDER", "Paper Futures $positionSide ${cleanLev}x", "$symbol ${"%.4f".format(qty)} @ ${formatCryptoPrice(execPrice)}", symbol)
+      notifyOrderOpened(
+        TradeOpenSummary(
+          symbol = symbol,
+          positionSide = positionSide,
+          leverage = cleanLev,
+          mode = "PAPER",
+          source = "MANUAL",
+          entryPrice = execPrice,
+          quantity = qty,
+          stopLoss = sl,
+          takeProfit = tp
+        )
+      )
       onBanner("Paper Futures $positionSide (${cleanLev}x) filled: $symbol @ ${formatCryptoPrice(execPrice)}")
     } else {
       val triggerStop = if (cleanType == "STOP_LIMIT") stopPriceInput else 0.0
@@ -282,7 +296,19 @@ class OrderExecutionCoordinator(
           status = "OPEN"
         )
       )
-      recordNotification("ORDER", "Futures $cleanType $positionSide", "$symbol @ ${formatCryptoPrice(execPrice)} (${cleanLev}x)", symbol)
+      notifyOrderOpened(
+        TradeOpenSummary(
+          symbol = symbol,
+          positionSide = positionSide,
+          leverage = cleanLev,
+          mode = "PAPER",
+          source = "MANUAL_${cleanType}",
+          entryPrice = execPrice,
+          quantity = qty,
+          stopLoss = sl,
+          takeProfit = tp
+        )
+      )
       onBanner("Futures $cleanType $positionSide placed for $symbol @ ${formatCryptoPrice(execPrice)}")
     }
   }
@@ -438,7 +464,19 @@ class OrderExecutionCoordinator(
                 status = "SIMULATED"
               )
             )
-            recordNotification("ORDER", "Futures ${ord.orderType} $posSide Filled", "${ord.symbol} @ ${formatCryptoPrice(livePrice)}", ord.symbol)
+            notifyOrderOpened(
+              TradeOpenSummary(
+                symbol = ord.symbol,
+                positionSide = posSide,
+                leverage = lev.toInt(),
+                mode = "PAPER",
+                source = ord.orderType,
+                entryPrice = livePrice,
+                quantity = ord.notionalUsdt / livePrice,
+                stopLoss = sl,
+                takeProfit = tp
+              )
+            )
             onBanner("Futures ${ord.orderType} $posSide filled: ${ord.symbol} @ ${formatCryptoPrice(livePrice)}")
           } else {
             val pos = openPos.firstOrNull { it.symbol == ord.symbol }
@@ -518,6 +556,14 @@ class OrderExecutionCoordinator(
       summary.symbol,
       summary.netPnlUsdt >= 0.0
     )
+  }
+
+  suspend fun notifyOrderOpened(summary: TradeOpenSummary) {
+    val category = if (summary.source.equals("AI", ignoreCase = true)) "AI" else "ORDER"
+    val title = TradeOpenSummary.buildTitle(summary)
+    val body = TradeOpenSummary.buildDetailedBody(summary)
+    recordNotification(category, title, body, summary.symbol)
+    onOrderOpened(summary)
   }
 
   suspend fun recordNotification(category: String, title: String, body: String, symbol: String) {

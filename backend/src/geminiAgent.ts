@@ -560,7 +560,7 @@ export class GeminiAgentClient {
       {
         deadlineMs: opts.deadlineMs,
         signal: opts.signal,
-        preferFastModelOnTightDeadline: opts.allowModelFailover !== false,
+        preferFastModelOnTightDeadline: true,
       }
     );
   }

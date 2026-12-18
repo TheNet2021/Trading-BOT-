@@ -2198,6 +2198,50 @@ class ExampleUnitTest {
     assertEquals("0.0650", condAlgo["triggerPrice"])
     assertFalse(condAlgo.containsKey("stopPrice"))
   }
+
+  @Test
+  fun tradeOpenSummary_formatsAiAndManualOrderNotifications() {
+    val aiSummary = com.example.ui.notifications.TradeOpenSummary(
+      symbol = "TAKEUSDT",
+      positionSide = "LONG",
+      leverage = 20,
+      mode = "TESTNET",
+      source = "AI",
+      entryPrice = 0.0618,
+      quantity = 1388.0,
+      stopLoss = 0.0602,
+      takeProfit = 0.0650,
+      orderId = "275576170",
+      stopLossVerified = true,
+      takeProfitVerified = true
+    )
+    val aiTitle = com.example.ui.notifications.TradeOpenSummary.buildTitle(aiSummary)
+    val aiBody = com.example.ui.notifications.TradeOpenSummary.buildDetailedBody(aiSummary)
+    assertEquals("AI TESTNET TAKEUSDT LONG 20x Opened", aiTitle)
+    assertTrue(aiBody.contains("Qty 1388.0000"))
+    assertTrue(aiBody.contains("✓"))
+    assertTrue(aiBody.contains("Order ID: 275576170"))
+
+    val manualSummary = com.example.ui.notifications.TradeOpenSummary(
+      symbol = "BTCUSDT",
+      positionSide = "SHORT",
+      leverage = 10,
+      mode = "LIVE",
+      source = "MANUAL",
+      entryPrice = 95000.0,
+      quantity = 0.015,
+      stopLoss = 96500.0,
+      takeProfit = 92000.0,
+      orderId = "987654321",
+      stopLossVerified = false,
+      takeProfitVerified = false
+    )
+    val manualTitle = com.example.ui.notifications.TradeOpenSummary.buildTitle(manualSummary)
+    val manualBody = com.example.ui.notifications.TradeOpenSummary.buildDetailedBody(manualSummary)
+    assertEquals("MANUAL LIVE BTCUSDT SHORT 10x Opened", manualTitle)
+    assertFalse(manualBody.contains("✓"))
+    assertTrue(manualBody.contains("Order ID: 987654321"))
+  }
 }
 
 

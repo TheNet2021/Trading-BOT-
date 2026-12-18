@@ -60,6 +60,48 @@ data class TradeCloseSummary(
   }
 }
 
+data class TradeOpenSummary(
+  val symbol: String,
+  val positionSide: String,
+  val leverage: Int,
+  val mode: String,
+  val source: String,
+  val entryPrice: Double,
+  val quantity: Double,
+  val stopLoss: Double? = null,
+  val takeProfit: Double? = null,
+  val orderId: String? = null,
+  val stopLossVerified: Boolean = false,
+  val takeProfitVerified: Boolean = false
+) {
+  companion object {
+    fun buildTitle(s: TradeOpenSummary): String {
+      val srcPrefix = if (s.source.isNotBlank()) "${s.source.uppercase()} " else ""
+      return "${srcPrefix}${s.mode.uppercase()} ${s.symbol} ${s.positionSide} ${s.leverage}x Opened"
+    }
+
+    fun buildDetailedBody(s: TradeOpenSummary): String {
+      return buildString {
+        append("Entry ${formatCryptoPrice(s.entryPrice)} | Qty ${"%.4f".format(s.quantity)}")
+        val slTxt = s.stopLoss?.takeIf { it > 0.0 }?.let {
+          "SL ${formatCryptoPrice(it)}${if (s.stopLossVerified) " ✓" else ""}"
+        }
+        val tpTxt = s.takeProfit?.takeIf { it > 0.0 }?.let {
+          "TP ${formatCryptoPrice(it)}${if (s.takeProfitVerified) " ✓" else ""}"
+        }
+        if (slTxt != null || tpTxt != null) {
+          appendLine()
+          append(listOfNotNull(slTxt, tpTxt).joinToString(" | "))
+        }
+        s.orderId?.takeIf { it.isNotBlank() }?.let {
+          appendLine()
+          append("Order ID: $it")
+        }
+      }
+    }
+  }
+}
+
 class TradeNotificationDispatcher(private val context: Context) {
   companion object {
     const val CHANNEL_ID = "nemotrade_trade_alerts"
@@ -81,7 +123,7 @@ class TradeNotificationDispatcher(private val context: Context) {
           "Trade Executions & Protection",
           NotificationManager.IMPORTANCE_HIGH
         ).apply {
-          description = "Detailed trade close summaries and real-time Keep Tracking stop-loss updates."
+          description = "Order execution alerts, trade close summaries, and real-time Keep Tracking stop-loss updates."
         }
         mgr.createNotificationChannel(channel)
       }
@@ -97,6 +139,51 @@ class TradeNotificationDispatcher(private val context: Context) {
       if (!granted) return false
     }
     return NotificationManagerCompat.from(appContext).areNotificationsEnabled()
+  }
+
+  fun postOrderOpenedNotification(summary: TradeOpenSummary, notificationsEnabled: Boolean) {
+    if (!notificationsEnabled || !canPostOsNotification()) return
+    ensureChannel()
+    val title = TradeOpenSummary.buildTitle(summary)
+    val body = TradeOpenSummary.buildDetailedBody(summary)
+    val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
+      .setSmallIcon(android.R.drawable.ic_dialog_info)
+      .setContentTitle(title)
+      .setContentText("Entry ${formatCryptoPrice(summary.entryPrice)} | Qty ${"%.4f".format(summary.quantity)}")
+      .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setAutoCancel(true)
+    val key = summary.orderId?.takeIf { it.isNotBlank() } ?: "${summary.symbol}_${summary.positionSide}_${summary.entryPrice}"
+    val id = ((key.hashCode() and 0x7FFF) + 100_000)
+    try {
+      NotificationManagerCompat.from(appContext).notify(id, builder.build())
+    } catch (_: SecurityException) {
+      // Ignore if OS revoked notification permission at runtime
+    }
+  }
+
+  fun postGenericNotification(
+    idKey: String,
+    title: String,
+    body: String,
+    notificationsEnabled: Boolean,
+    highPriority: Boolean = true
+  ) {
+    if (!notificationsEnabled || !canPostOsNotification()) return
+    ensureChannel()
+    val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
+      .setSmallIcon(android.R.drawable.ic_dialog_info)
+      .setContentTitle(title)
+      .setContentText(body)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+      .setPriority(if (highPriority) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+      .setAutoCancel(true)
+    val id = ((idKey.hashCode() and 0x7FFF) + 150_000)
+    try {
+      NotificationManagerCompat.from(appContext).notify(id, builder.build())
+    } catch (_: SecurityException) {
+      // Ignore if OS revoked permission
+    }
   }
 
   fun postTradeClosedNotification(summary: TradeCloseSummary, notificationsEnabled: Boolean) {

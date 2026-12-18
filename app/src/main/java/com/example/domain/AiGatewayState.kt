@@ -96,10 +96,10 @@ object AiGatewayHealthResolver {
         ?: false
 
       val cooldownUntilMs = when {
-        useTestRes -> testRes!!.cooldownUntilMs
-        useExecAttempt && execAttempt!!.cooldownAppliedMs > 0L ->
+        useTestRes -> testRes.cooldownUntilMs
+        useExecAttempt && execAttempt.cooldownAppliedMs > 0L ->
           maxOf(stat?.cooldownUntilMs ?: 0L, execAttempt.timestampMs + execAttempt.cooldownAppliedMs)
-        useExecAttempt && execAttempt!!.ok -> 0L
+        useExecAttempt && execAttempt.ok -> 0L
         else -> stat?.cooldownUntilMs ?: 0L
       }
       val cooldownRemainingSec = if (cooldownUntilMs > nowMs) {
@@ -114,34 +114,34 @@ object AiGatewayHealthResolver {
         execAttempt?.timestampMs ?: 0L
       )
       val httpStatus = when {
-        useTestRes -> testRes!!.httpStatus
-        useExecAttempt -> execAttempt!!.httpStatus
+        useTestRes -> testRes.httpStatus
+        useExecAttempt -> execAttempt.httpStatus
         else -> stat?.lastHttpStatus ?: 0
       }
       val errorMsg = when {
         !configured -> "Missing secret ${pid}_API_KEY"
-        useTestRes -> testRes!!.error.ifBlank { if (!testRes.ok) testRes.message else "" }
-        useExecAttempt -> execAttempt!!.error
+        useTestRes -> testRes.error.ifBlank { if (!testRes.ok) testRes.message else "" }
+        useExecAttempt -> execAttempt.error
         else -> stat?.lastError ?: ""
       }
       val latencyMs = when {
-        useTestRes -> testRes!!.latencyMs
-        useExecAttempt -> execAttempt!!.latencyMs
+        useTestRes -> testRes.latencyMs
+        useExecAttempt -> execAttempt.latencyMs
         else -> stat?.lastLatencyMs ?: 0L
       }
       val resolvedModel = when {
-        useTestRes && testRes!!.resolvedModel.isNotBlank() -> testRes.resolvedModel
-        useExecAttempt && execAttempt!!.resolvedModel.isNotBlank() -> execAttempt.resolvedModel
-        !stat?.lastResolvedModel.isNullOrBlank() -> stat!!.lastResolvedModel
-        !stat?.defaultModel.isNullOrBlank() -> stat!!.defaultModel
+        useTestRes && testRes.resolvedModel.isNotBlank() -> testRes.resolvedModel
+        useExecAttempt && execAttempt.resolvedModel.isNotBlank() -> execAttempt.resolvedModel
+        !stat?.lastResolvedModel.isNullOrBlank() -> stat.lastResolvedModel
+        !stat?.defaultModel.isNullOrBlank() -> stat.defaultModel
         requestedMode == pid && reqModelClean.isNotBlank() -> reqModelClean
         else -> opt.defaultModel
       }
 
       val latestSucceeded = when {
         !configured -> false
-        useTestRes -> testRes!!.ok
-        useExecAttempt -> execAttempt!!.ok
+        useTestRes -> testRes.ok
+        useExecAttempt -> execAttempt.ok
         else ->
           stat != null &&
             stat.lastAttemptAtMs > 0L &&
@@ -295,7 +295,7 @@ object AiGatewayHealthResolver {
           "Active $activeProvider ($activeModel) via Auto Gateway"
         }
       gatewayOk ->
-        "$activeProvider ($activeModel) verified healthy (HTTP ${activeSnap?.httpStatus ?: 200})"
+        "$activeProvider ($activeModel) verified healthy (HTTP ${activeSnap.httpStatus})"
       gatewayStatus == "UNCONFIGURED" ->
         "No AI provider secrets configured on Cloudflare Worker."
       gatewayStatus == "ERROR" ->

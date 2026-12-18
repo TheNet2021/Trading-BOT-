@@ -43,6 +43,7 @@ import com.example.domain.formatCryptoPrice
 import com.example.domain.stringsFor
 import com.example.ui.notifications.TradeCloseSummary
 import com.google.firebase.Timestamp
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -299,7 +300,7 @@ class ExampleUnitTest {
     val httpEx = retrofit2.HttpException(
       retrofit2.Response.error<String>(
         401,
-        okhttp3.ResponseBody.create(null, errJson)
+        errJson.toResponseBody(null)
       )
     )
     val formatted = com.example.ui.formatNetworkThrowable(httpEx)
@@ -633,7 +634,7 @@ class ExampleUnitTest {
     val wafEx = retrofit2.HttpException(
       retrofit2.Response.error<String>(
         502,
-        okhttp3.ResponseBody.create(null, """{"error":"Binance Futures API error (403): Edge WAF HTTP 403","wafBlocked":true}""")
+        """{"error":"Binance Futures API error (403): Edge WAF HTTP 403","wafBlocked":true}""".toResponseBody(null)
       )
     )
     assertTrue(DirectBinanceFuturesClient.isWorkerEdgeBlocked(wafEx))
@@ -643,7 +644,7 @@ class ExampleUnitTest {
     val permRejectEx = retrofit2.HttpException(
       retrofit2.Response.error<String>(
         403,
-        okhttp3.ResponseBody.create(null, """{"error":"SECURITY REJECTION: Disable withdrawal permissions on your Binance API key before connecting."}""")
+        """{"error":"SECURITY REJECTION: Disable withdrawal permissions on your Binance API key before connecting."}""".toResponseBody(null)
       )
     )
     assertFalse(DirectBinanceFuturesClient.isWorkerEdgeBlocked(permRejectEx))
@@ -774,7 +775,7 @@ class ExampleUnitTest {
     val httpEx = retrofit2.HttpException(
       retrofit2.Response.error<String>(
         400,
-        okhttp3.ResponseBody.create(null, errJson)
+        errJson.toResponseBody(null)
       )
     )
     val formatted = com.example.ui.formatNetworkThrowable(httpEx)
@@ -882,10 +883,7 @@ class ExampleUnitTest {
     val http504 = retrofit2.HttpException(
       retrofit2.Response.error<String>(
         504,
-        okhttp3.ResponseBody.create(
-          null,
-          """{"error":"Gemini AI request timed out","component":"GEMINI_AI_TIMEOUT","httpStatus":504,"wafBlocked":false,"recommendedAction":"Retry Scan"}"""
-        )
+        """{"error":"Gemini AI request timed out","component":"GEMINI_AI_TIMEOUT","httpStatus":504,"wafBlocked":false,"recommendedAction":"Retry Scan"}""".toResponseBody(null)
       )
     )
     assertTrue(DirectBinanceFuturesClient.isTimeoutError(http504))
@@ -904,10 +902,7 @@ class ExampleUnitTest {
     val wrapped502 = retrofit2.HttpException(
       retrofit2.Response.error<String>(
         502,
-        okhttp3.ResponseBody.create(
-          null,
-          """{"error":"Gemini API HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary.","component":"WORKER_RUNTIME","httpStatus":502,"wafBlocked":false}"""
-        )
+        """{"error":"Gemini API HTTP 503: This model is currently experiencing high demand. Spikes in demand are usually temporary.","component":"WORKER_RUNTIME","httpStatus":502,"wafBlocked":false}""".toResponseBody(null)
       )
     )
     assertTrue(DirectBinanceFuturesClient.isGeminiAiError(wrapped502))
@@ -919,10 +914,7 @@ class ExampleUnitTest {
     val clean503 = retrofit2.HttpException(
       retrofit2.Response.error<String>(
         503,
-        okhttp3.ResponseBody.create(
-          null,
-          """{"error":"Gemini AI temporarily overloaded (HTTP 503 across gemini-4-hydrogen, gemini-3.8-flash)","component":"GEMINI_AI_UNAVAILABLE","httpStatus":503,"wafBlocked":false}"""
-        )
+        """{"error":"Gemini AI temporarily overloaded (HTTP 503 across gemini-4-hydrogen, gemini-3.8-flash)","component":"GEMINI_AI_UNAVAILABLE","httpStatus":503,"wafBlocked":false}""".toResponseBody(null)
       )
     )
     assertTrue(DirectBinanceFuturesClient.isGeminiAiError(clean503))

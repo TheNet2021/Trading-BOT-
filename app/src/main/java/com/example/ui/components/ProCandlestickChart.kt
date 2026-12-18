@@ -26,7 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddAlert
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -291,7 +291,7 @@ private fun ProChartBody(
       Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onToggleLineMode, modifier = Modifier.size(36.dp)) {
           Icon(
-            imageVector = if (isLineMode) Icons.Default.CandlestickChart else Icons.Default.ShowChart,
+            imageVector = if (isLineMode) Icons.Default.CandlestickChart else Icons.AutoMirrored.Filled.ShowChart,
             contentDescription = "Toggle Line/Candles",
             tint = ElectricBlue,
             modifier = Modifier.size(20.dp)

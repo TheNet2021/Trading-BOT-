@@ -1864,7 +1864,7 @@ class TradingViewModel(
         val hasDeviceAuth = localCreds != null && (_futuresAccount.value != null || statusObj?.connected == true)
         val availBal = _futuresAccount.value?.availableBalance ?: realBinanceFreeUsdt.value
         val openPositions = _futuresAccount.value?.positions.orEmpty()
-        val hasOpenOrders = if (hasDeviceAuth && openPositions.isNotEmpty() && localCreds != null) {
+        val hasOpenOrders = if (hasDeviceAuth && openPositions.isNotEmpty()) {
           runCatching { directBinanceClient.getOpenOrders(localCreds.apiKey, localCreds.apiSecret, localCreds.environment) }.getOrDefault(emptyList())
         } else emptyList()
         val slOk = hasOpenOrders.any { it.type.contains("STOP", true) && !it.type.contains("TAKE_PROFIT", true) }
@@ -2907,7 +2907,7 @@ class TradingViewModel(
           api.getBinanceBalances(b, ac)
         } catch (workerErr: Exception) {
           val canFallback = localCreds != null && !DirectBinanceFuturesClient.isBinanceCredentialRejection(workerErr)
-          if (canFallback && localCreds != null) {
+          if (canFallback) {
             usedDirectFallback = true
             directBinanceClient.getBalancesResponse(localCreds.apiKey, localCreds.apiSecret, localCreds.environment)
           } else if (localCreds == null && DirectBinanceFuturesClient.isWorkerEdgeBlocked(workerErr)) {
@@ -3278,10 +3278,10 @@ class TradingViewModel(
       }
       val (startPrefProvider, startEffModel, startFailover) = resolveWorkerAiGatewayPrefs(aiCfg.modelId)
       val aiModelLabel: String
-      if (hasWorkerPath && (!hasFirebaseAi || startPrefProvider != AiProviderCatalog.PROVIDER_GEMINI)) {
+      if (api != null && (!hasFirebaseAi || startPrefProvider != AiProviderCatalog.PROVIDER_GEMINI)) {
         val (b, ac) = authTokens()
         val wHealth = withTimeout(10_000L) {
-          api!!.testAiAgent(b, ac, AiTestRequest(startPrefProvider, startEffModel, startFailover))
+          api.testAiAgent(b, ac, AiTestRequest(startPrefProvider, startEffModel, startFailover))
         }
         if (!wHealth.ok) {
           throw IllegalStateException(wHealth.message.ifBlank { "Cloudflare Worker AI Gateway check failed ($startPrefProvider). Verify provider API keys in Worker Secrets." })

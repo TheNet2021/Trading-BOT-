@@ -35,7 +35,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -100,7 +100,7 @@ fun ControlHubScreen(
 ) {
   val items = listOf(
     Triple("performance", strings.screenAiPerformance, Icons.Default.Analytics),
-    Triple("strategies", strings.screenStrategies, Icons.Default.TrendingUp),
+    Triple("strategies", strings.screenStrategies, Icons.AutoMirrored.Filled.TrendingUp),
     Triple("tools", strings.screenTools, Icons.Default.Build),
     Triple("notifications", strings.screenNotifications, Icons.Default.Notifications),
     Triple("history", strings.screenTradingHistory, Icons.Default.History),

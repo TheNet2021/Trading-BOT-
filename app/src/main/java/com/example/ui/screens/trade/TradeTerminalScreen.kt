@@ -56,7 +56,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.example.data.model.OrderSide
 import com.example.data.model.TradeRecord
 import com.example.domain.formatCryptoPrice
 import com.example.ui.components.GlassCard
@@ -97,7 +96,7 @@ fun TradeScreen(
   val accents = LocalNemotradeAccents.current
   val pair by remember { mutableStateOf("BTCUSDT") }
   val market by remember { mutableStateOf("FUTURES") }
-  var side by remember { mutableStateOf(OrderSide.BUY) }
+  var side by remember { mutableStateOf("BUY") }
   val orderType by remember { mutableStateOf("MARKET") }
   var quantity by remember { mutableStateOf("0.001") }
   var price by remember { mutableStateOf("") }
@@ -147,8 +146,8 @@ fun TradeScreen(
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
           PremiumOutlinedButton(
-            text = side.name,
-            onClick = { side = if (side == OrderSide.BUY) OrderSide.SELL else OrderSide.BUY },
+            text = side,
+            onClick = { side = if (side == "BUY") "SELL" else "BUY" },
             modifier = Modifier.weight(1f)
           )
           PremiumOutlinedButton(
@@ -231,15 +230,15 @@ fun TradeScreen(
         Spacer(modifier = Modifier.height(16.dp))
 
         PremiumButton(
-          text = "PLACE ${side.name} ORDER",
+          text = "PLACE $side ORDER",
           onClick = {
             val qty = quantity.toDoubleOrNull() ?: 0.0
             val px = price.toDoubleOrNull() ?: 0.0
-            onOrderPlaced(pair, market, side.name, qty, px, reduceOnly)
+            onOrderPlaced(pair, market, side, qty, px, reduceOnly)
             showConfirm = true
           },
           modifier = Modifier.fillMaxWidth(),
-          accent = if (side == OrderSide.BUY) ProfitEmerald else LossCrimson
+          accent = if (side == "BUY") ProfitEmerald else LossCrimson
         )
 
         Spacer(modifier = Modifier.height(12.dp))

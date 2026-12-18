@@ -44,6 +44,7 @@ import com.example.data.remote.BinanceDiagnosticHostDto
 import com.example.data.remote.BinanceDiagnosticsResponse
 import com.example.data.remote.BinanceFuturesAccountResponse
 import com.example.data.remote.BinanceFuturesPositionDto
+import com.example.data.remote.BinanceOpenOrderDto
 import com.example.data.remote.BinanceSpotOrderRequest
 import com.example.data.remote.ConnectBinanceRequest
 import com.example.data.remote.DiagnosticCheckDto
@@ -366,6 +367,9 @@ class TradingViewModel(
 
   private val _futuresAccount = MutableStateFlow<BinanceFuturesAccountResponse?>(null)
   val futuresAccount = _futuresAccount.asStateFlow()
+
+  private val _liveOpenOrders = MutableStateFlow<List<BinanceOpenOrderDto>>(emptyList())
+  val liveOpenOrders = _liveOpenOrders.asStateFlow()
 
   val realBinanceFreeUsdt: StateFlow<Double> = combine(_futuresAccount, _binanceBalances) { futAcc, list ->
     val usdtBal = list.find { it.asset.equals("USDT", ignoreCase = true) }?.free ?: 0.0
@@ -2387,6 +2391,182 @@ class TradingViewModel(
     } finally { _isBusy.value = false }
   }
 
+  fun refreshLiveOpenOrdersNow(symbol: String? = null) = viewModelScope.launch {
+    val cleanSym = symbol?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+    val api = NetworkFactory.createBackendApi(currentBackendUrl())
+    val authPair = if (api != null) runCatching { authTokens() }.getOrNull() else null
+    refreshLiveOpenOrdersInternal(api, authPair?.first, authPair?.second, cleanSym)
+  }
+
+  private suspend fun refreshLiveOpenOrdersInternal(
+    api: NemotradeBackendApi?,
+    bearer: String?,
+    appCheck: String?,
+    symbol: String? = null
+  ) {
+    val localCreds = localCredsOrNull()
+    val binConnected = ((binanceStatusState.value as? UiState.Success)?.data?.connected == true) || localCreds != null
+    if (!binConnected && api == null) return
+    val orders = runCatching {
+      if (api != null && bearer != null) {
+        api.getBinanceOpenOrders(bearer, appCheck, symbol = symbol, market = "FUTURES").orders
+      } else {
+        throw IllegalStateException("No Worker")
+      }
+    }.recoverCatching { err ->
+      if (localCreds != null && (api == null || bearer == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err) || err is IllegalStateException)) {
+        directBinanceClient.getOpenOrders(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, symbol)
+      } else {
+        throw err
+      }
+    }.getOrNull() ?: return
+
+    if (symbol.isNullOrBlank()) {
+      _liveOpenOrders.value = orders
+    } else {
+      val cleanSym = symbol.uppercase()
+      _liveOpenOrders.value = _liveOpenOrders.value.filterNot { it.symbol.equals(cleanSym, ignoreCase = true) } + orders
+    }
+    orders.groupBy { it.symbol.uppercase() }.forEach { (sym, symOrders) ->
+      val slOrder = symOrders.firstOrNull { it.type.contains("STOP", ignoreCase = true) && !it.type.contains("TAKE_PROFIT", ignoreCase = true) && it.stopPrice > 0.0 }
+      val tpOrder = symOrders.firstOrNull { it.type.contains("TAKE_PROFIT", ignoreCase = true) && it.stopPrice > 0.0 }
+      if (slOrder != null || tpOrder != null) {
+        trackedLivePositions.entries
+          .filter { it.value.symbol.equals(sym, ignoreCase = true) }
+          .forEach { entry ->
+            trackedLivePositions[entry.key] = entry.value.copy(
+              stopLoss = slOrder?.stopPrice ?: entry.value.stopLoss,
+              takeProfit = tpOrder?.stopPrice ?: entry.value.takeProfit
+            )
+          }
+      }
+    }
+  }
+
+  fun updateFuturesPositionProtection(
+    symbol: String,
+    positionSide: String,
+    isPaper: Boolean,
+    positionId: String,
+    stopLoss: Double?,
+    takeProfit: Double?
+  ) = viewModelScope.launch {
+    val sl = stopLoss?.takeIf { it > 0.0 && it.isFinite() }
+    val tp = takeProfit?.takeIf { it > 0.0 && it.isFinite() }
+    if (sl == null && tp == null) {
+      _actionBanner.value = "Enter a valid Stop Loss or Take Profit price."
+      return@launch
+    }
+    _isBusy.value = true
+    try {
+      if (isPaper) {
+        val currentPos = ((positionsState.value as? UiState.Success)?.data ?: emptyList()).find { it.id == positionId }
+        val effSl = sl ?: currentPos?.stopLoss ?: 0.0
+        val effTp = tp ?: currentPos?.takeProfit
+        tradingRepo.updatePositionStopLoss(currentUserId, positionId, effSl, effTp).onSuccess {
+          emitLiveEvent("PROTECTION", "SL/TP Updated: $symbol", "SL=${formatCryptoPrice(effSl)} • TP=${effTp?.let { formatCryptoPrice(it) } ?: "UNCHANGED"}", symbol, true)
+          if (effSl > 0.0) {
+            notificationDispatcher?.postProtectionAdjustedNotification(
+              symbol = symbol,
+              positionSide = positionSide,
+              newStopLoss = effSl,
+              newTakeProfit = effTp,
+              reason = "Manual SL/TP Update",
+              notificationsEnabled = notificationsEnabledState.value
+            )
+          }
+          _actionBanner.value = "Updated Paper SL/TP for $symbol."
+        }.onFailure { err ->
+          _actionBanner.value = formatNetworkThrowable(err)
+        }
+        return@launch
+      }
+
+      val api = NetworkFactory.createBackendApi(currentBackendUrl())
+      val authPair = if (api != null) runCatching { authTokens() }.getOrNull() else null
+      val localCreds = localCredsOrNull()
+      val req = UpdateFuturesProtectionRequest(
+        symbol = symbol.uppercase(),
+        positionSide = positionSide.uppercase(),
+        stopLoss = sl,
+        takeProfit = tp
+      )
+      val res = runCatching {
+        if (api != null && authPair != null) {
+          api.updateFuturesProtection(authPair.first, authPair.second, req)
+        } else {
+          throw IllegalStateException("No Worker")
+        }
+      }.recoverCatching { err ->
+        if (localCreds != null && (api == null || authPair == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err) || err is IllegalStateException)) {
+          directBinanceClient.updateFuturesProtection(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, req)
+        } else {
+          throw err
+        }
+      }.getOrThrow()
+
+      val key = "${symbol.uppercase()}_${positionSide.uppercase()}"
+      trackedLivePositions[key]?.let { curMeta ->
+        trackedLivePositions[key] = curMeta.copy(
+          stopLoss = res.protection.stopLoss ?: curMeta.stopLoss,
+          takeProfit = res.protection.takeProfit ?: curMeta.takeProfit
+        )
+      }
+      refreshLiveOpenOrdersInternal(api, authPair?.first, authPair?.second, symbol.uppercase())
+      val slDisp = res.protection.stopLoss ?: sl
+      val tpDisp = res.protection.takeProfit ?: tp
+      val slStr = slDisp?.let { formatCryptoPrice(it) } ?: "UNCHANGED"
+      val tpStr = tpDisp?.let { formatCryptoPrice(it) } ?: "UNCHANGED"
+      emitLiveEvent("PROTECTION", "SL/TP Verified: $symbol", "SL=$slStr • TP=$tpStr", symbol, true)
+      if ((slDisp ?: 0.0) > 0.0) {
+        notificationDispatcher?.postProtectionAdjustedNotification(
+          symbol = symbol,
+          positionSide = positionSide,
+          newStopLoss = slDisp ?: 0.0,
+          newTakeProfit = tpDisp,
+          reason = "Verified on Binance Exchange",
+          notificationsEnabled = notificationsEnabledState.value
+        )
+      }
+      _actionBanner.value = res.protection.warnings.takeIf { it.isNotEmpty() }?.joinToString("; ")
+        ?: "Verified $symbol SL=$slStr • TP=$tpStr on Binance."
+    } catch (e: Exception) {
+      _actionBanner.value = formatNetworkThrowable(e)
+    } finally {
+      _isBusy.value = false
+    }
+  }
+
+  fun cancelLiveFuturesOrder(symbol: String, orderId: String) = viewModelScope.launch {
+    if (symbol.isBlank() || orderId.isBlank()) return@launch
+    _isBusy.value = true
+    try {
+      val cleanSym = symbol.uppercase()
+      val api = NetworkFactory.createBackendApi(currentBackendUrl())
+      val authPair = if (api != null) runCatching { authTokens() }.getOrNull() else null
+      val localCreds = localCredsOrNull()
+      runCatching {
+        if (api != null && authPair != null) {
+          api.cancelBinanceOrder(authPair.first, authPair.second, cleanSym, orderId, "FUTURES")
+        } else {
+          throw IllegalStateException("No Worker")
+        }
+      }.recoverCatching { err ->
+        if (localCreds != null && (api == null || authPair == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err) || err is IllegalStateException)) {
+          directBinanceClient.cancelOrder(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, cleanSym, orderId)
+        } else {
+          throw err
+        }
+      }.getOrThrow()
+      refreshLiveOpenOrdersInternal(api, authPair?.first, authPair?.second, cleanSym)
+      _actionBanner.value = "Canceled $cleanSym order #$orderId."
+    } catch (e: Exception) {
+      _actionBanner.value = formatNetworkThrowable(e)
+    } finally {
+      _isBusy.value = false
+    }
+  }
+
   fun setFuturesLeverage(symbol: String, leverage: Int, marginType: String) = viewModelScope.launch {
     _isBusy.value = true
     try {
@@ -2950,6 +3130,12 @@ class TradingViewModel(
           bearer = authPair?.first,
           appCheck = authPair?.second,
           futAcc = futAcc
+        )
+        refreshLiveOpenOrdersInternal(
+          api = if (usedDirectFallback) null else api,
+          bearer = authPair?.first,
+          appCheck = authPair?.second,
+          symbol = null
         )
       }
       val avail = futAcc?.availableBalance ?: (res.balances.find { it.asset.equals("USDT", ignoreCase = true) }?.free ?: 0.0)

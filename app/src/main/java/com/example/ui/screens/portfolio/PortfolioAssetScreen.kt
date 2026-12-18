@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Close
@@ -51,12 +52,14 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.CachedTickerEntity
 import com.example.data.model.BinanceStatus
 import com.example.data.model.EngineState
+import com.example.data.model.OpenOrder
 import com.example.data.model.SpotPosition
 import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
 import com.example.data.remote.BinanceBalanceDto
 import com.example.data.remote.BinanceFuturesAccountResponse
 import com.example.data.remote.BinanceFuturesPositionDto
+import com.example.data.remote.BinanceOpenOrderDto
 import com.example.domain.AppStrings
 import com.example.domain.formatCryptoPrice
 import com.example.ui.components.EmptyStatePanel
@@ -108,16 +111,33 @@ fun PortfolioAssetScreen(
   isBusy: Boolean,
   strings: AppStrings,
   futuresAccount: BinanceFuturesAccountResponse? = null,
+  openOrders: List<OpenOrder> = emptyList(),
+  liveOpenOrders: List<BinanceOpenOrderDto> = emptyList(),
   onSyncBalances: () -> Unit,
   onOpenBinanceSetup: () -> Unit,
   onOpenTradeTerminal: () -> Unit,
   onOpenHistory: () -> Unit,
   onOpenPerformance: () -> Unit = {},
   onClosePosition: (SpotPosition) -> Unit,
-  onCloseLiveFuturesPosition: (BinanceFuturesPositionDto) -> Unit = {}
+  onCloseLiveFuturesPosition: (BinanceFuturesPositionDto) -> Unit = {},
+  onRefreshLiveOpenOrders: (String?) -> Unit = {},
+  onUpdateProtection: (
+    symbol: String,
+    positionSide: String,
+    isPaper: Boolean,
+    positionId: String,
+    stopLoss: Double?,
+    takeProfit: Double?
+  ) -> Unit = { _, _, _, _, _, _ -> },
+  onCancelPaperOrder: (String) -> Unit = {},
+  onCancelLiveOrder: (String, String) -> Unit = { _, _ -> },
+  onOpenCoinChart: (String) -> Unit = {},
+  onOpenTradeSymbol: (String) -> Unit = {}
 ) {
   var viewTab by remember { mutableStateOf("OVERVIEW") }
+  var inspectTarget by remember { mutableStateOf<PortfolioInspectionTarget?>(null) }
   val openPos = remember(positions) { positions.filter { it.status == "OPEN" } }
+  val pendingPaperOrders = remember(openOrders) { openOrders.filter { it.status == "OPEN" } }
   val liveFutPos = remember(futuresAccount) {
     futuresAccount?.positions?.filter { kotlin.math.abs(it.positionAmt) > 0.0 } ?: emptyList()
   }
@@ -309,7 +329,7 @@ fun PortfolioAssetScreen(
 
     item {
       SegmentedTabRow(
-        options = listOf("OVERVIEW" to "Margin Allocation", "POSITIONS" to "Positions (${openPos.size + liveFutPos.size})", "PNL" to "Performance"),
+        options = listOf("OVERVIEW" to "Allocation", "POSITIONS" to "Positions (${openPos.size + liveFutPos.size})", "PNL" to "Performance"),
         selectedKey = viewTab,
         onSelect = { viewTab = it }
       )
@@ -419,7 +439,7 @@ fun PortfolioAssetScreen(
       }
 
       "POSITIONS" -> {
-        if (openPos.isEmpty() && liveFutPos.isEmpty()) {
+        if (openPos.isEmpty() && liveFutPos.isEmpty() && liveOpenOrders.isEmpty() && pendingPaperOrders.isEmpty()) {
           item {
             EmptyStatePanel(
               title = "No Open Futures Positions",
@@ -431,9 +451,21 @@ fun PortfolioAssetScreen(
         } else {
           items(liveFutPos, key = { "live_${it.symbol}_${it.positionSide}" }) { fp ->
             val pnlPos = fp.unrealizedProfit >= 0
-            TerminalCard(borderColor = if (pnlPos) ProfitEmerald.copy(alpha = 0.45f) else LossCrimson.copy(alpha = 0.45f)) {
+            val slOrder = remember(liveOpenOrders, fp.symbol) { PortfolioOrderMatcher.findSlOrder(fp.symbol, liveOpenOrders) }
+            val tpOrder = remember(liveOpenOrders, fp.symbol) { PortfolioOrderMatcher.findTpOrder(fp.symbol, liveOpenOrders) }
+            val slTxt = slOrder?.stopPrice?.takeIf { it > 0.0 }?.let { formatCryptoPrice(it) } ?: "Not set"
+            val tpTxt = tpOrder?.stopPrice?.takeIf { it > 0.0 }?.let { formatCryptoPrice(it) } ?: "Not set"
+            val hasFullProtection = slOrder != null && tpOrder != null
+            TerminalCard(
+              borderColor = if (pnlPos) ProfitEmerald.copy(alpha = 0.45f) else LossCrimson.copy(alpha = 0.45f),
+              modifier = Modifier.testTag("portfolio_live_pos_card_${fp.symbol}"),
+              onClick = {
+                onRefreshLiveOpenOrders(fp.symbol)
+                inspectTarget = PortfolioInspectionTarget.LivePosition(fp)
+              }
+            ) {
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                   Text("${fp.symbol} (${fp.positionSide} ${fp.leverage}x)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                   Text("Amt ${"%.4f".format(fp.positionAmt)} • ${fp.marginType}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                 }
@@ -454,8 +486,37 @@ fun PortfolioAssetScreen(
                 Text("Entry: ${formatCryptoPrice(fp.entryPrice)}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                 PriceFlashText(fp.markPrice, "Mark: ${formatCryptoPrice(fp.markPrice)}", style = MaterialTheme.typography.bodyMedium)
               }
+              MetricKeyValueRow(
+                "SL / TP Protection",
+                "$slTxt / $tpTxt",
+                if (hasFullProtection) ProfitEmerald else WarningAmber
+              )
               if (fp.liquidationPrice > 0.0) {
                 MetricKeyValueRow("Est. Liquidation Price", formatCryptoPrice(fp.liquidationPrice), LossCrimson)
+              }
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                StatusPill(
+                  text = if (hasFullProtection) "SL/TP ACTIVE" else "MANAGE SL/TP",
+                  color = if (hasFullProtection) ProfitEmerald else ElectricBlue
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Text(
+                    text = "Order Details",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ElectricBlue,
+                    fontWeight = FontWeight.SemiBold
+                  )
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "Inspect ${fp.symbol} Order Details",
+                    tint = ElectricBlue,
+                    modifier = Modifier.size(18.dp)
+                  )
+                }
               }
               PremiumOutlinedButton(
                 text = "Close Futures @ Market",
@@ -471,9 +532,13 @@ fun PortfolioAssetScreen(
             val pnlPos = pos.unrealizedPnlUsdt >= 0
             val margin = pos.effectiveMarginUsdt().coerceAtLeast(0.01)
             val roePct = (pos.unrealizedPnlUsdt / margin) * 100.0
-            TerminalCard(borderColor = if (pnlPos) ProfitEmerald.copy(alpha = 0.45f) else LossCrimson.copy(alpha = 0.45f)) {
+            TerminalCard(
+              borderColor = if (pnlPos) ProfitEmerald.copy(alpha = 0.45f) else LossCrimson.copy(alpha = 0.45f),
+              modifier = Modifier.testTag("portfolio_paper_pos_card_${pos.symbol}"),
+              onClick = { inspectTarget = PortfolioInspectionTarget.PaperPosition(pos) }
+            ) {
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                   val badge = "FUT ${pos.positionSide} ${pos.leverage}x"
                   Text("${pos.symbol} ($badge • ${pos.mode})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                   Text(
@@ -500,15 +565,111 @@ fun PortfolioAssetScreen(
                 PriceFlashText(pos.currentPrice, "Mark: ${formatCryptoPrice(pos.currentPrice)}", style = MaterialTheme.typography.bodyMedium)
               }
               MetricKeyValueRow("Stop-Loss / Take-Profit", "${formatCryptoPrice(pos.stopLoss)} / ${formatCryptoPrice(pos.takeProfit)}", ElectricBlue)
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                StatusPill(
+                  text = if (pos.stopLoss > 0.0 && pos.takeProfit > 0.0) "SL/TP ACTIVE" else "EDIT SL/TP",
+                  color = if (pos.stopLoss > 0.0 && pos.takeProfit > 0.0) ProfitEmerald else ElectricBlue
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Text(
+                    text = "Order Details",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ElectricBlue,
+                    fontWeight = FontWeight.SemiBold
+                  )
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "Inspect ${pos.symbol} Order Details",
+                    tint = ElectricBlue,
+                    modifier = Modifier.size(18.dp)
+                  )
+                }
+              }
               if (pos.mode == "PAPER") {
-              PremiumOutlinedButton(
-                text = "Close Position @ Market",
-                onClick = { onClosePosition(pos) },
-                enabled = !isBusy,
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("close_pos_${pos.symbol}"),
-                leadingIcon = Icons.Default.Close,
-                accentColor = WarningAmber
+                PremiumOutlinedButton(
+                  text = "Close Position @ Market",
+                  onClick = { onClosePosition(pos) },
+                  enabled = !isBusy,
+                  modifier = Modifier.fillMaxWidth().height(48.dp).testTag("close_pos_${pos.symbol}"),
+                  leadingIcon = Icons.Default.Close,
+                  accentColor = WarningAmber
+                )
+              }
+            }
+          }
+          if (liveOpenOrders.isNotEmpty() || pendingPaperOrders.isNotEmpty()) {
+            item(key = "open_orders_header") {
+              SectionHeaderRow(
+                title = "Open & Protective Orders (${liveOpenOrders.size + pendingPaperOrders.size})",
+                subtitle = "Tap any order to inspect or cancel"
               )
+            }
+            items(liveOpenOrders, key = { "live_ord_${it.symbol}_${it.orderId}" }) { ord ->
+              val triggerPx = ord.stopPrice.takeIf { it > 0.0 } ?: ord.price
+              TerminalCard(
+                borderColor = ElectricBlue.copy(alpha = 0.35f),
+                modifier = Modifier.testTag("portfolio_live_ord_card_${ord.orderId}"),
+                onClick = { inspectTarget = PortfolioInspectionTarget.LiveOrder(ord) }
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text("${ord.symbol} • ${ord.type}", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text(
+                      "${ord.side} • Px ${if (triggerPx > 0.0) formatCryptoPrice(triggerPx) else "Market"} • ID #${ord.orderId}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = TextMuted
+                    )
+                  }
+                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    StatusPill(text = ord.status.ifBlank { "NEW" }, color = ElectricBlue)
+                    Icon(
+                      imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                      contentDescription = "Inspect Order #${ord.orderId}",
+                      tint = ElectricBlue,
+                      modifier = Modifier.size(18.dp)
+                    )
+                  }
+                }
+              }
+            }
+            items(pendingPaperOrders, key = { "paper_ord_${it.id}" }) { ord ->
+              val px = ord.stopPrice.takeIf { it > 0.0 } ?: ord.limitPrice
+              TerminalCard(
+                borderColor = ElectricPurple.copy(alpha = 0.35f),
+                modifier = Modifier.testTag("portfolio_paper_ord_card_${ord.id}"),
+                onClick = { inspectTarget = PortfolioInspectionTarget.PaperOrder(ord) }
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text("${ord.symbol} • ${ord.orderType} (${ord.mode})", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text(
+                      "${ord.side} ${ord.positionSide} • Px ${formatCryptoPrice(px)} • Qty ${"%.4f".format(ord.quantity)}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = TextMuted
+                    )
+                  }
+                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    StatusPill(text = ord.status, color = ElectricPurple)
+                    Icon(
+                      imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                      contentDescription = "Inspect Paper Order",
+                      tint = ElectricPurple,
+                      modifier = Modifier.size(18.dp)
+                    )
+                  }
+                }
               }
             }
           }
@@ -570,5 +731,24 @@ fun PortfolioAssetScreen(
         }
       }
     }
+  }
+
+  inspectTarget?.let { target ->
+    PortfolioPositionDetailSheet(
+      target = target,
+      environmentLabel = if (binanceStatus.connected) binanceStatus.environment else tradingConfig.tradingMode,
+      trades = trades,
+      liveOpenOrders = liveOpenOrders,
+      isBusy = isBusy,
+      onDismiss = { inspectTarget = null },
+      onRefreshLiveOpenOrders = onRefreshLiveOpenOrders,
+      onUpdateProtection = onUpdateProtection,
+      onCloseLiveFuturesPosition = onCloseLiveFuturesPosition,
+      onClosePaperPosition = onClosePosition,
+      onCancelLiveOrder = onCancelLiveOrder,
+      onCancelPaperOrder = onCancelPaperOrder,
+      onOpenCoinChart = onOpenCoinChart,
+      onOpenTradeSymbol = onOpenTradeSymbol
+    )
   }
 }

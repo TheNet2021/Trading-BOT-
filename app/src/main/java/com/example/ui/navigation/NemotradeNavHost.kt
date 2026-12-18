@@ -297,6 +297,7 @@ private fun AuthenticatedAppShell(
   val engineState by vm.engineState.collectAsStateWithLifecycle()
   val positionsState by vm.livePositionsState.collectAsStateWithLifecycle()
   val openOrdersState by vm.openOrdersState.collectAsStateWithLifecycle()
+  val liveOpenOrders by vm.liveOpenOrders.collectAsStateWithLifecycle()
   val tradesState by vm.tradesState.collectAsStateWithLifecycle()
   val decisionsState by vm.decisionsState.collectAsStateWithLifecycle()
   val backtestsState by vm.backtestsState.collectAsStateWithLifecycle()
@@ -649,6 +650,9 @@ private fun AuthenticatedAppShell(
                         )
                       }
                       composable("portfolio") {
+                        LaunchedEffect(Unit) {
+                          vm.refreshLiveOpenOrdersNow(null)
+                        }
                         PortfolioAssetScreen(
                           tradingConfig = tradingConfig,
                           engineState = engine,
@@ -663,13 +667,29 @@ private fun AuthenticatedAppShell(
                           isBusy = isBusy,
                           strings = strings,
                           futuresAccount = futuresAccount,
+                          openOrders = openOrders,
+                          liveOpenOrders = liveOpenOrders,
                           onSyncBalances = { vm.syncBinanceBalances() },
                           onOpenBinanceSetup = { navController.navigate("binance") },
                           onOpenTradeTerminal = { navigateSingleTop("trade") },
                           onOpenHistory = { navController.navigate("history") },
                           onOpenPerformance = { navController.navigate("performance") },
                           onClosePosition = { pos -> vm.closePositionManually(pos) },
-                          onCloseLiveFuturesPosition = { fp -> vm.closeLiveFuturesPosition(fp) }
+                          onCloseLiveFuturesPosition = { fp -> vm.closeLiveFuturesPosition(fp) },
+                          onRefreshLiveOpenOrders = { sym -> vm.refreshLiveOpenOrdersNow(sym) },
+                          onUpdateProtection = { sym, side, isPaper, posId, sl, tp ->
+                            vm.updateFuturesPositionProtection(sym, side, isPaper, posId, sl, tp)
+                          },
+                          onCancelPaperOrder = { orderId -> vm.cancelOpenOrder(orderId) },
+                          onCancelLiveOrder = { sym, orderId -> vm.cancelLiveFuturesOrder(sym, orderId) },
+                          onOpenCoinChart = { sym ->
+                            vm.selectSymbolAndInterval(sym, selectedInterval)
+                            navController.navigate("coin_detail")
+                          },
+                          onOpenTradeSymbol = { sym ->
+                            vm.selectSymbolAndInterval(sym, selectedInterval)
+                            navigateSingleTop("trade")
+                          }
                         )
                       }
                       composable("performance") {

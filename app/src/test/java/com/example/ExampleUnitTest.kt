@@ -2234,6 +2234,41 @@ class ExampleUnitTest {
     assertFalse(manualBody.contains("✓"))
     assertTrue(manualBody.contains("Order ID: 987654321"))
   }
+
+  @Test
+  fun portfolioOrderMatcher_resolvesSourceAndSlTpBrackets() {
+    val trades = listOf(
+      TradeRecord(
+        symbol = "TAKEUSDT",
+        positionSide = "LONG",
+        binanceOrderId = "275576170",
+        decisionId = "ai_cycle_4",
+        realizedPnlUsdt = 0.0
+      ),
+      TradeRecord(
+        symbol = "BTCUSDT",
+        positionSide = "SHORT",
+        binanceOrderId = "999888777",
+        decisionId = "manual_terminal",
+        realizedPnlUsdt = 0.0
+      )
+    )
+    val takeEntry = com.example.ui.screens.portfolio.PortfolioOrderMatcher.findMatchingEntryTrade("TAKEUSDT", "LONG", trades)
+    assertEquals("275576170", takeEntry?.binanceOrderId)
+    assertEquals("AI", com.example.ui.screens.portfolio.PortfolioOrderMatcher.resolveSourceLabel(takeEntry))
+
+    val btcEntry = com.example.ui.screens.portfolio.PortfolioOrderMatcher.findMatchingEntryTrade("BTCUSDT", "SHORT", trades)
+    assertEquals("MANUAL", com.example.ui.screens.portfolio.PortfolioOrderMatcher.resolveSourceLabel(btcEntry))
+    assertEquals("EXCHANGE", com.example.ui.screens.portfolio.PortfolioOrderMatcher.resolveSourceLabel(null))
+
+    val liveOrders = listOf(
+      com.example.data.remote.BinanceOpenOrderDto(symbol = "TAKEUSDT", orderId = "SL1", side = "SELL", type = "STOP_MARKET", stopPrice = 0.0602),
+      com.example.data.remote.BinanceOpenOrderDto(symbol = "TAKEUSDT", orderId = "TP1", side = "SELL", type = "TAKE_PROFIT_MARKET", stopPrice = 0.0650)
+    )
+    assertEquals("SL1", com.example.ui.screens.portfolio.PortfolioOrderMatcher.findSlOrder("TAKEUSDT", liveOrders)?.orderId)
+    assertEquals("TP1", com.example.ui.screens.portfolio.PortfolioOrderMatcher.findTpOrder("TAKEUSDT", liveOrders)?.orderId)
+    assertEquals("-3.22%", com.example.ui.screens.portfolio.PortfolioOrderMatcher.distancePctFromMark(0.0622, 0.0602))
+  }
 }
 
 

@@ -1755,8 +1755,8 @@ export default {
             {
               key: "GEMINI_CONNECTED",
               label: "GEMINI_CONNECTED",
-              ok: geminiCheck.ok || gatewayReadiness.gatewayOk,
-              status: geminiCheck.ok ? "PASS" : gatewayReadiness.gatewayOk ? "WARN" : "FAIL",
+              ok: geminiCheck.ok,
+              status: geminiCheck.ok ? "PASS" : "FAIL",
               component: geminiCheck.component || "GEMINI_AI_ENGINE",
               httpStatus: geminiCheck.ok ? 200 : geminiCheck.httpStatus || 502,
               binanceCode: null,

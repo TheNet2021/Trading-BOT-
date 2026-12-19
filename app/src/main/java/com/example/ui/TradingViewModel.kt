@@ -1888,9 +1888,11 @@ class TradingViewModel(
       }
 
       val merged = if (workerDiag != null) {
+        val aiReady = workerDiag.aiGatewayOk ?: (synthesizedChecks.find { it.key == "GEMINI_CONNECTED" }?.status != "FAIL")
+        val nonAiCriticalFail = synthesizedChecks.any { it.status == "FAIL" && it.key in setOf("BINANCE_AUTHENTICATED", "CLOUDFLARE_CONNECTED") }
         workerDiag.copy(
           tradingReachable = workerDiag.tradingReachable || deviceDiag.tradingReachable,
-          overallReady = synthesizedChecks.count { it.status == "FAIL" && it.key in setOf("GEMINI_CONNECTED", "BINANCE_AUTHENTICATED", "CLOUDFLARE_CONNECTED") } == 0,
+          overallReady = aiReady && !nonAiCriticalFail,
           summary = "${synthesizedChecks.count { it.status == "PASS" }}/10 PASS • ${synthesizedChecks.count { it.status == "WARN" }} WARN",
           checks = synthesizedChecks,
           hosts = workerDiag.hosts + deviceDiag.hosts

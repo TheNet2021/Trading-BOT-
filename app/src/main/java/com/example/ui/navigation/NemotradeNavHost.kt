@@ -136,8 +136,15 @@ import com.example.ui.screens.settings.SettingsScreen
 import com.example.ui.screens.strategies.AiDecisionLogsScreen
 import com.example.ui.screens.strategies.StrategiesScreen
 import com.example.ui.screens.strategies.TradingHistoryScreen
+import com.example.modules.quicktrading.QuickTradingScreen
+import com.example.modules.quicktrading.QuickTradingStore
+import com.example.modules.quicktrading.QuickTradingViewModel
+import com.example.modules.signaltrading.SignalTradingScreen
+import com.example.modules.signaltrading.SignalTradingStore
+import com.example.modules.signaltrading.SignalTradingViewModel
 import com.example.ui.screens.tools.ToolsHubScreen
 import com.example.ui.screens.trade.TradeTerminalScreen
+import com.example.ui.screens.tradingcenter.TradingCenterScreen
 import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.DeepBlack
 import com.example.ui.theme.ElectricBlue
@@ -223,8 +230,40 @@ fun AppRoot() {
           }
         }
       )
+      val quickVm: QuickTradingViewModel = viewModel(
+        key = "quick_$activeUid",
+        factory = viewModelFactory {
+          initializer {
+            val app = checkNotNull(this[APPLICATION_KEY])
+            val db = NemotradeDatabase.getInstance(app)
+            QuickTradingViewModel(
+              marketRepo = MarketDataRepository(db.tickerDao()),
+              store = QuickTradingStore(app, activeUid),
+              notificationDispatcher = TradeNotificationDispatcher(app)
+            )
+          }
+        }
+      )
+      val signalVm: SignalTradingViewModel = viewModel(
+        key = "signal_$activeUid",
+        factory = viewModelFactory {
+          initializer {
+            val app = checkNotNull(this[APPLICATION_KEY])
+            val db = NemotradeDatabase.getInstance(app)
+            SignalTradingViewModel(
+              marketRepo = MarketDataRepository(db.tickerDao()),
+              store = SignalTradingStore(app, activeUid),
+              notificationDispatcher = TradeNotificationDispatcher(app),
+              secureBinanceVault = SecureBinanceVault(app),
+              currentUserId = activeUid
+            )
+          }
+        }
+      )
       AuthenticatedAppShell(
         vm = vm,
+        quickVm = quickVm,
+        signalVm = signalVm,
         onSignedOut = {
           isPinUnlocked = false
           currentUser = null
@@ -238,6 +277,8 @@ fun AppRoot() {
 @Composable
 private fun AuthenticatedAppShell(
   vm: TradingViewModel,
+  quickVm: QuickTradingViewModel,
+  signalVm: SignalTradingViewModel,
   onSignedOut: () -> Unit
 ) {
   val context = LocalContext.current
@@ -584,30 +625,82 @@ private fun AuthenticatedAppShell(
                         )
                       }
                       composable("trade") {
-                        TradeTerminalScreen(
-                          selectedSymbol = selectedSymbol,
-                          selectedInterval = selectedInterval,
-                          candles = candles,
-                          indicatorSnapshot = indicatorSnapshot,
-                          tickers = tickers,
-                          explorerTickers = explorerTickers,
-                          orderBook = orderBook,
-                          recentTrades = recentTrades,
-                          fundingRates = fundingRates,
-                          tradingConfig = tradingConfig,
-                          engineState = engine,
-                          positions = positions,
-                          openOrders = openOrders,
-                          trades = trades,
-                          isBusy = isBusy,
-                          onSelectSymbolAndInterval = { sym, tf -> vm.selectSymbolAndInterval(sym, tf) },
-                          onPlaceOrder = { sym, side, type, notional, limit, stop, sl, tp, lev, mgn, red ->
-                            vm.placeManualFuturesOrder(sym, side, type, notional, limit, stop, sl, tp, lev, mgn, red)
-                          },
-                          onSetFuturesLeverage = { sym, lev, mgn -> vm.setFuturesLeverage(sym, lev, mgn) },
-                          onCancelOrder = { id -> vm.cancelOpenOrder(id) },
-                          onCreatePriceAlert = { px, cond, note -> vm.createPriceAlert(selectedSymbol, px, cond, note) }
+                        Column(modifier = Modifier.fillMaxSize()) {
+                          TradingCenterMiniSwitcher(
+                            activeKey = "trade",
+                            onSelect = { target ->
+                              if (target != "trade") navController.navigate(target) { launchSingleTop = true }
+                            }
+                          )
+                          TradeTerminalScreen(
+                            selectedSymbol = selectedSymbol,
+                            selectedInterval = selectedInterval,
+                            candles = candles,
+                            indicatorSnapshot = indicatorSnapshot,
+                            tickers = tickers,
+                            explorerTickers = explorerTickers,
+                            orderBook = orderBook,
+                            recentTrades = recentTrades,
+                            fundingRates = fundingRates,
+                            tradingConfig = tradingConfig,
+                            engineState = engine,
+                            positions = positions,
+                            openOrders = openOrders,
+                            trades = trades,
+                            isBusy = isBusy,
+                            onSelectSymbolAndInterval = { sym, tf -> vm.selectSymbolAndInterval(sym, tf) },
+                            onPlaceOrder = { sym, side, type, notional, limit, stop, sl, tp, lev, mgn, red ->
+                              vm.placeManualFuturesOrder(sym, side, type, notional, limit, stop, sl, tp, lev, mgn, red)
+                            },
+                            onSetFuturesLeverage = { sym, lev, mgn -> vm.setFuturesLeverage(sym, lev, mgn) },
+                            onCancelOrder = { id -> vm.cancelOpenOrder(id) },
+                            onCreatePriceAlert = { px, cond, note -> vm.createPriceAlert(selectedSymbol, px, cond, note) }
+                          )
+                        }
+                      }
+                      composable("trading_center") {
+                        val quickState by quickVm.uiState.collectAsStateWithLifecycle()
+                        val signalState by signalVm.uiState.collectAsStateWithLifecycle()
+                        TradingCenterScreen(
+                          mainTradingMode = tradingConfig.tradingMode,
+                          mainEngineRunning = engine.status.equals("RUNNING", ignoreCase = true),
+                          mainPositionsCount = positions.size,
+                          quickState = quickState,
+                          signalState = signalState,
+                          onOpenMainTrading = { navigateSingleTop("trade") },
+                          onOpenQuickTrading = { navController.navigate("quick_trading") { launchSingleTop = true } },
+                          onOpenSignalTrading = { navController.navigate("signal_trading") { launchSingleTop = true } }
                         )
+                      }
+                      composable("quick_trading") {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                          TradingCenterMiniSwitcher(
+                            activeKey = "quick_trading",
+                            onSelect = { target ->
+                              if (target == "trade") navigateSingleTop("trade")
+                              else if (target != "quick_trading") navController.navigate(target) { launchSingleTop = true }
+                            }
+                          )
+                          QuickTradingScreen(
+                            viewModel = quickVm,
+                            onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } }
+                          )
+                        }
+                      }
+                      composable("signal_trading") {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                          TradingCenterMiniSwitcher(
+                            activeKey = "signal_trading",
+                            onSelect = { target ->
+                              if (target == "trade") navigateSingleTop("trade")
+                              else if (target != "signal_trading") navController.navigate(target) { launchSingleTop = true }
+                            }
+                          )
+                          SignalTradingScreen(
+                            viewModel = signalVm,
+                            onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } }
+                          )
+                        }
                       }
                       composable("agent") {
                         AiCenterScreen(
@@ -928,6 +1021,9 @@ private fun PremiumTopAppBar(
               "markets" -> strings.screenLiveMarkets
               "coin_detail" -> "$selectedSymbol • ${strings.screenCoinDetail}"
               "trade" -> strings.screenTradeTerminal
+              "trading_center" -> "Trading Center"
+              "quick_trading" -> "AI Quick Trading"
+              "signal_trading" -> "AI Signal Trading"
               "agent" -> strings.screenAiAgent
               "portfolio" -> strings.screenPortfolio
               "performance" -> strings.screenAiPerformance
@@ -1171,6 +1267,9 @@ private fun PremiumDrawerContent(
 
       // Navigation items
       val drawerItems = listOf(
+        "Trading Center" to "trading_center",
+        "AI Quick Trading (SIM)" to "quick_trading",
+        "AI Signal Trading" to "signal_trading",
         strings.screenBinanceConnection to "binance",
         strings.screenAiAgentConfig to "ai_config",
         strings.screenCapitalManagement to "capital",
@@ -1221,3 +1320,52 @@ private fun PremiumDrawerContent(
     }
   }
 }
+
+@Composable
+private fun TradingCenterMiniSwitcher(
+  activeKey: String,
+  onSelect: (String) -> Unit
+) {
+  val tabs = listOf(
+    Triple("trade", "Main", ElectricPurple),
+    Triple("quick_trading", "Quick SIM", WarningAmber),
+    Triple("signal_trading", "Signals", ElectricBlue)
+  )
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .background(DeepBlack)
+      .padding(horizontal = 12.dp, vertical = 6.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    tabs.forEach { (route, label, accent) ->
+      val selected = route == activeKey
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .height(48.dp)
+          .clip(RoundedCornerShape(12.dp))
+          .background(if (selected) accent.copy(alpha = 0.22f) else DarkNavySurface)
+          .border(
+            width = 1.dp,
+            color = if (selected) accent else SubtleBorderGlow.copy(alpha = 0.3f),
+            shape = RoundedCornerShape(12.dp)
+          )
+          .clickable { onSelect(route) }
+          .testTag("trading_switcher_$route"),
+        contentAlignment = Alignment.Center
+      ) {
+        Text(
+          text = label,
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+          color = if (selected) TextPrimary else TextMuted,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
+        )
+      }
+    }
+  }
+}
+

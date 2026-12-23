@@ -25,12 +25,14 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
@@ -99,6 +101,9 @@ fun ControlHubScreen(
   onNavigate: (String) -> Unit
 ) {
   val items = listOf(
+    Triple("trading_center", "Trading Center", Icons.Default.CandlestickChart),
+    Triple("quick_trading", "AI Quick Trading (SIM)", Icons.Default.Bolt),
+    Triple("signal_trading", "AI Signal Trading", Icons.Default.Radar),
     Triple("performance", strings.screenAiPerformance, Icons.Default.Analytics),
     Triple("strategies", strings.screenStrategies, Icons.AutoMirrored.Filled.TrendingUp),
     Triple("tools", strings.screenTools, Icons.Default.Build),

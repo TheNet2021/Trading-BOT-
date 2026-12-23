@@ -1517,6 +1517,51 @@ export class BinanceFuturesClient {
     };
   }
 
+  async getFuturesOrderByClientId(
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment,
+    symbol: string,
+    origClientOrderId: string
+  ): Promise<{
+    symbol: string;
+    orderId: string;
+    clientOrderId: string;
+    status: string;
+    type: string;
+    side: string;
+    positionSide?: string;
+    price: number;
+    avgPrice: number;
+    origQty: number;
+    executedQty: number;
+    cumQuote: number;
+  }> {
+    const raw = (await this.signedRequestAcrossHosts(
+      this.getFuturesHosts(env),
+      "/fapi/v1/order",
+      "GET",
+      apiKey,
+      apiSecret,
+      env,
+      { symbol: symbol.toUpperCase(), origClientOrderId }
+    )) as Record<string, string | number>;
+    return {
+      symbol: String(raw.symbol || symbol),
+      orderId: String(raw.orderId || ""),
+      clientOrderId: String(raw.clientOrderId || origClientOrderId),
+      status: String(raw.status || "NEW"),
+      type: String(raw.type || ""),
+      side: String(raw.side || ""),
+      positionSide: raw.positionSide ? String(raw.positionSide) : undefined,
+      price: Number(raw.price || 0),
+      avgPrice: Number(raw.avgPrice || 0),
+      origQty: Number(raw.origQty || 0),
+      executedQty: Number(raw.executedQty || 0),
+      cumQuote: Number(raw.cumQuote || 0),
+    };
+  }
+
   async getFuturesPositionRisk(
     apiKey: string,
     apiSecret: string,
@@ -1811,6 +1856,7 @@ export class BinanceFuturesClient {
       reduceOnly?: boolean;
       positionSide?: "LONG" | "SHORT";
       skipBalanceCheck?: boolean;
+      newClientOrderId?: string;
     }
   ): Promise<BinanceOrderResult> {
     const cleanSym = opts.symbol.toUpperCase();
@@ -1995,6 +2041,9 @@ export class BinanceFuturesClient {
       if (params.stopPrice) algoParams.triggerPrice = params.stopPrice;
       return algoParams;
     };
+    if (opts.newClientOrderId && /^[A-Za-z0-9_-]{1,36}$/.test(opts.newClientOrderId)) {
+      params.newClientOrderId = opts.newClientOrderId;
+    }
 
     let res: {
       symbol?: string;

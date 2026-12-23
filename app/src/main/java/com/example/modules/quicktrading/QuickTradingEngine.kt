@@ -2,12 +2,13 @@ package com.example.modules.quicktrading
 
 import com.example.domain.CandleBar
 import com.example.domain.IndicatorSnapshot
+import com.example.modules.common.ModulePositionDto
+import com.example.modules.common.ModuleRealizedStatsDto
+import com.example.modules.common.ModulesAccountSummaryDto
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object QuickTradingEngine {
-
-  private const val DAY_MS = 86_400_000L
 
   fun analyzeDirection(
     symbol: String,
@@ -28,7 +29,7 @@ object QuickTradingEngine {
         volumeRatio = snapshot.volumeRatio,
         supportLevel = snapshot.recentSupport,
         resistanceLevel = snapshot.recentResistance,
-        rationale = "Waiting for at least 12 live 1m candles to score direction.",
+        rationale = "Waiting for at least 12 live 1m Binance candles to analyze direction.",
         computedAtMs = nowMs
       )
     }
@@ -36,7 +37,6 @@ object QuickTradingEngine {
     var score = 0.0
     val reasons = mutableListOf<String>()
 
-    // 1. EMA Alignment
     val emaTrend = when {
       snapshot.ema9 > snapshot.ema21 && snapshot.ema21 >= snapshot.ema50 -> {
         score += 2.4
@@ -61,7 +61,6 @@ object QuickTradingEngine {
       else -> "FLAT"
     }
 
-    // 2. RSI(14) momentum & overextension
     when {
       snapshot.rsi14 in 52.0..69.0 -> {
         score += 1.4
@@ -81,7 +80,6 @@ object QuickTradingEngine {
       }
     }
 
-    // 3. MACD Histogram
     if (snapshot.macdHistogram > 0.0) {
       score += if (snapshot.macdLine > snapshot.macdSignal) 1.6 else 0.7
       reasons += "MACD+"
@@ -90,7 +88,6 @@ object QuickTradingEngine {
       reasons += "MACD-"
     }
 
-    // 4. Short-term 3-bar velocity
     val recent = candles.takeLast(4)
     val baseClose = recent.first().close
     val lastClose = recent.last().close
@@ -106,7 +103,6 @@ object QuickTradingEngine {
       }
     }
 
-    // 5. VWAP bias & Volume confirmation
     if (snapshot.vwap > 0.0) {
       if (snapshot.lastPrice > snapshot.vwap) {
         score += 0.8
@@ -122,7 +118,6 @@ object QuickTradingEngine {
       reasons += "Vol ${"%.1f".format(snapshot.volumeRatio)}x"
     }
 
-    // 6. Nearby support / resistance caution
     val last = snapshot.lastPrice
     if (snapshot.recentResistance > last && (snapshot.recentResistance - last) / last < 0.0012 && score > 0) {
       score -= 0.7
@@ -134,18 +129,18 @@ object QuickTradingEngine {
 
     val absScore = abs(score)
     val direction = when {
-      score >= 1.1 -> QuickDirection.UP
-      score <= -1.1 -> QuickDirection.DOWN
+      score >= 1.2 -> QuickDirection.UP
+      score <= -1.2 -> QuickDirection.DOWN
       else -> QuickDirection.NEUTRAL
     }
     val confidence = if (direction == QuickDirection.NEUTRAL) {
       (35 + (absScore * 14.0).roundToInt()).coerceIn(25, 52)
     } else {
-      (52 + (absScore * 6.8).roundToInt()).coerceIn(55, 94)
+      (54 + (absScore * 6.8).roundToInt()).coerceIn(56, 94)
     }
 
     val rationale = if (reasons.isEmpty()) {
-      "Mixed signals — no high-conviction direction."
+      "Mixed signals — waiting for high-conviction directional momentum."
     } else {
       reasons.take(4).joinToString(" • ")
     }
@@ -167,175 +162,90 @@ object QuickTradingEngine {
     )
   }
 
-  fun validateNewTrade(
+  /**
+   * Strict pre-flight validation before calling real Binance Mainnet backend execution.
+   * Returns null if valid, or a clear user-facing blocker message.
+   */
+  fun validateRealEntry(
     config: QuickTradingConfig,
-    activeTrades: List<QuickTradeRecord>,
-    history: List<QuickTradeRecord>,
-    symbol: String,
+    account: ModulesAccountSummaryDto,
+    activePosition: ModulePositionDto?,
+    stats: ModuleRealizedStatsDto,
     direction: QuickDirection,
-    stakeUsdt: Double,
-    entryPrice: Double,
-    nowMs: Long
+    amountUsdt: Double,
+    entryPrice: Double
   ): String? {
     if (direction == QuickDirection.NEUTRAL) {
-      return "Select UP or DOWN direction."
+      return "Select UP (LONG) or DOWN (SHORT)."
+    }
+    if (!account.connected) {
+      return account.blockerReason ?: "Connect Binance Mainnet API keys on the backend first."
+    }
+    if (!account.isMainnet) {
+      return "Real-money mode requires Binance MAINNET keys (current key is ${account.environment})."
+    }
+    if (!account.withdrawalsDisabled) {
+      return "Safety block: disable Withdrawal permission on your Binance API key."
+    }
+    if (!account.futuresEnabled) {
+      return account.blockerReason ?: "USD-M Futures permission is disabled on your Binance key. Real LONG/SHORT timed positions require Futures trading."
+    }
+    if (activePosition != null) {
+      return "AI Quick Trading allows only ONE active real position at a time (${activePosition.symbol} ${activePosition.side} is open)."
     }
     if (entryPrice <= 0.0 || !entryPrice.isFinite()) {
-      return "Live price for $symbol is not ready yet."
+      return "Waiting for live Binance market price."
     }
-    if (stakeUsdt <= 0.0 || !stakeUsdt.isFinite()) {
+    if (amountUsdt <= 0.0 || !amountUsdt.isFinite()) {
       return "Trade amount must be greater than $0."
     }
-    if (stakeUsdt > config.maxStakePerTradeUsdt) {
-      return "Amount exceeds Quick Trading max stake ($${"%.2f".format(config.maxStakePerTradeUsdt)})."
+    if (amountUsdt > config.maxTradeAmountUsdt) {
+      return "Amount exceeds Quick Trading max trade limit ($${"%.2f".format(config.maxTradeAmountUsdt)})."
     }
-    if (stakeUsdt > config.balanceUsdt) {
-      return "Insufficient Quick Trading virtual balance ($${"%.2f".format(config.balanceUsdt)})."
+    val requiredMargin = amountUsdt / config.leverage.coerceAtLeast(1)
+    if (requiredMargin > account.availableUsdt) {
+      return "Insufficient real Binance USDT available margin ($${"%.2f".format(account.availableUsdt)} free, need $${"%.2f".format(requiredMargin)})."
     }
-    if (activeTrades.size >= config.maxConcurrentTrades) {
-      return "Max concurrent Quick trades reached (${config.maxConcurrentTrades})."
+    if (amountUsdt < 5.0) {
+      return "Binance USD-M Futures minimum order notional is typically $5.00 USDT."
     }
-    val cooldownMs = config.cooldownSeconds.coerceAtLeast(0) * 1000L
-    val duplicateActive = activeTrades.any {
-      it.symbol.equals(symbol, ignoreCase = true) && (cooldownMs == 0L || nowMs - it.openedAtMs < cooldownMs)
-    }
-    if (duplicateActive) {
-      return "Duplicate trade blocked on $symbol (cooldown ${config.cooldownSeconds}s)."
-    }
-    val todayPnl = computeTodayPnl(history, nowMs)
-    if (config.maxDailyLossUsdt > 0.0 && todayPnl <= -config.maxDailyLossUsdt) {
-      return "Daily loss limit reached ($${"%.2f".format(todayPnl)}). Trading paused."
+    if (config.maxDailyLossUsdt > 0.0 && stats.todayRealizedPnlUsdt <= -config.maxDailyLossUsdt) {
+      return "Daily loss limit reached ($${"%.2f".format(stats.todayRealizedPnlUsdt)}). Trading paused for safety."
     }
     return null
   }
 
-  fun settleTrade(
-    trade: QuickTradeRecord,
-    exitPrice: Double,
-    closedAtMs: Long
-  ): QuickTradeRecord {
-    val safeExit = if (exitPrice > 0.0 && exitPrice.isFinite()) exitPrice else trade.entryPrice
-    val status = when {
-      abs(safeExit - trade.entryPrice) <= trade.entryPrice * 1e-8 -> QuickTradeStatus.TIE
-      trade.direction == QuickDirection.UP && safeExit > trade.entryPrice -> QuickTradeStatus.WON
-      trade.direction == QuickDirection.DOWN && safeExit < trade.entryPrice -> QuickTradeStatus.WON
-      else -> QuickTradeStatus.LOST
-    }
-    val pnl = when (status) {
-      QuickTradeStatus.WON -> trade.stakeUsdt * trade.payoutRate
-      QuickTradeStatus.LOST -> -trade.stakeUsdt
-      QuickTradeStatus.TIE -> 0.0
-      QuickTradeStatus.ACTIVE -> 0.0
-    }
-    return trade.copy(
-      exitPrice = safeExit,
-      closedAtMs = closedAtMs,
-      status = status,
-      pnlUsdt = pnl
-    )
-  }
-
-  /**
-   * Computes how much virtual balance is returned upon settlement:
-   * - WON: stake + profit
-   * - TIE: stake refunded
-   * - LOST: 0
-   */
-  fun settlementReturnAmount(settled: QuickTradeRecord): Double {
-    return when (settled.status) {
-      QuickTradeStatus.WON -> settled.stakeUsdt + settled.pnlUsdt
-      QuickTradeStatus.TIE -> settled.stakeUsdt
-      QuickTradeStatus.LOST, QuickTradeStatus.ACTIVE -> 0.0
-    }
-  }
-
   fun shouldAutoEnter(
     config: QuickTradingConfig,
+    account: ModulesAccountSummaryDto,
     signal: QuickMarketSignal?,
-    activeTrades: List<QuickTradeRecord>,
-    history: List<QuickTradeRecord>,
+    activePosition: ModulePositionDto?,
+    stats: ModuleRealizedStatsDto,
     lastAutoTradeAtMs: Long,
     nowMs: Long
   ): Boolean {
     if (!config.autoTradeEnabled || signal == null) return false
     if (signal.direction == QuickDirection.NEUTRAL) return false
     if (signal.confidence < config.minAutoConfidence) return false
-    val cooldownMs = config.cooldownSeconds.coerceAtLeast(10) * 1000L
+    val cooldownMs = config.cooldownSeconds.coerceAtLeast(15) * 1000L
     if (lastAutoTradeAtMs > 0L && nowMs - lastAutoTradeAtMs < cooldownMs) return false
-    if (activeTrades.any { it.symbol.equals(signal.symbol, ignoreCase = true) }) return false
-    return validateNewTrade(
+    return validateRealEntry(
       config = config,
-      activeTrades = activeTrades,
-      history = history,
-      symbol = signal.symbol,
+      account = account,
+      activePosition = activePosition,
+      stats = stats,
       direction = signal.direction,
-      stakeUsdt = config.defaultStakeUsdt,
-      entryPrice = 1.0, // price checked separately by caller
-      nowMs = nowMs
+      amountUsdt = config.defaultAmountUsdt,
+      entryPrice = 1.0
     ) == null
   }
 
-  fun computeTodayPnl(history: List<QuickTradeRecord>, nowMs: Long): Double {
-    val startOfWindow = nowMs - DAY_MS
-    return history
-      .filter { (it.closedAtMs ?: it.openedAtMs) >= startOfWindow && it.status != QuickTradeStatus.ACTIVE }
-      .sumOf { it.pnlUsdt }
-  }
-
-  fun computeStats(history: List<QuickTradeRecord>, nowMs: Long = System.currentTimeMillis()): QuickTradingStats {
-    val closed = history.filter { it.status != QuickTradeStatus.ACTIVE }
-    if (closed.isEmpty()) return QuickTradingStats()
-
-    val wins = closed.count { it.status == QuickTradeStatus.WON }
-    val losses = closed.count { it.status == QuickTradeStatus.LOST }
-    val ties = closed.count { it.status == QuickTradeStatus.TIE }
-    val decisive = wins + losses
-    val winRate = if (decisive > 0) (wins.toDouble() / decisive.toDouble()) * 100.0 else 0.0
-    val netPnl = closed.sumOf { it.pnlUsdt }
-    val grossWin = closed.filter { it.pnlUsdt > 0.0 }.sumOf { it.pnlUsdt }
-    val grossLoss = abs(closed.filter { it.pnlUsdt < 0.0 }.sumOf { it.pnlUsdt })
-    val profitFactor = when {
-      grossLoss > 0.0 -> grossWin / grossLoss
-      grossWin > 0.0 -> grossWin
-      else -> 0.0
+  fun computeUnrealizedPnl(pos: ModulePositionDto, markPrice: Double): Double {
+    if (markPrice <= 0.0 || pos.entryPrice <= 0.0 || pos.quantity <= 0.0) return pos.lastUnrealizedPnlUsdt
+    return if (pos.side.equals("LONG", ignoreCase = true)) {
+      (markPrice - pos.entryPrice) * pos.quantity
+    } else {
+      (pos.entryPrice - markPrice) * pos.quantity
     }
-    val best = closed.maxOfOrNull { it.pnlUsdt } ?: 0.0
-    val worst = closed.minOfOrNull { it.pnlUsdt } ?: 0.0
-
-    var maxWinStreak = 0
-    var runningWin = 0
-    var currentStreak = 0
-    val ordered = closed.sortedBy { it.closedAtMs ?: it.openedAtMs }
-    for (item in ordered) {
-      when (item.status) {
-        QuickTradeStatus.WON -> {
-          runningWin += 1
-          if (runningWin > maxWinStreak) maxWinStreak = runningWin
-          currentStreak = if (currentStreak >= 0) currentStreak + 1 else 1
-        }
-        QuickTradeStatus.LOST -> {
-          runningWin = 0
-          currentStreak = if (currentStreak <= 0) currentStreak - 1 else -1
-        }
-        else -> {
-          runningWin = 0
-        }
-      }
-    }
-
-    return QuickTradingStats(
-      totalTrades = closed.size,
-      wins = wins,
-      losses = losses,
-      ties = ties,
-      winRatePct = winRate,
-      netPnlUsdt = netPnl,
-      bestTradeUsdt = best,
-      worstTradeUsdt = worst,
-      currentStreak = currentStreak,
-      maxWinStreak = maxWinStreak,
-      profitFactor = profitFactor,
-      todayPnlUsdt = computeTodayPnl(closed, nowMs)
-    )
   }
 }

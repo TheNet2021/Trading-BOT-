@@ -2,14 +2,16 @@ package com.example.modules.signaltrading
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.local.SecureBinanceVault
-import com.example.data.remote.BinanceSpotOrderRequest
-import com.example.data.remote.DirectBinanceFuturesClient
 import com.example.data.repository.MarketDataRepository
 import com.example.domain.TechnicalIndicators
 import com.example.domain.formatCryptoPrice
+import com.example.modules.common.ModuleNotificationDto
+import com.example.modules.common.ModulePositionDto
+import com.example.modules.common.ModuleStateDto
+import com.example.modules.common.OpenSignalModuleRequest
+import com.example.modules.common.RealModulesBackendClient
+import com.example.modules.common.UpdateModuleConfigRequest
 import com.example.ui.notifications.TradeNotificationDispatcher
-import com.example.ui.notifications.TradeOpenSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -25,53 +27,46 @@ import java.util.UUID
 class SignalTradingViewModel(
   private val marketRepo: MarketDataRepository,
   private val store: SignalTradingStore,
-  private val notificationDispatcher: TradeNotificationDispatcher,
-  private val secureBinanceVault: SecureBinanceVault,
-  private val currentUserId: String,
-  private val directBinanceClient: DirectBinanceFuturesClient = DirectBinanceFuturesClient()
+  private val backendClient: RealModulesBackendClient,
+  private val notificationDispatcher: TradeNotificationDispatcher
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(SignalTradingUiState())
   val uiState: StateFlow<SignalTradingUiState> = _uiState.asStateFlow()
 
+  private val dispatchedNotifIds = mutableSetOf<String>()
+  private val lastSignalNotifAtMs = mutableMapOf<String, Long>()
   private val lastSymbolEntryAtMs = mutableMapOf<String, Long>()
-  private val notifiedSignalIds = mutableSetOf<String>()
+  private val executedSignalIds = mutableSetOf<String>()
 
   init {
     val strategy = store.loadStrategyConfig()
     val risk = store.loadRiskConfig()
-    val positions = store.loadOpenPositions()
-    val history = store.loadHistory()
-    val creds = runCatching { secureBinanceVault.getCredentials(currentUserId) }.getOrNull()
-    _uiState.update {
-      it.copy(
-        strategyConfig = strategy,
-        riskConfig = risk,
-        openPositions = positions,
-        history = history,
-        stats = SignalScannerEngine.computeStats(history),
-        binanceVaultConnected = creds != null,
-        binanceVaultEnv = creds?.environment.orEmpty()
-      )
-    }
-    observeLiveTickers()
+    _uiState.update { it.copy(strategyConfig = strategy, riskConfig = risk) }
+
+    observeLiveStreamTicks()
+    startBackendSyncLoop()
     startScannerLoop()
-    startPositionMonitorLoop()
   }
 
-  private fun observeLiveTickers() {
+  private fun observeLiveStreamTicks() {
     viewModelScope.launch {
       marketRepo.liveTickers.collect { entities ->
         if (entities.isEmpty()) return@collect
-        val updates = entities.filter { it.lastPrice > 0.0 }.associate { it.symbol to it.lastPrice }
-        if (updates.isNotEmpty()) {
+        val priceUpdates = mutableMapOf<String, Double>()
+        entities.forEach { entity ->
+          if (entity.lastPrice > 0.0) {
+            priceUpdates[entity.symbol] = entity.lastPrice
+          }
+        }
+        if (priceUpdates.isNotEmpty()) {
           _uiState.update { cur ->
-            val merged = cur.livePrices + updates
+            val merged = cur.livePrices + priceUpdates
             val refreshedPositions = cur.openPositions.map { pos ->
-              val mark = merged[pos.symbol] ?: pos.markPrice
+              val mark = merged[pos.symbol] ?: pos.lastMarkPrice
               pos.copy(
-                markPrice = mark,
-                unrealizedPnlUsdt = SignalScannerEngine.computeUnrealizedPnl(pos, mark)
+                lastMarkPrice = mark,
+                lastUnrealizedPnlUsdt = SignalScannerEngine.computeUnrealizedPnl(pos, mark)
               )
             }
             cur.copy(livePrices = merged, openPositions = refreshedPositions)
@@ -81,246 +76,339 @@ class SignalTradingViewModel(
     }
   }
 
+  private fun startBackendSyncLoop() {
+    viewModelScope.launch {
+      refreshAccountAndState(silent = false)
+      while (isActive) {
+        delay(10_000L)
+        refreshAccountAndState(silent = true)
+      }
+    }
+  }
+
   private fun startScannerLoop() {
     viewModelScope.launch {
-      delay(800L)
       while (isActive) {
-        scanMarketsNow()
-        val intervalSec = _uiState.value.strategyConfig.scanIntervalSeconds.coerceIn(10, 180)
-        delay(intervalSec * 1000L)
+        runScanNowInternal()
+        val waitSec = _uiState.value.strategyConfig.scanIntervalSeconds.coerceIn(10, 180)
+        delay(waitSec * 1_000L)
       }
     }
   }
 
-  private fun startPositionMonitorLoop() {
+  fun refreshAllNow() {
     viewModelScope.launch {
-      while (isActive) {
-        monitorSimulationPositions()
-        delay(2_500L)
-      }
+      refreshAccountAndState(silent = false)
+      runScanNowInternal()
     }
   }
 
-  fun refreshVaultStatus() {
-    val creds = runCatching { secureBinanceVault.getCredentials(currentUserId) }.getOrNull()
-    _uiState.update {
-      it.copy(
-        binanceVaultConnected = creds != null,
-        binanceVaultEnv = creds?.environment.orEmpty()
+  fun scanNow() {
+    viewModelScope.launch {
+      runScanNowInternal()
+    }
+  }
+
+  private suspend fun refreshAccountAndState(silent: Boolean) {
+    if (!silent) _uiState.update { it.copy(isLoadingAccount = true) }
+    val accRes = withContext(Dispatchers.IO) { backendClient.fetchAccount() }
+    accRes.onSuccess { acc ->
+      _uiState.update {
+        it.copy(
+          account = acc,
+          isLoadingAccount = false,
+          accountError = acc.blockerReason
+        )
+      }
+    }.onFailure { err ->
+      _uiState.update {
+        it.copy(
+          isLoadingAccount = false,
+          accountError = err.message ?: "Unable to connect to Binance Mainnet backend."
+        )
+      }
+    }
+
+    val stateRes = withContext(Dispatchers.IO) { backendClient.syncSignal() }
+    stateRes.onSuccess { applyBackendState(it) }
+      .onFailure {
+        val fallback = withContext(Dispatchers.IO) { backendClient.fetchState() }
+        fallback.onSuccess { applyBackendState(it.signal) }
+      }
+  }
+
+  private fun applyBackendState(dto: ModuleStateDto) {
+    dto.activePositions.forEach { pos ->
+      val prev = lastSymbolEntryAtMs[pos.symbol.uppercase()] ?: 0L
+      if (pos.openedAtMs > prev) lastSymbolEntryAtMs[pos.symbol.uppercase()] = pos.openedAtMs
+    }
+    _uiState.update { cur ->
+      val refreshedPositions = dto.activePositions.map { pos ->
+        val mark = cur.livePrices[pos.symbol] ?: pos.lastMarkPrice
+        pos.copy(
+          lastMarkPrice = mark,
+          lastUnrealizedPnlUsdt = SignalScannerEngine.computeUnrealizedPnl(pos, mark)
+        )
+      }
+      cur.copy(
+        openPositions = refreshedPositions,
+        history = dto.closedTrades,
+        auditLog = dto.auditLog,
+        stats = dto.stats
       )
     }
+    processBackendNotifications(dto.notifications)
   }
 
-  fun scanMarketsNow() {
+  private fun processBackendNotifications(notifs: List<ModuleNotificationDto>) {
+    val fresh = notifs.filter { !it.acknowledged && dispatchedNotifIds.add(it.id) }
+    if (fresh.isEmpty()) return
+    val enabled = _uiState.value.riskConfig.notificationsEnabled
+    fresh.forEach { n ->
+      notificationDispatcher.postGenericNotification(
+        idKey = "real_signal_${n.id}",
+        title = n.title,
+        body = n.body,
+        notificationsEnabled = enabled,
+        highPriority = true
+      )
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      backendClient.ackNotifications("SIGNAL", fresh.map { it.id })
+    }
+  }
+
+  private suspend fun runScanNowInternal() {
     if (_uiState.value.isScanning) return
-    viewModelScope.launch {
-      val cfg = _uiState.value.strategyConfig
-      _uiState.update { it.copy(isScanning = true, errorMessage = null) }
-      try {
-        val pairs = cfg.watchlist.distinct().take(12)
-        val newSignals = mutableListOf<MarketSignal>()
-        val priceMap = mutableMapOf<String, Double>()
-        val now = System.currentTimeMillis()
+    val strategy = _uiState.value.strategyConfig
+    val watchlist = strategy.watchlist.ifEmpty { DEFAULT_SIGNAL_WATCHLIST }
+    _uiState.update { it.copy(isScanning = true, errorMessage = null) }
 
-        val tickerRes = withContext(Dispatchers.IO) {
-          marketRepo.refreshTickers(symbols = pairs, testnet = cfg.executionMode == SignalExecutionMode.BINANCE_TESTNET)
-        }
-        tickerRes.getOrNull()?.forEach { t ->
-          if (t.lastPrice > 0.0) priceMap[t.symbol] = t.lastPrice
-        }
+    val scanned = mutableListOf<MarketSignal>()
+    val priceMap = mutableMapOf<String, Double>()
 
-        for (sym in pairs) {
-          val klinesRes = withContext(Dispatchers.IO) {
+    try {
+      // Refresh prices first for accurate live PnL
+      val tickRes = withContext(Dispatchers.IO) {
+        marketRepo.refreshTickers(symbols = watchlist, testnet = false)
+      }
+      tickRes.getOrNull()?.forEach { t ->
+        if (t.lastPrice > 0.0) priceMap[t.symbol] = t.lastPrice
+      }
+
+      for (symbol in watchlist) {
+        try {
+          val kRes = withContext(Dispatchers.IO) {
             marketRepo.fetchKlines(
-              symbol = sym,
-              interval = cfg.timeframe.interval,
-              limit = 100,
-              testnet = cfg.executionMode == SignalExecutionMode.BINANCE_TESTNET
+              symbol = symbol,
+              interval = strategy.timeframe.interval,
+              limit = 90,
+              testnet = false
             )
           }
-          val candles = klinesRes.getOrNull().orEmpty()
-          if (candles.size < 20) continue
+          val candles = kRes.getOrNull().orEmpty()
+          if (candles.isEmpty()) continue
+          val lastClose = candles.last().close
+          if (lastClose > 0.0) priceMap[symbol] = lastClose
+
           val snapshot = withContext(Dispatchers.Default) {
-            TechnicalIndicators.analyze(sym, candles)
+            TechnicalIndicators.analyze(symbol, candles)
           }
           val sig = withContext(Dispatchers.Default) {
             SignalScannerEngine.evaluateSignal(
-              symbol = sym,
-              timeframe = cfg.timeframe,
+              symbol = symbol,
+              timeframe = strategy.timeframe,
               candles = candles,
               snapshot = snapshot,
-              strategy = cfg,
-              nowMs = now
+              strategy = strategy,
+              nowMs = System.currentTimeMillis()
             )
           }
-          if (sig.entryPrice > 0.0) priceMap[sym] = sig.entryPrice
-          newSignals += sig
+          scanned += sig.copy(executed = sig.id in executedSignalIds)
+        } catch (e: CancellationException) {
+          throw e
+        } catch (_: Exception) {
+          // Continue scanning remaining pairs even if one symbol fails transiently
         }
+      }
 
-        val sorted = newSignals.sortedWith(
-          compareByDescending<MarketSignal> { it.action != SignalAction.HOLD }
-            .thenByDescending { it.confidence }
+      val sorted = scanned.sortedWith(
+        compareByDescending<MarketSignal> { it.action != SignalAction.HOLD }
+          .thenByDescending { it.confidence }
+      )
+      val now = System.currentTimeMillis()
+      _uiState.update { cur ->
+        val mergedPrices = cur.livePrices + priceMap
+        val refreshedPos = cur.openPositions.map { pos ->
+          val mark = mergedPrices[pos.symbol] ?: pos.lastMarkPrice
+          pos.copy(
+            lastMarkPrice = mark,
+            lastUnrealizedPnlUsdt = SignalScannerEngine.computeUnrealizedPnl(pos, mark)
+          )
+        }
+        cur.copy(
+          signals = sorted,
+          livePrices = mergedPrices,
+          openPositions = refreshedPos,
+          isScanning = false,
+          lastScanAtMs = now,
+          scannedPairsCount = sorted.size
         )
+      }
 
-        _uiState.update { cur ->
-          cur.copy(
-            signals = sorted,
-            livePrices = cur.livePrices + priceMap,
-            isScanning = false,
-            lastScanAtMs = System.currentTimeMillis(),
-            scannedPairsCount = pairs.size
-          )
-        }
-
-        // Notify high-conviction fresh BUY/SELL signals
-        val risk = _uiState.value.riskConfig
-        sorted.filter { it.action != SignalAction.HOLD && it.confidence >= cfg.minConfidence }.forEach { sig ->
-          if (notifiedSignalIds.add(sig.id)) {
-            if (notifiedSignalIds.size > 150) notifiedSignalIds.clear()
-            notificationDispatcher.postGenericNotification(
-              idKey = "sig_alert_${sig.id}",
-              title = "AI Signal ${sig.action.name} ${sig.symbol} (${sig.timeframe.label})",
-              body = "Conf ${sig.confidence}% • Entry ${formatCryptoPrice(sig.entryPrice)} | SL ${formatCryptoPrice(sig.stopLoss)} | TP ${formatCryptoPrice(sig.takeProfit)} (R:R ${"%.2f".format(sig.riskRewardRatio)})",
-              notificationsEnabled = risk.notificationsEnabled,
-              highPriority = true
-            )
-          }
-        }
-
-        // Optional AI Auto-Trading on top qualifying signal
-        if (_uiState.value.strategyConfig.autoTradeEnabled) {
-          val candidate = sorted.firstOrNull {
-            it.action != SignalAction.HOLD && it.confidence >= cfg.minConfidence
-          }
-          if (candidate != null) {
-            executeSignal(candidate, source = "AI_AUTO")
-          }
-        }
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: Exception) {
-        _uiState.update {
-          it.copy(
-            isScanning = false,
-            errorMessage = "Scanner error: ${e.message ?: "Unable to fetch market data."}"
-          )
-        }
+      notifyHighConvictionOpportunities(sorted, now)
+      maybeAutoExecuteBestSignal(sorted, now)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      _uiState.update {
+        it.copy(
+          isScanning = false,
+          errorMessage = "Scanner error: ${e.message ?: "network failure"}"
+        )
       }
     }
   }
 
-  fun selectTimeframe(tf: SignalTimeframe) {
-    val updated = _uiState.value.strategyConfig.copy(timeframe = tf)
+  private fun notifyHighConvictionOpportunities(signals: List<MarketSignal>, nowMs: Long) {
+    val risk = _uiState.value.riskConfig
+    val strategy = _uiState.value.strategyConfig
+    if (!risk.notificationsEnabled) return
+    signals.asSequence()
+      .filter { it.action != SignalAction.HOLD && it.confidence >= strategy.minConfidence }
+      .take(2)
+      .forEach { sig ->
+        val lastAt = lastSignalNotifAtMs[sig.symbol] ?: 0L
+        if (nowMs - lastAt < 180_000L) return@forEach
+        lastSignalNotifAtMs[sig.symbol] = nowMs
+        val dir = if (sig.action == SignalAction.BUY) "LONG" else "SHORT"
+        notificationDispatcher.postGenericNotification(
+          idKey = "sig_opp_${sig.symbol}_${sig.timeframe.interval}_${nowMs / 60_000L}",
+          title = "AI Signal Trading • $dir Opportunity ${sig.symbol}",
+          body = "Conf ${sig.confidence}% • Entry ${formatCryptoPrice(sig.entryPrice)} • Amt $${"%.2f".format(risk.orderNotionalUsdt)} • Status SIGNAL_DETECTED • SL ${formatCryptoPrice(sig.stopLoss)} / TP ${formatCryptoPrice(sig.takeProfit)}",
+          notificationsEnabled = true,
+          highPriority = false
+        )
+      }
+  }
+
+  private fun maybeAutoExecuteBestSignal(signals: List<MarketSignal>, nowMs: Long) {
+    val state = _uiState.value
+    if (!state.strategyConfig.autoTradeEnabled) return
+    if (state.isExecuting) return
+    val candidate = signals.firstOrNull { sig ->
+      sig.action != SignalAction.HOLD &&
+        sig.id !in executedSignalIds &&
+        SignalScannerEngine.validateRealExecution(
+          signal = sig,
+          strategy = state.strategyConfig,
+          risk = state.riskConfig,
+          account = state.account,
+          openPositions = state.openPositions,
+          stats = state.stats,
+          lastSymbolEntryAtMs = lastSymbolEntryAtMs,
+          nowMs = nowMs
+        ) == null
+    } ?: return
+    executeSignal(candidate, source = "AI_AUTO")
+  }
+
+  fun selectTimeframe(timeframe: SignalTimeframe) {
+    val updated = _uiState.value.strategyConfig.copy(timeframe = timeframe)
     store.saveStrategyConfig(updated)
     _uiState.update { it.copy(strategyConfig = updated) }
-    scanMarketsNow()
+    scanNow()
   }
 
   fun selectStrategy(strategyName: String) {
     val updated = _uiState.value.strategyConfig.copy(strategyName = strategyName)
     store.saveStrategyConfig(updated)
     _uiState.update { it.copy(strategyConfig = updated) }
-    scanMarketsNow()
+    scanNow()
   }
 
   fun toggleAutoTrade(enabled: Boolean) {
+    if (enabled && _uiState.value.account.blockerReason != null) {
+      _uiState.update {
+        it.copy(bannerMessage = "Cannot enable Auto-Trade: ${_uiState.value.account.blockerReason}")
+      }
+      return
+    }
     val updated = _uiState.value.strategyConfig.copy(autoTradeEnabled = enabled)
     store.saveStrategyConfig(updated)
     _uiState.update {
       it.copy(
         strategyConfig = updated,
         bannerMessage = if (enabled) {
-          "Signal AI Auto-Trade ON (${updated.executionMode.badge} • min ${updated.minConfidence}%)"
+          "AI Signal Auto-Trading ON (REAL BINANCE MAINNET • min ${updated.minConfidence}% conf)"
         } else {
-          "Signal AI Auto-Trade paused."
+          "AI Signal Auto-Trading paused."
         }
-      )
-    }
-  }
-
-  fun selectExecutionMode(mode: SignalExecutionMode) {
-    refreshVaultStatus()
-    if (mode.isRealBinance) {
-      val creds = runCatching { secureBinanceVault.getCredentials(currentUserId) }.getOrNull()
-      if (creds == null) {
-        _uiState.update {
-          it.copy(
-            bannerMessage = "No Binance API keys found in vault. Staying in SIMULATION mode until connected in Binance Settings."
-          )
-        }
-        return
-      }
-      val expectedEnv = if (mode == SignalExecutionMode.BINANCE_LIVE) "MAINNET" else "TESTNET"
-      if (!creds.environment.equals(expectedEnv, ignoreCase = true)) {
-        _uiState.update {
-          it.copy(
-            bannerMessage = "Connected Binance vault is ${creds.environment}, not $expectedEnv. Switch rejected to protect orders."
-          )
-        }
-        return
-      }
-    }
-    val updated = _uiState.value.strategyConfig.copy(executionMode = mode)
-    store.saveStrategyConfig(updated)
-    _uiState.update {
-      it.copy(
-        strategyConfig = updated,
-        bannerMessage = "Signal execution mode set to ${mode.badge}."
       )
     }
   }
 
   fun updateSettings(
     strategyName: String,
+    timeframe: SignalTimeframe,
     minConfidence: Int,
     minRiskReward: Double,
-    atrSlMult: Double,
-    atrTpMult: Double,
-    scanIntervalSec: Int,
+    scanIntervalSeconds: Int,
     orderNotionalUsdt: Double,
+    maxTradeAmountUsdt: Double,
     leverage: Int,
     maxOpenPositions: Int,
     maxDailyLossUsdt: Double,
-    duplicateCooldownMin: Int,
+    duplicateCooldownSeconds: Int,
     notificationsEnabled: Boolean
   ) {
-    val curS = _uiState.value.strategyConfig
-    val curR = _uiState.value.riskConfig
-    val nextS = curS.copy(
+    val safeMaxTrade = maxTradeAmountUsdt.coerceAtLeast(5.0)
+    val safeLev = leverage.coerceIn(1, 20)
+    val safeMaxOpen = maxOpenPositions.coerceIn(1, 10)
+    val safeDaily = maxDailyLossUsdt.coerceAtLeast(5.0)
+    val safeCooldown = duplicateCooldownSeconds.coerceIn(30, 7200)
+
+    val newStrategy = _uiState.value.strategyConfig.copy(
       strategyName = strategyName,
+      timeframe = timeframe,
       minConfidence = minConfidence.coerceIn(50, 95),
       minRiskReward = minRiskReward.coerceIn(1.0, 5.0),
-      atrSlMultiplier = atrSlMult.coerceIn(0.6, 5.0),
-      atrTpMultiplier = atrTpMult.coerceIn(1.0, 10.0),
-      scanIntervalSeconds = scanIntervalSec.coerceIn(10, 180)
+      scanIntervalSeconds = scanIntervalSeconds.coerceIn(10, 180)
     )
-    val nextR = curR.copy(
-      orderNotionalUsdt = orderNotionalUsdt.coerceIn(5.0, 50_000.0),
-      leverage = leverage.coerceIn(1, 20),
-      maxOpenPositions = maxOpenPositions.coerceIn(1, 10),
-      maxDailyLossUsdt = maxDailyLossUsdt.coerceIn(10.0, 100_000.0),
-      duplicateCooldownMinutes = duplicateCooldownMin.coerceIn(1, 240),
+    val newRisk = SignalRiskConfig(
+      orderNotionalUsdt = orderNotionalUsdt.coerceIn(5.0, safeMaxTrade),
+      maxTradeAmountUsdt = safeMaxTrade,
+      leverage = safeLev,
+      maxOpenPositions = safeMaxOpen,
+      maxDailyLossUsdt = safeDaily,
+      duplicateCooldownSeconds = safeCooldown,
       notificationsEnabled = notificationsEnabled
     )
-    store.saveStrategyConfig(nextS)
-    store.saveRiskConfig(nextR)
+    store.saveStrategyConfig(newStrategy)
+    store.saveRiskConfig(newRisk)
     _uiState.update {
-      it.copy(
-        strategyConfig = nextS,
-        riskConfig = nextR,
-        bannerMessage = "Signal Trading strategy & risk settings saved (isolated from Main Trading)."
-      )
+      it.copy(strategyConfig = newStrategy, riskConfig = newRisk)
     }
-  }
 
-  fun resetVirtualBalance(amount: Double = 5000.0) {
-    val updated = _uiState.value.riskConfig.copy(virtualBalanceUsdt = amount.coerceIn(100.0, 1_000_000.0))
-    store.saveRiskConfig(updated)
-    _uiState.update {
-      it.copy(
-        riskConfig = updated,
-        bannerMessage = "Signal Trading virtual balance set to $${"%.2f".format(updated.virtualBalanceUsdt)} (SIM)."
-      )
+    viewModelScope.launch {
+      val res = withContext(Dispatchers.IO) {
+        backendClient.updateSignalConfig(
+          UpdateModuleConfigRequest(
+            maxTradeAmountUsdt = safeMaxTrade,
+            maxDailyLossUsdt = safeDaily,
+            leverage = safeLev,
+            marginType = "ISOLATED",
+            maxOpenPositions = safeMaxOpen,
+            cooldownSeconds = safeCooldown
+          )
+        )
+      }
+      res.onSuccess {
+        applyBackendState(it)
+        _uiState.update { st -> st.copy(bannerMessage = "Signal Trading risk settings synced to backend.") }
+      }.onFailure { err ->
+        _uiState.update { st -> st.copy(bannerMessage = "Saved locally; backend sync failed: ${err.message}") }
+      }
     }
   }
 
@@ -328,12 +416,13 @@ class SignalTradingViewModel(
     val state = _uiState.value
     if (state.isExecuting) return
     val now = System.currentTimeMillis()
-    val rejection = SignalScannerEngine.validateSignalExecution(
+    val rejection = SignalScannerEngine.validateRealExecution(
       signal = signal,
       strategy = state.strategyConfig,
       risk = state.riskConfig,
+      account = state.account,
       openPositions = state.openPositions,
-      history = state.history,
+      stats = state.stats,
       lastSymbolEntryAtMs = lastSymbolEntryAtMs,
       nowMs = now
     )
@@ -342,253 +431,97 @@ class SignalTradingViewModel(
       return
     }
 
-    val mode = state.strategyConfig.executionMode
     val side = if (signal.action == SignalAction.BUY) "LONG" else "SHORT"
-    val binanceSide = if (signal.action == SignalAction.BUY) "BUY" else "SELL"
+    val clientOrderId = "NMSO_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+    val amount = state.riskConfig.orderNotionalUsdt
 
-    if (mode.isRealBinance) {
-      viewModelScope.launch {
-        executeViaExistingBinanceClient(signal, side, binanceSide, mode, source)
-      }
-    } else {
-      openSimulationPosition(signal, side, source, now)
-    }
-  }
-
-  private fun openSimulationPosition(signal: MarketSignal, side: String, source: String, now: Long) {
-    val risk = _uiState.value.riskConfig
-    val qty = risk.orderNotionalUsdt / signal.entryPrice
-    val pos = SignalPosition(
-      id = UUID.randomUUID().toString(),
-      signalId = signal.id,
-      symbol = signal.symbol,
-      side = side,
-      mode = SignalExecutionMode.SIMULATION,
-      entryPrice = signal.entryPrice,
-      markPrice = signal.entryPrice,
-      quantity = qty,
-      notionalUsdt = risk.orderNotionalUsdt,
-      leverage = risk.leverage,
-      stopLoss = signal.stopLoss,
-      takeProfit = signal.takeProfit,
-      openedAtMs = now
-    )
-    lastSymbolEntryAtMs[signal.symbol.uppercase()] = now
-    val updatedPositions = listOf(pos) + _uiState.value.openPositions
-    store.saveOpenPositions(updatedPositions)
-    _uiState.update { cur ->
-      cur.copy(
-        openPositions = updatedPositions,
-        signals = cur.signals.map { if (it.id == signal.id) it.copy(executed = true) else it },
-        bannerMessage = "SIMULATION $side ${signal.symbol} @ ${formatCryptoPrice(signal.entryPrice)} • SL ${formatCryptoPrice(signal.stopLoss)} / TP ${formatCryptoPrice(signal.takeProfit)}"
-      )
-    }
-    notificationDispatcher.postOrderOpenedNotification(
-      summary = TradeOpenSummary(
-        symbol = signal.symbol,
-        positionSide = side,
-        leverage = risk.leverage,
-        mode = "SIGNAL_SIM",
-        source = source,
-        entryPrice = signal.entryPrice,
-        quantity = qty,
-        stopLoss = signal.stopLoss,
-        takeProfit = signal.takeProfit,
-        orderId = pos.id.take(8)
-      ),
-      notificationsEnabled = risk.notificationsEnabled
-    )
-  }
-
-  private suspend fun executeViaExistingBinanceClient(
-    signal: MarketSignal,
-    side: String,
-    binanceSide: String,
-    mode: SignalExecutionMode,
-    source: String
-  ) {
-    val creds = runCatching { secureBinanceVault.getCredentials(currentUserId) }.getOrNull()
-    val expectedEnv = if (mode == SignalExecutionMode.BINANCE_LIVE) "MAINNET" else "TESTNET"
-    if (creds == null || !creds.environment.equals(expectedEnv, ignoreCase = true)) {
-      _uiState.update { it.copy(bannerMessage = "Binance $expectedEnv credentials missing or mismatched. Order cancelled.") }
-      return
-    }
-    val risk = _uiState.value.riskConfig
-    _uiState.update { it.copy(isExecuting = true) }
-    try {
-      val req = BinanceSpotOrderRequest(
-        symbol = signal.symbol,
-        side = binanceSide,
-        type = "MARKET",
-        notionalUsdt = risk.orderNotionalUsdt,
-        stopLoss = signal.stopLoss,
-        takeProfit = signal.takeProfit,
-        marketCategory = "FUTURES",
-        leverage = risk.leverage,
-        marginType = "ISOLATED"
-      )
+    viewModelScope.launch {
+      _uiState.update { it.copy(isExecuting = true, bannerMessage = null) }
       val res = withContext(Dispatchers.IO) {
-        directBinanceClient.placeFuturesOrder(
-          apiKey = creds.apiKey,
-          apiSecret = creds.apiSecret,
-          env = expectedEnv,
-          req = req
+        backendClient.openSignal(
+          OpenSignalModuleRequest(
+            symbol = signal.symbol,
+            side = side,
+            amountUsdt = amount,
+            leverage = state.riskConfig.leverage,
+            stopLoss = signal.stopLoss,
+            takeProfit = signal.takeProfit,
+            entryReason = "$source [${signal.strategyName} ${signal.timeframe.label}]: ${signal.rationale}",
+            aiConfidence = signal.confidence,
+            clientOrderId = clientOrderId
+          )
         )
       }
-      val order = res.order
-      val fillPrice = order.avgFillPrice.takeIf { it > 0.0 } ?: order.price.takeIf { it > 0.0 } ?: signal.entryPrice
-      val fillQty = order.executedQty.takeIf { it > 0.0 } ?: order.origQty
-      val now = System.currentTimeMillis()
-      val pos = SignalPosition(
-        id = UUID.randomUUID().toString(),
-        signalId = signal.id,
-        symbol = signal.symbol,
-        side = side,
-        mode = mode,
-        entryPrice = fillPrice,
-        markPrice = fillPrice,
-        quantity = fillQty,
-        notionalUsdt = risk.orderNotionalUsdt,
-        leverage = risk.leverage,
-        stopLoss = signal.stopLoss,
-        takeProfit = signal.takeProfit,
-        openedAtMs = now,
-        orderId = order.orderId,
-        stopLossVerified = order.stopLossVerified,
-        takeProfitVerified = order.takeProfitVerified
-      )
-      lastSymbolEntryAtMs[signal.symbol.uppercase()] = now
-      val updatedPositions = listOf(pos) + _uiState.value.openPositions
-      store.saveOpenPositions(updatedPositions)
-      _uiState.update { cur ->
-        cur.copy(
-          isExecuting = false,
-          openPositions = updatedPositions,
-          signals = cur.signals.map { if (it.id == signal.id) it.copy(executed = true) else it },
-          bannerMessage = "${mode.badge} $side ${signal.symbol} filled (#${order.orderId}) @ ${formatCryptoPrice(fillPrice)}"
+      res.onSuccess { opened ->
+        executedSignalIds.add(signal.id)
+        lastSymbolEntryAtMs[signal.symbol.uppercase()] = System.currentTimeMillis()
+        applyBackendState(opened.state)
+        val pos = opened.position
+        _uiState.update { cur ->
+          cur.copy(
+            isExecuting = false,
+            signals = cur.signals.map { if (it.id == signal.id) it.copy(executed = true) else it },
+            bannerMessage = "LIVE ${pos.side} ${pos.symbol} OPENED (#${pos.openOrderId}) @ ${formatCryptoPrice(pos.entryPrice)}"
+          )
+        }
+        withContext(Dispatchers.IO) { backendClient.fetchAccount() }.onSuccess { acc ->
+          _uiState.update { it.copy(account = acc, accountError = acc.blockerReason) }
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isExecuting = false,
+            bannerMessage = "Signal order rejected: ${err.message ?: "Binance execution failed"}"
+          )
+        }
+        notificationDispatcher.postGenericNotification(
+          idKey = "signal_rej_$clientOrderId",
+          title = "AI Signal Trading • $side ${signal.symbol} Rejected",
+          body = "Amount $${"%.2f".format(amount)} • Entry ${formatCryptoPrice(signal.entryPrice)} • Status FAILED • ${err.message ?: "Rejected"}",
+          notificationsEnabled = state.riskConfig.notificationsEnabled,
+          highPriority = true
         )
-      }
-      notificationDispatcher.postOrderOpenedNotification(
-        summary = TradeOpenSummary(
-          symbol = signal.symbol,
-          positionSide = side,
-          leverage = risk.leverage,
-          mode = mode.badge,
-          source = source,
-          entryPrice = fillPrice,
-          quantity = fillQty,
-          stopLoss = signal.stopLoss,
-          takeProfit = signal.takeProfit,
-          orderId = order.orderId,
-          stopLossVerified = order.stopLossVerified,
-          takeProfitVerified = order.takeProfitVerified
-        ),
-        notificationsEnabled = risk.notificationsEnabled
-      )
-    } catch (e: CancellationException) {
-      _uiState.update { it.copy(isExecuting = false) }
-      throw e
-    } catch (e: Exception) {
-      _uiState.update {
-        it.copy(
-          isExecuting = false,
-          bannerMessage = "Binance order error: ${e.message ?: "execution failed"}"
-        )
+        // Reconcile state with Binance to prevent duplicate retries
+        withContext(Dispatchers.IO) { backendClient.syncSignal() }.onSuccess { applyBackendState(it) }
       }
     }
   }
 
-  fun closePosition(position: SignalPosition, reason: String = "MANUAL_CLOSE") {
-    val state = _uiState.value
-    val mark = state.livePrices[position.symbol] ?: position.markPrice.takeIf { it > 0.0 } ?: position.entryPrice
-    if (position.mode.isRealBinance) {
-      // Remove from local Signal tracker without altering Main Trading positions
-      val remaining = state.openPositions.filterNot { it.id == position.id }
-      store.saveOpenPositions(remaining)
-      _uiState.update {
-        it.copy(
-          openPositions = remaining,
-          bannerMessage = "Removed ${position.symbol} from Signal monitor. Manage real exchange position in Portfolio."
+  fun closePosition(position: ModulePositionDto, reason: String = "Manual Close") {
+    if (_uiState.value.closingPositionId != null) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(closingPositionId = position.id) }
+      val res = withContext(Dispatchers.IO) {
+        backendClient.closeSignal(position.id, reason)
+      }
+      res.onSuccess { closed ->
+        applyBackendState(closed.state)
+        val t = closed.closedTrade
+        val sign = if (t.netRealizedPnlUsdt >= 0) "+" else ""
+        _uiState.update {
+          it.copy(
+            closingPositionId = null,
+            bannerMessage = "${t.result}: ${t.symbol} ${t.side} $sign$${"%.2f".format(t.netRealizedPnlUsdt)} (fees $${"%.4f".format(t.tradingFeesUsdt)})"
+          )
+        }
+        withContext(Dispatchers.IO) { backendClient.fetchAccount() }.onSuccess { acc ->
+          _uiState.update { it.copy(account = acc, accountError = acc.blockerReason) }
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            closingPositionId = null,
+            bannerMessage = "Close failed: ${err.message ?: "Retry after syncing"}"
+          )
+        }
+        notificationDispatcher.postGenericNotification(
+          idKey = "signal_close_err_${position.id}_${System.currentTimeMillis() / 10_000L}",
+          title = "AI Signal Trading • Close Failed (${position.symbol})",
+          body = "${position.side} • Entry ${formatCryptoPrice(position.entryPrice)} • Status CLOSE_FAILED • ${err.message}",
+          notificationsEnabled = _uiState.value.riskConfig.notificationsEnabled,
+          highPriority = true
         )
       }
-      return
-    }
-    settleSimulationPosition(position, mark, reason)
-  }
-
-  private fun monitorSimulationPositions() {
-    val state = _uiState.value
-    val simPositions = state.openPositions.filter { it.mode == SignalExecutionMode.SIMULATION }
-    if (simPositions.isEmpty()) return
-    simPositions.forEach { pos ->
-      val mark = state.livePrices[pos.symbol] ?: return@forEach
-      val exitReason = SignalScannerEngine.evaluatePositionExit(pos, mark)
-      if (exitReason != null) {
-        settleSimulationPosition(pos, mark, exitReason)
-      }
-    }
-  }
-
-  private fun settleSimulationPosition(position: SignalPosition, exitPrice: Double, reason: String) {
-    val state = _uiState.value
-    val pnl = SignalScannerEngine.computeUnrealizedPnl(position, exitPrice)
-    val margin = (position.notionalUsdt / position.leverage.coerceAtLeast(1)).coerceAtLeast(1.0)
-    val roe = (pnl / margin) * 100.0
-    val now = System.currentTimeMillis()
-    val record = SignalHistoryRecord(
-      id = UUID.randomUUID().toString(),
-      symbol = position.symbol,
-      side = position.side,
-      mode = position.mode,
-      entryPrice = position.entryPrice,
-      exitPrice = exitPrice,
-      quantity = position.quantity,
-      notionalUsdt = position.notionalUsdt,
-      leverage = position.leverage,
-      netPnlUsdt = pnl,
-      roePct = roe,
-      closeReason = reason,
-      openedAtMs = position.openedAtMs,
-      closedAtMs = now,
-      orderId = position.orderId
-    )
-
-    val remaining = state.openPositions.filterNot { it.id == position.id }
-    val nextHistory = (listOf(record) + state.history).take(200)
-    val nextRisk = state.riskConfig.copy(
-      virtualBalanceUsdt = (state.riskConfig.virtualBalanceUsdt + pnl).coerceAtLeast(0.0)
-    )
-    store.saveOpenPositions(remaining)
-    store.saveHistory(nextHistory)
-    store.saveRiskConfig(nextRisk)
-
-    val sign = if (pnl >= 0.0) "+" else ""
-    _uiState.update {
-      it.copy(
-        openPositions = remaining,
-        history = nextHistory,
-        riskConfig = nextRisk,
-        stats = SignalScannerEngine.computeStats(nextHistory, now),
-        bannerMessage = "SIM $reason: ${position.symbol} ${position.side} $sign$${"%.2f".format(pnl)}"
-      )
-    }
-    notificationDispatcher.postGenericNotification(
-      idKey = "sig_close_${record.id}",
-      title = "Signal ${position.symbol} ${position.side} $reason",
-      body = "SIM PnL $sign$${"%.2f".format(pnl)} (${"%.1f".format(roe)}% ROE) • Exit ${formatCryptoPrice(exitPrice)}",
-      notificationsEnabled = nextRisk.notificationsEnabled,
-      highPriority = true
-    )
-  }
-
-  fun clearHistory() {
-    store.saveHistory(emptyList())
-    _uiState.update {
-      it.copy(
-        history = emptyList(),
-        stats = SignalTradingStats(),
-        bannerMessage = "Signal Trading history cleared."
-      )
     }
   }
 

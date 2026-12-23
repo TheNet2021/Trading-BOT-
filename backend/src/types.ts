@@ -395,3 +395,142 @@ export interface BinanceSpotOrderResult {
   isWorking: boolean;
   origQuoteOrderQty: number;
 }
+
+export type TradingModuleId = "QUICK" | "SIGNAL";
+
+export type ModuleOrderStatus =
+  | "PENDING"
+  | "OPEN"
+  | "PARTIALLY_FILLED"
+  | "CLOSED"
+  | "FAILED"
+  | "REJECTED";
+
+export interface ModuleRiskConfig {
+  maxTradeAmountUsdt: number;
+  maxDailyLossUsdt: number;
+  leverage: number;
+  marginType: "ISOLATED" | "CROSSED";
+  maxOpenPositions: number;
+  cooldownSeconds: number;
+  updatedAtMs: number;
+}
+
+export interface StoredModulePosition {
+  id: string;
+  module: TradingModuleId;
+  symbol: string;
+  side: "LONG" | "SHORT";
+  leverage: number;
+  marginType: "ISOLATED" | "CROSSED";
+  orderStatus: ModuleOrderStatus;
+  openOrderId: string;
+  clientOrderId: string;
+  entryPrice: number;
+  lastMarkPrice: number;
+  quantity: number;
+  notionalUsdt: number;
+  initialMarginUsdt: number;
+  entryFeeUsdt: number;
+  lastUnrealizedPnlUsdt: number;
+  stopLoss: number;
+  takeProfit: number;
+  stopLossOrderId?: string;
+  takeProfitOrderId?: string;
+  stopLossVerified: boolean;
+  takeProfitVerified: boolean;
+  durationMinutes?: number;
+  openedAtMs: number;
+  expiresAtMs?: number;
+  entryReason: string;
+  aiConfidence: number;
+  environment: BinanceEnvironment;
+  lastSyncedAtMs: number;
+}
+
+export interface StoredModuleClosedTrade {
+  id: string;
+  module: TradingModuleId;
+  symbol: string;
+  side: "LONG" | "SHORT";
+  result: "WIN" | "LOSS" | "BREAK_EVEN";
+  leverage: number;
+  entryPrice: number;
+  exitPrice: number;
+  investedAmountUsdt: number;
+  notionalUsdt: number;
+  quantity: number;
+  grossPnlUsdt: number;
+  tradingFeesUsdt: number;
+  feeSource: "BINANCE_EXACT" | "ESTIMATED_TAKER";
+  netRealizedPnlUsdt: number;
+  pnlPct: number;
+  durationMs: number;
+  openedAtMs: number;
+  closedAtMs: number;
+  aiEntryReason: string;
+  exitReason: string;
+  openOrderId: string;
+  closeOrderId: string;
+  environment: BinanceEnvironment;
+}
+
+export interface StoredModuleNotification {
+  id: string;
+  module: TradingModuleId;
+  eventType:
+    | "OPPORTUNITY"
+    | "ORDER_OPENED"
+    | "ORDER_FAILED"
+    | "STOP_LOSS"
+    | "TAKE_PROFIT"
+    | "EXPIRED_CLOSED"
+    | "MANUAL_CLOSED"
+    | "POSITION_CLOSED";
+  symbol: string;
+  direction: "LONG" | "SHORT";
+  entryPrice: number;
+  tradeAmountUsdt: number;
+  orderStatus: string;
+  title: string;
+  body: string;
+  createdAtMs: number;
+  acknowledged: boolean;
+}
+
+export interface StoredModuleAuditEntry {
+  id: string;
+  module: TradingModuleId;
+  action: string;
+  symbol: string;
+  side: "LONG" | "SHORT" | "NONE";
+  status: string;
+  orderId?: string;
+  clientOrderId?: string;
+  detail: string;
+  timestampMs: number;
+}
+
+export interface ModuleRealizedStats {
+  totalTrades: number;
+  winningTrades: number;
+  losingTrades: number;
+  breakEvenTrades: number;
+  winRatePct: number;
+  totalRealizedProfitUsdt: number;
+  totalRealizedLossUsdt: number;
+  totalFeesUsdt: number;
+  netProfitAfterFeesUsdt: number;
+  todayRealizedPnlUsdt: number;
+}
+
+export interface StoredModuleState {
+  module: TradingModuleId;
+  riskConfig: ModuleRiskConfig;
+  activePositions: StoredModulePosition[];
+  closedTrades: StoredModuleClosedTrade[];
+  notifications: StoredModuleNotification[];
+  auditLog: StoredModuleAuditEntry[];
+  lastSyncAtMs: number;
+}
+

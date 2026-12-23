@@ -13,7 +13,9 @@ import {
   StoredEngineConfig,
   StoredEngineRuntime,
   StoredNotificationEvent,
+  StoredModuleState,
   StoredTrackedPosition,
+  TradingModuleId,
   WorkerEnv,
 } from "./types";
 
@@ -33,6 +35,7 @@ const memoryNotifications = new Map<string, StoredNotificationEvent[]>();
 const memoryDiagState = new Map<string, StoredDiagnosticExecutionState>();
 const memoryClosedTrades = new Map<string, StoredClosedTradeRecord[]>();
 const memoryAiTelemetry = new Map<string, StoredAiGatewayTelemetry>();
+const memoryModuleStates = new Map<string, StoredModuleState>();
 const memoryRegisteredUids = new Set<string>(["worker_owner"]);
 
 export interface DecryptedCredentials {
@@ -554,5 +557,78 @@ export class FreePlanStorageVault {
       memoryAiTelemetry.set(uid, updated);
     }
     return updated;
+  }
+
+  async getModuleState(uid: string, module: TradingModuleId): Promise<StoredModuleState> {
+    const key = `module_state:${uid}:${module}`;
+    const defaultRisk =
+      module === "QUICK"
+        ? {
+            maxTradeAmountUsdt: 100,
+            maxDailyLossUsdt: 100,
+            leverage: 5,
+            marginType: "ISOLATED" as const,
+            maxOpenPositions: 1,
+            cooldownSeconds: 20,
+            updatedAtMs: 0,
+          }
+        : {
+            maxTradeAmountUsdt: 250,
+            maxDailyLossUsdt: 200,
+            leverage: 5,
+            marginType: "ISOLATED" as const,
+            maxOpenPositions: 3,
+            cooldownSeconds: 60,
+            updatedAtMs: 0,
+          };
+    const empty: StoredModuleState = {
+      module,
+      riskConfig: defaultRisk,
+      activePositions: [],
+      closedTrades: [],
+      notifications: [],
+      auditLog: [],
+      lastSyncAtMs: 0,
+    };
+    const stored = this.env.NEMOTRADE_KV
+      ? await this.getJson<StoredModuleState>(key)
+      : memoryModuleStates.get(key) || null;
+    if (!stored) return empty;
+    return {
+      ...empty,
+      ...stored,
+      module,
+      riskConfig: {
+        ...defaultRisk,
+        ...(stored.riskConfig || {}),
+        maxOpenPositions: module === "QUICK" ? 1 : Math.min(10, Math.max(1, stored.riskConfig?.maxOpenPositions || 3)),
+      },
+      activePositions: Array.isArray(stored.activePositions) ? stored.activePositions : [],
+      closedTrades: Array.isArray(stored.closedTrades) ? stored.closedTrades : [],
+      notifications: Array.isArray(stored.notifications) ? stored.notifications : [],
+      auditLog: Array.isArray(stored.auditLog) ? stored.auditLog : [],
+    };
+  }
+
+  async saveModuleState(uid: string, module: TradingModuleId, state: StoredModuleState): Promise<StoredModuleState> {
+    const key = `module_state:${uid}:${module}`;
+    const trimmed: StoredModuleState = {
+      ...state,
+      module,
+      riskConfig: {
+        ...state.riskConfig,
+        maxOpenPositions: module === "QUICK" ? 1 : Math.min(10, Math.max(1, state.riskConfig.maxOpenPositions || 3)),
+      },
+      closedTrades: state.closedTrades.slice(0, 200),
+      notifications: state.notifications.slice(0, 120),
+      auditLog: state.auditLog.slice(0, 200),
+      lastSyncAtMs: Date.now(),
+    };
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(key, trimmed);
+    } else {
+      memoryModuleStates.set(key, trimmed);
+    }
+    return trimmed;
   }
 }

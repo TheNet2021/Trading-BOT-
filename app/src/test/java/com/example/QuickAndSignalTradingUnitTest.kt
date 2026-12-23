@@ -2,17 +2,14 @@ package com.example
 
 import com.example.domain.CandleBar
 import com.example.domain.IndicatorSnapshot
+import com.example.modules.common.ModulePositionDto
+import com.example.modules.common.ModuleRealizedStatsDto
+import com.example.modules.common.ModulesAccountSummaryDto
 import com.example.modules.quicktrading.QuickDirection
-import com.example.modules.quicktrading.QuickTradeDuration
-import com.example.modules.quicktrading.QuickTradeRecord
-import com.example.modules.quicktrading.QuickTradeStatus
 import com.example.modules.quicktrading.QuickTradingConfig
 import com.example.modules.quicktrading.QuickTradingEngine
 import com.example.modules.signaltrading.MarketSignal
 import com.example.modules.signaltrading.SignalAction
-import com.example.modules.signaltrading.SignalExecutionMode
-import com.example.modules.signaltrading.SignalHistoryRecord
-import com.example.modules.signaltrading.SignalPosition
 import com.example.modules.signaltrading.SignalRiskConfig
 import com.example.modules.signaltrading.SignalScannerEngine
 import com.example.modules.signaltrading.SignalStrategyConfig
@@ -77,6 +74,18 @@ class QuickAndSignalTradingUnitTest {
     recentResistance = 96.0
   )
 
+  private fun readyMainnetAccount(availableUsdt: Double = 200.0) = ModulesAccountSummaryDto(
+    connected = true,
+    environment = "MAINNET",
+    isMainnet = true,
+    futuresEnabled = true,
+    spotEnabled = true,
+    withdrawalsDisabled = true,
+    availableUsdt = availableUsdt,
+    walletBalanceUsdt = availableUsdt,
+    equityUsdt = availableUsdt
+  )
+
   @Test
   fun quickTrading_analyzeDirection_bullishAndBearish() {
     val up = QuickTradingEngine.analyzeDirection("BTCUSDT", bullishCandles(), bullishSnapshot(), 1000L)
@@ -88,85 +97,103 @@ class QuickAndSignalTradingUnitTest {
   }
 
   @Test
-  fun quickTrading_settlementAndReturnAmounts() {
-    val base = QuickTradeRecord(
-      id = "t1",
-      symbol = "BTCUSDT",
-      direction = QuickDirection.UP,
-      duration = QuickTradeDuration.ONE_MIN,
-      stakeUsdt = 50.0,
-      payoutRate = 0.85,
-      entryPrice = 100.0,
-      openedAtMs = 1_000L,
-      expiresAtMs = 61_000L
-    )
-
-    val won = QuickTradingEngine.settleTrade(base, 101.0, 61_000L)
-    assertEquals(QuickTradeStatus.WON, won.status)
-    assertEquals(42.5, won.pnlUsdt, 0.001)
-    assertEquals(92.5, QuickTradingEngine.settlementReturnAmount(won), 0.001)
-
-    val lost = QuickTradingEngine.settleTrade(base, 99.0, 61_000L)
-    assertEquals(QuickTradeStatus.LOST, lost.status)
-    assertEquals(-50.0, lost.pnlUsdt, 0.001)
-    assertEquals(0.0, QuickTradingEngine.settlementReturnAmount(lost), 0.001)
-
-    val tie = QuickTradingEngine.settleTrade(base, 100.0, 61_000L)
-    assertEquals(QuickTradeStatus.TIE, tie.status)
-    assertEquals(0.0, tie.pnlUsdt, 0.001)
-    assertEquals(50.0, QuickTradingEngine.settlementReturnAmount(tie), 0.001)
-  }
-
-  @Test
-  fun quickTrading_validationPreventsDuplicateAndEnforcesLimits() {
+  fun quickTrading_validateRealEntry_enforcesMainnetPermissionsAndSinglePosition() {
     val cfg = QuickTradingConfig(
-      balanceUsdt = 100.0,
-      defaultStakeUsdt = 25.0,
-      maxConcurrentTrades = 2,
-      maxStakePerTradeUsdt = 60.0,
+      defaultAmountUsdt = 25.0,
+      leverage = 5,
+      maxTradeAmountUsdt = 100.0,
       maxDailyLossUsdt = 50.0,
       cooldownSeconds = 30
     )
-    val now = 100_000L
-    val active = listOf(
-      QuickTradeRecord(
-        id = "a1", symbol = "BTCUSDT", direction = QuickDirection.UP,
-        duration = QuickTradeDuration.ONE_MIN, stakeUsdt = 25.0, payoutRate = 0.85,
-        entryPrice = 50_000.0, openedAtMs = now - 5_000L, expiresAtMs = now + 55_000L
+    val emptyStats = ModuleRealizedStatsDto()
+
+    // Happy path on ready Mainnet account
+    assertNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(200.0), null, emptyStats, QuickDirection.UP, 25.0, 50_000.0
       )
     )
-
-    assertNotNull(QuickTradingEngine.validateNewTrade(cfg, active, emptyList(), "BTCUSDT", QuickDirection.UP, 25.0, 50_000.0, now))
-    assertNull(QuickTradingEngine.validateNewTrade(cfg, active, emptyList(), "ETHUSDT", QuickDirection.DOWN, 25.0, 3_000.0, now))
-    assertNotNull(QuickTradingEngine.validateNewTrade(cfg, emptyList(), emptyList(), "ETHUSDT", QuickDirection.UP, 80.0, 3_000.0, now))
-    assertNotNull(QuickTradingEngine.validateNewTrade(cfg, emptyList(), emptyList(), "ETHUSDT", QuickDirection.UP, 150.0, 3_000.0, now))
-
-    val losingHistory = listOf(
-      QuickTradeRecord(
-        id = "l1", symbol = "SOLUSDT", direction = QuickDirection.UP,
-        duration = QuickTradeDuration.ONE_MIN, stakeUsdt = 55.0, payoutRate = 0.85,
-        entryPrice = 100.0, exitPrice = 99.0, openedAtMs = now - 10_000L, expiresAtMs = now - 1_000L,
-        closedAtMs = now - 1_000L, status = QuickTradeStatus.LOST, pnlUsdt = -55.0
+    // Neutral direction blocked
+    assertNotNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(200.0), null, emptyStats, QuickDirection.NEUTRAL, 25.0, 50_000.0
       )
     )
-    assertNotNull(QuickTradingEngine.validateNewTrade(cfg, emptyList(), losingHistory, "ETHUSDT", QuickDirection.UP, 10.0, 3_000.0, now))
+    // Disconnected blocked
+    assertNotNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, ModulesAccountSummaryDto(connected = false), null, emptyStats, QuickDirection.UP, 25.0, 50_000.0
+      )
+    )
+    // Testnet blocked
+    assertNotNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(200.0).copy(environment = "TESTNET", isMainnet = false), null, emptyStats, QuickDirection.UP, 25.0, 50_000.0
+      )
+    )
+    // Withdrawal enabled blocked
+    assertNotNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(200.0).copy(withdrawalsDisabled = false), null, emptyStats, QuickDirection.UP, 25.0, 50_000.0
+      )
+    )
+    // Futures disabled blocked
+    assertNotNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(200.0).copy(futuresEnabled = false), null, emptyStats, QuickDirection.DOWN, 25.0, 50_000.0
+      )
+    )
+    // Only ONE active Quick position allowed
+    val active = ModulePositionDto(
+      id = "q1", module = "QUICK", symbol = "BTCUSDT", side = "LONG",
+      entryPrice = 50_000.0, quantity = 0.001, notionalUsdt = 50.0, leverage = 5
+    )
+    assertNotNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(200.0), active, emptyStats, QuickDirection.UP, 25.0, 50_000.0
+      )
+    )
+    // Insufficient margin blocked (50 / 5 = 10 > 5 free)
+    assertNotNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(5.0), null, emptyStats, QuickDirection.UP, 50.0, 50_000.0
+      )
+    )
+    // Below $5 min notional blocked
+    assertNotNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(200.0), null, emptyStats, QuickDirection.UP, 3.0, 50_000.0
+      )
+    )
+    // Max daily loss blocked
+    val hitLossStats = ModuleRealizedStatsDto(todayRealizedPnlUsdt = -55.0)
+    assertNotNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(200.0), null, hitLossStats, QuickDirection.UP, 25.0, 50_000.0
+      )
+    )
   }
 
   @Test
-  fun quickTrading_computeStats() {
-    val now = 200_000L
-    val history = listOf(
-      QuickTradeRecord("1", "BTCUSDT", QuickDirection.UP, QuickTradeDuration.ONE_MIN, 20.0, 0.85, 100.0, 101.0, now - 3000, now - 2000, now - 2000, QuickTradeStatus.WON, 17.0),
-      QuickTradeRecord("2", "BTCUSDT", QuickDirection.UP, QuickTradeDuration.ONE_MIN, 20.0, 0.85, 100.0, 99.0, now - 2000, now - 1000, now - 1000, QuickTradeStatus.LOST, -20.0),
-      QuickTradeRecord("3", "ETHUSDT", QuickDirection.DOWN, QuickTradeDuration.TWO_MIN, 20.0, 0.85, 100.0, 98.0, now - 1000, now - 500, now - 500, QuickTradeStatus.WON, 17.0)
+  fun quickTrading_shouldAutoEnterAndUnrealizedPnl() {
+    val cfg = QuickTradingConfig(
+      autoTradeEnabled = true,
+      minAutoConfidence = 70,
+      defaultAmountUsdt = 25.0,
+      leverage = 5,
+      cooldownSeconds = 30
     )
-    val stats = QuickTradingEngine.computeStats(history, now)
-    assertEquals(3, stats.totalTrades)
-    assertEquals(2, stats.wins)
-    assertEquals(1, stats.losses)
-    assertEquals(66.666, stats.winRatePct, 0.1)
-    assertEquals(14.0, stats.netPnlUsdt, 0.01)
-    assertEquals(1.7, stats.profitFactor, 0.01)
+    val sig = QuickTradingEngine.analyzeDirection("BTCUSDT", bullishCandles(), bullishSnapshot(), 100_000L)
+    assertTrue(
+      QuickTradingEngine.shouldAutoEnter(cfg, readyMainnetAccount(100.0), sig, null, ModuleRealizedStatsDto(), 0L, 100_000L)
+    )
+    assertFalse(
+      QuickTradingEngine.shouldAutoEnter(cfg, readyMainnetAccount(100.0), sig, null, ModuleRealizedStatsDto(), 90_000L, 100_000L)
+    )
+    val longPos = ModulePositionDto(symbol = "BTCUSDT", side = "LONG", entryPrice = 100.0, quantity = 2.0)
+    val shortPos = ModulePositionDto(symbol = "ETHUSDT", side = "SHORT", entryPrice = 100.0, quantity = 2.0)
+    assertEquals(10.0, QuickTradingEngine.computeUnrealizedPnl(longPos, 105.0), 0.001)
+    assertEquals(10.0, QuickTradingEngine.computeUnrealizedPnl(shortPos, 95.0), 0.001)
   }
 
   @Test
@@ -204,9 +231,16 @@ class QuickAndSignalTradingUnitTest {
   }
 
   @Test
-  fun signalTrading_validationAndExitEvaluation() {
-    val strategy = SignalStrategyConfig(minConfidence = 70, minRiskReward = 1.5, executionMode = SignalExecutionMode.SIMULATION)
-    val risk = SignalRiskConfig(virtualBalanceUsdt = 500.0, orderNotionalUsdt = 100.0, leverage = 5, maxOpenPositions = 2, duplicateCooldownMinutes = 10, maxDailyLossUsdt = 100.0)
+  fun signalTrading_validateRealExecution_enforcesDuplicatesCooldownAndLimits() {
+    val strategy = SignalStrategyConfig(minConfidence = 70, minRiskReward = 1.5)
+    val risk = SignalRiskConfig(
+      orderNotionalUsdt = 100.0,
+      maxTradeAmountUsdt = 250.0,
+      leverage = 5,
+      maxOpenPositions = 2,
+      maxDailyLossUsdt = 100.0,
+      duplicateCooldownSeconds = 600
+    )
     val now = 1_000_000L
     val sig = MarketSignal(
       id = "s1", symbol = "BTCUSDT", action = SignalAction.BUY, timeframe = SignalTimeframe.M15,
@@ -216,40 +250,50 @@ class QuickAndSignalTradingUnitTest {
       rationale = "Test", createdAtMs = now
     )
 
-    assertNull(SignalScannerEngine.validateSignalExecution(sig, strategy, risk, emptyList(), emptyList(), emptyMap(), now))
-
+    // Happy path
+    assertNull(
+      SignalScannerEngine.validateRealExecution(
+        sig, strategy, risk, readyMainnetAccount(200.0), emptyList(), ModuleRealizedStatsDto(), emptyMap(), now
+      )
+    )
     // Cooldown duplicate block
     assertNotNull(
-      SignalScannerEngine.validateSignalExecution(
-        sig, strategy, risk, emptyList(), emptyList(),
+      SignalScannerEngine.validateRealExecution(
+        sig, strategy, risk, readyMainnetAccount(200.0), emptyList(), ModuleRealizedStatsDto(),
         mapOf("BTCUSDT" to now - 60_000L), now
       )
     )
-
     // Open position duplicate block
-    val openPos = SignalPosition(
-      id = "p1", signalId = "s0", symbol = "BTCUSDT", side = "LONG",
-      mode = SignalExecutionMode.SIMULATION, entryPrice = 100.0, markPrice = 100.0,
-      quantity = 1.0, notionalUsdt = 100.0, leverage = 5, stopLoss = 96.0, takeProfit = 108.0,
-      openedAtMs = now - 5_000L
+    val openPos = ModulePositionDto(
+      id = "p1", module = "SIGNAL", symbol = "BTCUSDT", side = "LONG",
+      entryPrice = 100.0, quantity = 1.0, notionalUsdt = 100.0, leverage = 5
     )
-    assertNotNull(SignalScannerEngine.validateSignalExecution(sig, strategy, risk, listOf(openPos), emptyList(), emptyMap(), now))
-
-    // TP / SL / Hold checks
-    assertEquals("TP_HIT", SignalScannerEngine.evaluatePositionExit(openPos, 108.5))
-    assertEquals("SL_HIT", SignalScannerEngine.evaluatePositionExit(openPos, 95.5))
-    assertNull(SignalScannerEngine.evaluatePositionExit(openPos, 102.0))
+    assertNotNull(
+      SignalScannerEngine.validateRealExecution(
+        sig, strategy, risk, readyMainnetAccount(200.0), listOf(openPos), ModuleRealizedStatsDto(), emptyMap(), now
+      )
+    )
+    // Max open positions block
+    val twoOpen = listOf(openPos.copy(id = "p1", symbol = "ETHUSDT"), openPos.copy(id = "p2", symbol = "SOLUSDT"))
+    assertNotNull(
+      SignalScannerEngine.validateRealExecution(
+        sig, strategy, risk, readyMainnetAccount(200.0), twoOpen, ModuleRealizedStatsDto(), emptyMap(), now
+      )
+    )
+    // Insufficient margin block (100 / 5 = 20 > 10 free)
+    assertNotNull(
+      SignalScannerEngine.validateRealExecution(
+        sig, strategy, risk, readyMainnetAccount(10.0), emptyList(), ModuleRealizedStatsDto(), emptyMap(), now
+      )
+    )
+    // Daily loss block
+    assertNotNull(
+      SignalScannerEngine.validateRealExecution(
+        sig, strategy, risk, readyMainnetAccount(200.0), emptyList(),
+        ModuleRealizedStatsDto(todayRealizedPnlUsdt = -105.0), emptyMap(), now
+      )
+    )
+    // Unrealized PnL check
     assertEquals(4.0, SignalScannerEngine.computeUnrealizedPnl(openPos, 104.0), 0.001)
-
-    // Stats check
-    val hist = listOf(
-      SignalHistoryRecord("h1", "BTCUSDT", "LONG", SignalExecutionMode.SIMULATION, 100.0, 108.0, 1.0, 100.0, 5, 8.0, 40.0, "TP_HIT", now - 10_000L, now - 5_000L),
-      SignalHistoryRecord("h2", "ETHUSDT", "SHORT", SignalExecutionMode.SIMULATION, 100.0, 104.0, 1.0, 100.0, 5, -4.0, -20.0, "SL_HIT", now - 8_000L, now - 2_000L)
-    )
-    val stats = SignalScannerEngine.computeStats(hist, now)
-    assertEquals(2, stats.totalClosed)
-    assertEquals(50.0, stats.winRatePct, 0.01)
-    assertEquals(4.0, stats.netPnlUsdt, 0.01)
-    assertFalse(stats.profitFactor.isNaN())
   }
 }

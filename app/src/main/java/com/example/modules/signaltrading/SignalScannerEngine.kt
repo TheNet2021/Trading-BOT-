@@ -2,12 +2,13 @@ package com.example.modules.signaltrading
 
 import com.example.domain.CandleBar
 import com.example.domain.IndicatorSnapshot
+import com.example.modules.common.ModulePositionDto
+import com.example.modules.common.ModuleRealizedStatsDto
+import com.example.modules.common.ModulesAccountSummaryDto
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object SignalScannerEngine {
-
-  private const val DAY_MS = 86_400_000L
 
   fun evaluateSignal(
     symbol: String,
@@ -57,9 +58,7 @@ object SignalScannerEngine {
         } else if (snapshot.volumeRatio >= 1.35 && snapshot.macdHistogram < 0) {
           score -= 2.2; notes += "High-vol MACD-"
         }
-        if (snapshot.adx14 >= 22.0) {
-          score *= 1.15; notes += "ADX ${snapshot.adx14.roundToInt()}"
-        }
+        if (snapshot.adx14 >= 22.0) { score *= 1.15; notes += "ADX ${snapshot.adx14.roundToInt()}" }
         if (snapshot.bbPercentB > 0.85) { score += 1.0; notes += "Upper BB thrust" }
         if (snapshot.bbPercentB < 0.15) { score -= 1.0; notes += "Lower BB break" }
       }
@@ -79,11 +78,8 @@ object SignalScannerEngine {
         }
       }
       "RSI Reversal" -> {
-        if (snapshot.rsi14 <= 32.0) {
-          score += 3.0; notes += "Oversold RSI ${snapshot.rsi14.roundToInt()}"
-        } else if (snapshot.rsi14 >= 68.0) {
-          score -= 3.0; notes += "Overbought RSI ${snapshot.rsi14.roundToInt()}"
-        }
+        if (snapshot.rsi14 <= 32.0) { score += 3.0; notes += "Oversold RSI ${snapshot.rsi14.roundToInt()}" }
+        else if (snapshot.rsi14 >= 68.0) { score -= 3.0; notes += "Overbought RSI ${snapshot.rsi14.roundToInt()}" }
         if (snapshot.bbPercentB <= 0.1) { score += 1.5; notes += "Below lower BB" }
         if (snapshot.bbPercentB >= 0.9) { score -= 1.5; notes += "Above upper BB" }
         if (snapshot.recentSupport > 0.0 && abs(entry - snapshot.recentSupport) / entry < 0.008) {
@@ -94,7 +90,6 @@ object SignalScannerEngine {
         }
       }
       else -> {
-        // Balanced AI
         if (bullEma) { score += 2.3; notes += "EMA bull stack" }
         else if (bearEma) { score -= 2.3; notes += "EMA bear stack" }
         else if (snapshot.ema9 > snapshot.ema21) { score += 1.0; notes += "EMA9>21" }
@@ -112,12 +107,8 @@ object SignalScannerEngine {
         if (snapshot.vwap > 0.0) {
           if (entry > snapshot.vwap) score += 0.8 else score -= 0.8
         }
-        if (snapshot.volumeRatio >= 1.2) {
-          score *= 1.12; notes += "Vol ${"%.1f".format(snapshot.volumeRatio)}x"
-        }
-        if (snapshot.adx14 >= 20.0) {
-          score *= 1.1; notes += "ADX ${snapshot.adx14.roundToInt()}"
-        }
+        if (snapshot.volumeRatio >= 1.2) { score *= 1.12; notes += "Vol ${"%.1f".format(snapshot.volumeRatio)}x" }
+        if (snapshot.adx14 >= 20.0) { score *= 1.1; notes += "ADX ${snapshot.adx14.roundToInt()}" }
       }
     }
 
@@ -175,18 +166,21 @@ object SignalScannerEngine {
     )
   }
 
-  fun validateSignalExecution(
+  fun validateRealExecution(
     signal: MarketSignal,
     strategy: SignalStrategyConfig,
     risk: SignalRiskConfig,
-    openPositions: List<SignalPosition>,
-    history: List<SignalHistoryRecord>,
+    account: ModulesAccountSummaryDto,
+    openPositions: List<ModulePositionDto>,
+    stats: ModuleRealizedStatsDto,
     lastSymbolEntryAtMs: Map<String, Long>,
     nowMs: Long
   ): String? {
-    if (signal.action == SignalAction.HOLD) {
-      return "HOLD signals cannot be executed."
-    }
+    if (signal.action == SignalAction.HOLD) return "HOLD signals cannot be executed."
+    if (!account.connected) return account.blockerReason ?: "Connect Binance Mainnet API keys on backend first."
+    if (!account.isMainnet) return "Real-money Signal Trading requires Binance MAINNET keys (current: ${account.environment})."
+    if (!account.withdrawalsDisabled) return "Safety lock: disable Withdrawal permission on your Binance API key."
+    if (!account.futuresEnabled) return account.blockerReason ?: "USD-M Futures permission is disabled on this Binance API key."
     if (signal.entryPrice <= 0.0 || signal.stopLoss <= 0.0 || signal.takeProfit <= 0.0) {
       return "Signal is missing valid Entry/SL/TP prices."
     }
@@ -196,17 +190,12 @@ object SignalScannerEngine {
     if (signal.riskRewardRatio < strategy.minRiskReward) {
       return "R:R ${"%.2f".format(signal.riskRewardRatio)} is below minimum ${"%.2f".format(strategy.minRiskReward)}."
     }
-    if (risk.orderNotionalUsdt <= 0.0 || !risk.orderNotionalUsdt.isFinite()) {
-      return "Order notional must be greater than $0."
+    if (risk.orderNotionalUsdt < 5.0 || risk.orderNotionalUsdt > risk.maxTradeAmountUsdt) {
+      return "Order notional must be between $5.00 and $${"%.2f".format(risk.maxTradeAmountUsdt)}."
     }
-    if (strategy.executionMode == SignalExecutionMode.SIMULATION) {
-      val requiredMargin = risk.orderNotionalUsdt / risk.leverage.coerceAtLeast(1)
-      val usedMargin = openPositions
-        .filter { it.mode == SignalExecutionMode.SIMULATION }
-        .sumOf { it.notionalUsdt / it.leverage.coerceAtLeast(1) }
-      if (usedMargin + requiredMargin > risk.virtualBalanceUsdt) {
-        return "Insufficient Signal Trading virtual margin ($${"%.2f".format((risk.virtualBalanceUsdt - usedMargin).coerceAtLeast(0.0))} free)."
-      }
+    val requiredMargin = risk.orderNotionalUsdt / risk.leverage.coerceAtLeast(1)
+    if (requiredMargin > account.availableUsdt) {
+      return "Insufficient real Binance USDT available margin ($${"%.2f".format(account.availableUsdt)} free, need $${"%.2f".format(requiredMargin)})."
     }
     if (openPositions.size >= risk.maxOpenPositions) {
       return "Max open Signal positions reached (${risk.maxOpenPositions})."
@@ -214,72 +203,23 @@ object SignalScannerEngine {
     if (openPositions.any { it.symbol.equals(signal.symbol, ignoreCase = true) }) {
       return "Duplicate blocked: ${signal.symbol} already has an open Signal position."
     }
-    val cooldownMs = risk.duplicateCooldownMinutes.coerceAtLeast(0) * 60_000L
-    val prevAt = lastSymbolEntryAtMs[signal.symbol.uppercase()] ?: 0L
-    if (cooldownMs > 0L && prevAt > 0L && nowMs - prevAt < cooldownMs) {
-      return "Duplicate cooldown active for ${signal.symbol} (${risk.duplicateCooldownMinutes}m)."
+    val cooldownMs = risk.duplicateCooldownSeconds.coerceAtLeast(0) * 1000L
+    val prev = lastSymbolEntryAtMs[signal.symbol.uppercase()] ?: 0L
+    if (cooldownMs > 0L && prev > 0L && nowMs - prev < cooldownMs) {
+      return "Cooldown active for ${signal.symbol} (${risk.duplicateCooldownSeconds}s)."
     }
-    val todayPnl = computeTodayPnl(history, nowMs)
-    if (risk.maxDailyLossUsdt > 0.0 && todayPnl <= -risk.maxDailyLossUsdt) {
-      return "Signal Trading daily loss limit reached ($${"%.2f".format(todayPnl)})."
+    if (risk.maxDailyLossUsdt > 0.0 && stats.todayRealizedPnlUsdt <= -risk.maxDailyLossUsdt) {
+      return "Daily loss limit reached ($${"%.2f".format(stats.todayRealizedPnlUsdt)}). Signal execution paused."
     }
     return null
   }
 
-  fun evaluatePositionExit(position: SignalPosition, markPrice: Double): String? {
-    if (markPrice <= 0.0 || !markPrice.isFinite()) return null
-    return if (position.side.equals("LONG", ignoreCase = true)) {
-      when {
-        position.takeProfit > 0.0 && markPrice >= position.takeProfit -> "TP_HIT"
-        position.stopLoss > 0.0 && markPrice <= position.stopLoss -> "SL_HIT"
-        else -> null
-      }
+  fun computeUnrealizedPnl(pos: ModulePositionDto, markPrice: Double): Double {
+    if (markPrice <= 0.0 || pos.entryPrice <= 0.0 || pos.quantity <= 0.0) return pos.lastUnrealizedPnlUsdt
+    return if (pos.side.equals("LONG", ignoreCase = true)) {
+      (markPrice - pos.entryPrice) * pos.quantity
     } else {
-      when {
-        position.takeProfit > 0.0 && markPrice <= position.takeProfit -> "TP_HIT"
-        position.stopLoss > 0.0 && markPrice >= position.stopLoss -> "SL_HIT"
-        else -> null
-      }
+      (pos.entryPrice - markPrice) * pos.quantity
     }
-  }
-
-  fun computeUnrealizedPnl(position: SignalPosition, markPrice: Double): Double {
-    if (markPrice <= 0.0 || position.entryPrice <= 0.0 || position.quantity <= 0.0) return 0.0
-    return if (position.side.equals("LONG", ignoreCase = true)) {
-      (markPrice - position.entryPrice) * position.quantity
-    } else {
-      (position.entryPrice - markPrice) * position.quantity
-    }
-  }
-
-  fun computeTodayPnl(history: List<SignalHistoryRecord>, nowMs: Long): Double {
-    val startOfWindow = nowMs - DAY_MS
-    return history.filter { it.closedAtMs >= startOfWindow }.sumOf { it.netPnlUsdt }
-  }
-
-  fun computeStats(history: List<SignalHistoryRecord>, nowMs: Long = System.currentTimeMillis()): SignalTradingStats {
-    if (history.isEmpty()) return SignalTradingStats()
-    val wins = history.count { it.netPnlUsdt > 0.0 }
-    val losses = history.count { it.netPnlUsdt <= 0.0 }
-    val winRate = (wins.toDouble() / history.size.toDouble()) * 100.0
-    val netPnl = history.sumOf { it.netPnlUsdt }
-    val grossWin = history.filter { it.netPnlUsdt > 0.0 }.sumOf { it.netPnlUsdt }
-    val grossLoss = abs(history.filter { it.netPnlUsdt < 0.0 }.sumOf { it.netPnlUsdt })
-    val pf = when {
-      grossLoss > 0.0 -> grossWin / grossLoss
-      grossWin > 0.0 -> grossWin
-      else -> 0.0
-    }
-    val avgRoe = history.map { it.roePct }.average()
-    return SignalTradingStats(
-      totalClosed = history.size,
-      wins = wins,
-      losses = losses,
-      winRatePct = winRate,
-      netPnlUsdt = netPnl,
-      profitFactor = pf,
-      avgRoePct = avgRoe,
-      todayPnlUsdt = computeTodayPnl(history, nowMs)
-    )
   }
 }

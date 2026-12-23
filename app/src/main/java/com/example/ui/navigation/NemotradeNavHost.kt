@@ -136,6 +136,7 @@ import com.example.ui.screens.settings.SettingsScreen
 import com.example.ui.screens.strategies.AiDecisionLogsScreen
 import com.example.ui.screens.strategies.StrategiesScreen
 import com.example.ui.screens.strategies.TradingHistoryScreen
+import com.example.modules.common.RealModulesBackendClient
 import com.example.modules.quicktrading.QuickTradingScreen
 import com.example.modules.quicktrading.QuickTradingStore
 import com.example.modules.quicktrading.QuickTradingViewModel
@@ -239,6 +240,7 @@ fun AppRoot() {
             QuickTradingViewModel(
               marketRepo = MarketDataRepository(db.tickerDao()),
               store = QuickTradingStore(app, activeUid),
+              backendClient = RealModulesBackendClient(AppPreferencesStore(app), activeUid),
               notificationDispatcher = TradeNotificationDispatcher(app)
             )
           }
@@ -253,9 +255,8 @@ fun AppRoot() {
             SignalTradingViewModel(
               marketRepo = MarketDataRepository(db.tickerDao()),
               store = SignalTradingStore(app, activeUid),
-              notificationDispatcher = TradeNotificationDispatcher(app),
-              secureBinanceVault = SecureBinanceVault(app),
-              currentUserId = activeUid
+              backendClient = RealModulesBackendClient(AppPreferencesStore(app), activeUid),
+              notificationDispatcher = TradeNotificationDispatcher(app)
             )
           }
         }
@@ -683,7 +684,8 @@ private fun AuthenticatedAppShell(
                           )
                           QuickTradingScreen(
                             viewModel = quickVm,
-                            onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } }
+                            onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } },
+                            onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
                           )
                         }
                       }
@@ -698,7 +700,8 @@ private fun AuthenticatedAppShell(
                           )
                           SignalTradingScreen(
                             viewModel = signalVm,
-                            onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } }
+                            onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } },
+                            onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
                           )
                         }
                       }
@@ -1268,7 +1271,7 @@ private fun PremiumDrawerContent(
       // Navigation items
       val drawerItems = listOf(
         "Trading Center" to "trading_center",
-        "AI Quick Trading (SIM)" to "quick_trading",
+        "AI Quick Trading" to "quick_trading",
         "AI Signal Trading" to "signal_trading",
         strings.screenBinanceConnection to "binance",
         strings.screenAiAgentConfig to "ai_config",
@@ -1328,7 +1331,7 @@ private fun TradingCenterMiniSwitcher(
 ) {
   val tabs = listOf(
     Triple("trade", "Main", ElectricPurple),
-    Triple("quick_trading", "Quick SIM", WarningAmber),
+    Triple("quick_trading", "Quick Live", WarningAmber),
     Triple("signal_trading", "Signals", ElectricBlue)
   )
   Row(

@@ -102,7 +102,7 @@ fun ControlHubScreen(
 ) {
   val items = listOf(
     Triple("trading_center", "Trading Center", Icons.Default.CandlestickChart),
-    Triple("quick_trading", "AI Quick Trading (SIM)", Icons.Default.Bolt),
+    Triple("quick_trading", "AI Quick Trading", Icons.Default.Bolt),
     Triple("signal_trading", "AI Signal Trading", Icons.Default.Radar),
     Triple("performance", strings.screenAiPerformance, Icons.Default.Analytics),
     Triple("strategies", strings.screenStrategies, Icons.AutoMirrored.Filled.TrendingUp),

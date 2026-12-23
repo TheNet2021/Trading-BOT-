@@ -2,6 +2,11 @@ package com.example.modules.quicktrading
 
 import com.example.domain.CandleBar
 import com.example.domain.IndicatorSnapshot
+import com.example.modules.common.ModuleAuditEntryDto
+import com.example.modules.common.ModuleClosedTradeDto
+import com.example.modules.common.ModulePositionDto
+import com.example.modules.common.ModuleRealizedStatsDto
+import com.example.modules.common.ModulesAccountSummaryDto
 
 enum class QuickTradeDuration(val minutes: Int, val durationMs: Long, val label: String) {
   ONE_MIN(1, 60_000L, "1m"),
@@ -21,52 +26,9 @@ enum class QuickDirection {
   NEUTRAL
 }
 
-enum class QuickTradeStatus {
-  ACTIVE,
-  WON,
-  LOST,
-  TIE
-}
-
 enum class QuickExecutionMode(val badge: String) {
-  SIMULATION("SIMULATION")
+  BINANCE_MAINNET("MAINNET LIVE")
 }
-
-data class QuickTradeRecord(
-  val id: String,
-  val symbol: String,
-  val direction: QuickDirection,
-  val duration: QuickTradeDuration,
-  val stakeUsdt: Double,
-  val payoutRate: Double,
-  val entryPrice: Double,
-  val exitPrice: Double? = null,
-  val openedAtMs: Long,
-  val expiresAtMs: Long,
-  val closedAtMs: Long? = null,
-  val status: QuickTradeStatus = QuickTradeStatus.ACTIVE,
-  val pnlUsdt: Double = 0.0,
-  val source: String = "MANUAL",
-  val mode: QuickExecutionMode = QuickExecutionMode.SIMULATION,
-  val aiConfidence: Int = 0,
-  val aiRationale: String = ""
-)
-
-data class QuickTradingConfig(
-  val balanceUsdt: Double = 1000.0,
-  val defaultStakeUsdt: Double = 25.0,
-  val payoutRate: Double = 0.85,
-  val defaultDuration: QuickTradeDuration = QuickTradeDuration.ONE_MIN,
-  val selectedSymbol: String = "BTCUSDT",
-  val autoTradeEnabled: Boolean = false,
-  val minAutoConfidence: Int = 74,
-  val maxConcurrentTrades: Int = 3,
-  val maxStakePerTradeUsdt: Double = 250.0,
-  val maxDailyLossUsdt: Double = 200.0,
-  val cooldownSeconds: Int = 20,
-  val notificationsEnabled: Boolean = true,
-  val favoritePairs: List<String> = DEFAULT_QUICK_PAIRS
-)
 
 val DEFAULT_QUICK_PAIRS = listOf(
   "BTCUSDT",
@@ -77,6 +39,20 @@ val DEFAULT_QUICK_PAIRS = listOf(
   "DOGEUSDT",
   "ADAUSDT",
   "AVAXUSDT"
+)
+
+data class QuickTradingConfig(
+  val defaultAmountUsdt: Double = 25.0,
+  val leverage: Int = 5,
+  val defaultDuration: QuickTradeDuration = QuickTradeDuration.ONE_MIN,
+  val selectedSymbol: String = "BTCUSDT",
+  val autoTradeEnabled: Boolean = false,
+  val minAutoConfidence: Int = 78,
+  val maxTradeAmountUsdt: Double = 100.0,
+  val maxDailyLossUsdt: Double = 100.0,
+  val cooldownSeconds: Int = 25,
+  val notificationsEnabled: Boolean = true,
+  val favoritePairs: List<String> = DEFAULT_QUICK_PAIRS
 )
 
 data class QuickMarketSignal(
@@ -95,37 +71,27 @@ data class QuickMarketSignal(
   val computedAtMs: Long
 )
 
-data class QuickTradingStats(
-  val totalTrades: Int = 0,
-  val wins: Int = 0,
-  val losses: Int = 0,
-  val ties: Int = 0,
-  val winRatePct: Double = 0.0,
-  val netPnlUsdt: Double = 0.0,
-  val bestTradeUsdt: Double = 0.0,
-  val worstTradeUsdt: Double = 0.0,
-  val currentStreak: Int = 0,
-  val maxWinStreak: Int = 0,
-  val profitFactor: Double = 0.0,
-  val todayPnlUsdt: Double = 0.0
-)
-
 data class QuickTradingUiState(
+  val executionMode: QuickExecutionMode = QuickExecutionMode.BINANCE_MAINNET,
   val config: QuickTradingConfig = QuickTradingConfig(),
-  val activeTrades: List<QuickTradeRecord> = emptyList(),
-  val history: List<QuickTradeRecord> = emptyList(),
+  val account: ModulesAccountSummaryDto = ModulesAccountSummaryDto(),
+  val activePosition: ModulePositionDto? = null,
+  val history: List<ModuleClosedTradeDto> = emptyList(),
+  val auditLog: List<ModuleAuditEntryDto> = emptyList(),
+  val stats: ModuleRealizedStatsDto = ModuleRealizedStatsDto(),
   val livePrices: Map<String, Double> = emptyMap(),
   val liveChangePct: Map<String, Double> = emptyMap(),
   val candles: List<CandleBar> = emptyList(),
   val indicatorSnapshot: IndicatorSnapshot? = null,
   val aiSignal: QuickMarketSignal? = null,
-  val stats: QuickTradingStats = QuickTradingStats(),
   val nowMs: Long = System.currentTimeMillis(),
   val isLoadingChart: Boolean = false,
-  val isAnalyzing: Boolean = false,
+  val isLoadingAccount: Boolean = false,
+  val isSubmittingOrder: Boolean = false,
+  val isClosingPosition: Boolean = false,
   val lastFeedSyncMs: Long = 0L,
   val lastAutoTradeAtMs: Long = 0L,
-  val brokerAvailable: Boolean = false,
+  val accountError: String? = null,
   val bannerMessage: String? = null,
   val errorMessage: String? = null
 )

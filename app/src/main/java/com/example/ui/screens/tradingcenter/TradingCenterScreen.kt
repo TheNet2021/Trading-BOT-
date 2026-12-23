@@ -119,22 +119,24 @@ fun TradingCenterScreen(
       )
     }
 
-    // 2. AI Quick Trading (New — Simulation Mode)
+    // 2. AI Quick Trading (New — Real Binance Mainnet Timed Futures)
     item {
+      val qAcc = quickState.account
+      val qReady = qAcc.connected && qAcc.isMainnet && qAcc.futuresEnabled && qAcc.withdrawalsDisabled
       TradingModuleCard(
         title = "AI Quick Trading",
-        subtitle = "Quotex-inspired 1m / 2m / 5m UP & DOWN module with live candles, AI direction gauge, and countdown settlement.",
+        subtitle = "Real timed 1m / 2m / 5m LONG & SHORT USD-M Futures positions on Binance Mainnet with live candles, AI direction analysis, and expiry auto-close.",
         icon = Icons.Default.Bolt,
-        accentColor = WarningAmber,
+        accentColor = if (qReady) ProfitEmerald else WarningAmber,
         badges = listOf(
-          "NEW" to CyanGlow,
-          "SIMULATION MODE" to WarningAmber,
+          "BINANCE MAINNET" to if (qReady) ProfitEmerald else WarningAmber,
+          "TIMED FUTURES" to CyanGlow,
           (if (quickState.config.autoTradeEnabled) "AUTO ON" else "MANUAL") to if (quickState.config.autoTradeEnabled) ProfitEmerald else TextMuted
         ),
         metrics = listOf(
-          "Virtual Balance" to "$${"%.2f".format(quickState.config.balanceUsdt)}",
-          "Active / Win Rate" to "${quickState.activeTrades.size} active • ${"%.1f".format(quickState.stats.winRatePct)}%",
-          "Net Sim PnL" to "${if (quickState.stats.netPnlUsdt >= 0) "+" else ""}$${"%.2f".format(quickState.stats.netPnlUsdt)}"
+          "Available USDT (Real)" to if (qAcc.connected) "$${"%.2f".format(qAcc.availableUsdt)}" else "Not Connected",
+          "Active (Max 1) / Win Rate" to "${if (quickState.activePosition != null) "1/1" else "0/1"} • ${"%.1f".format(quickState.stats.winRatePct)}%",
+          "Net Realized (After Fees)" to "${if (quickState.stats.netProfitAfterFeesUsdt >= 0) "+" else ""}$${"%.2f".format(quickState.stats.netProfitAfterFeesUsdt)}"
         ),
         actionLabel = "Open AI Quick Trading",
         testTag = "trading_center_open_quick",
@@ -142,24 +144,24 @@ fun TradingCenterScreen(
       )
     }
 
-    // 3. AI Signal Trading (New — Fast Scanner + Optional Binance Read-Only Execution)
+    // 3. AI Signal Trading (New — Real Binance Mainnet Scanner & Execution)
     item {
-      val sigMode = signalState.strategyConfig.executionMode
-      val sigModeColor = if (sigMode.isRealBinance) CyanGlow else WarningAmber
+      val sAcc = signalState.account
+      val sReady = sAcc.connected && sAcc.isMainnet && sAcc.futuresEnabled && sAcc.withdrawalsDisabled
       TradingModuleCard(
         title = "AI Signal Trading",
-        subtitle = "Independent multi-pair scanner with BUY/SELL alerts, Entry/SL/TP targets, live position tracking & optional Binance execution.",
+        subtitle = "Independent multi-pair scanner with BUY/SELL alerts, verified Binance SL/TP orders, continuous monitoring & exact realized PnL.",
         icon = Icons.Default.Radar,
-        accentColor = CyanGlow,
+        accentColor = if (sReady) CyanGlow else WarningAmber,
         badges = listOf(
-          "NEW" to ElectricPurple,
-          sigMode.badge to sigModeColor,
-          signalState.strategyConfig.timeframe.label.uppercase() to CyanGlow
+          "BINANCE MAINNET" to if (sReady) ProfitEmerald else WarningAmber,
+          signalState.strategyConfig.timeframe.label.uppercase() to CyanGlow,
+          (if (signalState.strategyConfig.autoTradeEnabled) "AUTO ON" else "MANUAL") to if (signalState.strategyConfig.autoTradeEnabled) ProfitEmerald else TextMuted
         ),
         metrics = listOf(
-          "Active Signals" to "$activeSignalsCount actionable (${signalState.scannedPairsCount} scanned)",
-          "Open Positions" to "${signalState.openPositions.size}/${signalState.riskConfig.maxOpenPositions}",
-          "Sim Balance / Win Rate" to "$${"%.0f".format(signalState.riskConfig.virtualBalanceUsdt)} • ${"%.1f".format(signalState.stats.winRatePct)}%"
+          "Available USDT (Real)" to if (sAcc.connected) "$${"%.2f".format(sAcc.availableUsdt)}" else "Not Connected",
+          "Signals / Open Pos" to "$activeSignalsCount actionable • ${signalState.openPositions.size}/${signalState.riskConfig.maxOpenPositions}",
+          "Net Realized / Win Rate" to "${if (signalState.stats.netProfitAfterFeesUsdt >= 0) "+" else ""}$${"%.2f".format(signalState.stats.netProfitAfterFeesUsdt)} • ${"%.1f".format(signalState.stats.winRatePct)}%"
         ),
         actionLabel = "Open AI Signal Trading",
         testTag = "trading_center_open_signal",
@@ -167,7 +169,7 @@ fun TradingCenterScreen(
       )
     }
 
-    // Isolation guarantee notice
+    // Real-money safety & isolation guarantee notice
     item {
       TerminalCard(
         containerColor = ObsidianSurface,
@@ -178,9 +180,9 @@ fun TradingCenterScreen(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-          Icon(Icons.Default.Shield, contentDescription = null, tint = ProfitEmerald, modifier = Modifier.size(20.dp))
+          Icon(Icons.Default.Shield, contentDescription = "Security and isolation", tint = ProfitEmerald, modifier = Modifier.size(20.dp))
           Text(
-            text = "Simulation trades are always labeled SIMULATION and never represented as real exchange fills. Balances, settings, and histories are stored separately for each module.",
+            text = "All authenticated orders route through your secure backend with Binance Mainnet keys (withdrawals disabled). Quick Trading uses timed USD-M Futures LONG/SHORT positions (not binary options). Positions, trade histories, and risk limits are tracked separately per module.",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary
           )

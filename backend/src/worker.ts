@@ -30,6 +30,18 @@ import { IsolateRateLimiter, linkAbortSignals, mapWithConcurrency } from "./rate
 import { DeterministicRiskEngine } from "./riskEngine";
 import { FreePlanStorageVault } from "./storageVault";
 import {
+  ackModuleNotifications,
+  closeQuickLivePosition,
+  closeSignalLivePosition,
+  computeModuleStats,
+  fetchRealModulesAccountSummary,
+  monitorAllModulesForUser,
+  openQuickLivePosition,
+  openSignalLivePosition,
+  syncModuleWithBinance,
+  updateModuleRiskConfig,
+} from "./modulesService";
+import {
   buildTechnicalSnapshot,
   evaluateKeepTrackingAdjustment,
   OHLCVCandle,
@@ -3851,6 +3863,134 @@ export default {
         return jsonResponse(request, env, 200, report);
       }
 
+      // --- Real-Money Independent Modules (AI Quick Trading & AI Signal Trading) ---
+      if (method === "GET" && path === "/api/v1/modules/account") {
+        const summary = await fetchRealModulesAccountSummary(uid, vault, binanceClient);
+        return jsonResponse(request, env, 200, summary);
+      }
+
+      if (method === "GET" && path === "/api/v1/modules/state") {
+        const quickState = await vault.getModuleState(uid, "QUICK");
+        const signalState = await vault.getModuleState(uid, "SIGNAL");
+        return jsonResponse(request, env, 200, {
+          quick: { ...quickState, stats: computeModuleStats(quickState.closedTrades) },
+          signal: { ...signalState, stats: computeModuleStats(signalState.closedTrades) },
+          syncedAtMs: Date.now(),
+        });
+      }
+
+      if (method === "POST" && path === "/api/v1/modules/notifications/ack") {
+        const body = await readJsonBody(request);
+        const mod = String(body.module || "QUICK").toUpperCase() === "SIGNAL" ? "SIGNAL" : "QUICK";
+        const ids = Array.isArray(body.ids) ? body.ids.map((x: unknown) => String(x)) : undefined;
+        const updated = await ackModuleNotifications(uid, mod, vault, ids);
+        return jsonResponse(request, env, 200, { ...updated, stats: computeModuleStats(updated.closedTrades) });
+      }
+
+      if (method === "POST" && path === "/api/v1/modules/quick/config") {
+        const body = await readJsonBody(request);
+        const updated = await updateModuleRiskConfig(uid, "QUICK", vault, {
+          maxTradeAmountUsdt: body.maxTradeAmountUsdt !== undefined ? Number(body.maxTradeAmountUsdt) : undefined,
+          maxDailyLossUsdt: body.maxDailyLossUsdt !== undefined ? Number(body.maxDailyLossUsdt) : undefined,
+          leverage: body.leverage !== undefined ? Number(body.leverage) : undefined,
+          marginType: body.marginType === "CROSSED" ? "CROSSED" : "ISOLATED",
+          cooldownSeconds: body.cooldownSeconds !== undefined ? Number(body.cooldownSeconds) : undefined,
+        });
+        return jsonResponse(request, env, 200, { ...updated, stats: computeModuleStats(updated.closedTrades) });
+      }
+
+      if (method === "POST" && path === "/api/v1/modules/quick/open") {
+        const body = await readJsonBody(request);
+        const res = await openQuickLivePosition(uid, vault, binanceClient, {
+          symbol: String(body.symbol || ""),
+          direction: String(body.direction || "UP").toUpperCase() === "DOWN" ? "DOWN" : "UP",
+          amountUsdt: Number(body.amountUsdt || 0),
+          durationMinutes: Number(body.durationMinutes || 1),
+          leverage: body.leverage !== undefined ? Number(body.leverage) : undefined,
+          entryReason: typeof body.entryReason === "string" ? body.entryReason : undefined,
+          aiConfidence: body.aiConfidence !== undefined ? Number(body.aiConfidence) : undefined,
+          clientOrderId: typeof body.clientOrderId === "string" ? body.clientOrderId : undefined,
+        });
+        return jsonResponse(request, env, 200, {
+          position: res.position,
+          state: { ...res.state, stats: computeModuleStats(res.state.closedTrades) },
+        });
+      }
+
+      if (method === "POST" && path === "/api/v1/modules/quick/close") {
+        const body = await readJsonBody(request);
+        const res = await closeQuickLivePosition(
+          uid,
+          vault,
+          binanceClient,
+          typeof body.positionId === "string" ? body.positionId : undefined,
+          typeof body.reason === "string" ? body.reason : "Manual Close"
+        );
+        return jsonResponse(request, env, 200, {
+          closedTrade: res.closedTrade,
+          state: { ...res.state, stats: computeModuleStats(res.state.closedTrades) },
+        });
+      }
+
+      if (method === "POST" && path === "/api/v1/modules/quick/sync") {
+        const state = await syncModuleWithBinance(uid, "QUICK", vault, binanceClient);
+        return jsonResponse(request, env, 200, { ...state, stats: computeModuleStats(state.closedTrades) });
+      }
+
+      if (method === "POST" && path === "/api/v1/modules/signal/config") {
+        const body = await readJsonBody(request);
+        const updated = await updateModuleRiskConfig(uid, "SIGNAL", vault, {
+          maxTradeAmountUsdt: body.maxTradeAmountUsdt !== undefined ? Number(body.maxTradeAmountUsdt) : undefined,
+          maxDailyLossUsdt: body.maxDailyLossUsdt !== undefined ? Number(body.maxDailyLossUsdt) : undefined,
+          leverage: body.leverage !== undefined ? Number(body.leverage) : undefined,
+          marginType: body.marginType === "CROSSED" ? "CROSSED" : "ISOLATED",
+          maxOpenPositions: body.maxOpenPositions !== undefined ? Number(body.maxOpenPositions) : undefined,
+          cooldownSeconds: body.cooldownSeconds !== undefined ? Number(body.cooldownSeconds) : undefined,
+        });
+        return jsonResponse(request, env, 200, { ...updated, stats: computeModuleStats(updated.closedTrades) });
+      }
+
+      if (method === "POST" && path === "/api/v1/modules/signal/open") {
+        const body = await readJsonBody(request);
+        const res = await openSignalLivePosition(uid, vault, binanceClient, {
+          symbol: String(body.symbol || ""),
+          side: String(body.side || "LONG").toUpperCase() === "SHORT" ? "SHORT" : "LONG",
+          amountUsdt: Number(body.amountUsdt || 0),
+          leverage: body.leverage !== undefined ? Number(body.leverage) : undefined,
+          stopLoss: Number(body.stopLoss || 0),
+          takeProfit: Number(body.takeProfit || 0),
+          entryReason: typeof body.entryReason === "string" ? body.entryReason : undefined,
+          aiConfidence: body.aiConfidence !== undefined ? Number(body.aiConfidence) : undefined,
+          clientOrderId: typeof body.clientOrderId === "string" ? body.clientOrderId : undefined,
+        });
+        return jsonResponse(request, env, 200, {
+          position: res.position,
+          state: { ...res.state, stats: computeModuleStats(res.state.closedTrades) },
+        });
+      }
+
+      if (method === "POST" && path === "/api/v1/modules/signal/close") {
+        const body = await readJsonBody(request);
+        const posId = String(body.positionId || "").trim();
+        if (!posId) return jsonResponse(request, env, 400, { error: "positionId is required." });
+        const res = await closeSignalLivePosition(
+          uid,
+          vault,
+          binanceClient,
+          posId,
+          typeof body.reason === "string" ? body.reason : "Manual Close"
+        );
+        return jsonResponse(request, env, 200, {
+          closedTrade: res.closedTrade,
+          state: { ...res.state, stats: computeModuleStats(res.state.closedTrades) },
+        });
+      }
+
+      if (method === "POST" && path === "/api/v1/modules/signal/sync") {
+        const state = await syncModuleWithBinance(uid, "SIGNAL", vault, binanceClient);
+        return jsonResponse(request, env, 200, { ...state, stats: computeModuleStats(state.closedTrades) });
+      }
+
       return jsonResponse(request, env, 404, { error: `Route not found: ${method} ${path}` });
     } catch (err) {
       const info = extractBinanceErrorDetails(err);
@@ -3889,12 +4029,16 @@ export default {
 
   async scheduled(_event: ScheduledEventLike, env: WorkerEnv, ctx: ExecutionContextLike): Promise<void> {
     const vault = new FreePlanStorageVault(env);
+    const binanceClient = new BinanceFuturesClient();
     ctx.waitUntil(
       (async () => {
         const users = await vault.listRegisteredUsers();
         for (const uid of users.slice(0, 10)) {
           await runScheduledUserCycle(uid, env, vault).catch(() => {
             // Isolate per-user cron failures
+          });
+          await monitorAllModulesForUser(uid, vault, binanceClient).catch(() => {
+            // Isolate independent Quick/Signal module monitoring failures
           });
         }
       })()

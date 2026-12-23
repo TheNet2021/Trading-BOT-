@@ -5,6 +5,11 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.repository.MarketDataRepository
 import com.example.domain.TechnicalIndicators
 import com.example.domain.formatCryptoPrice
+import com.example.modules.common.ModuleNotificationDto
+import com.example.modules.common.ModuleStateDto
+import com.example.modules.common.OpenQuickModuleRequest
+import com.example.modules.common.RealModulesBackendClient
+import com.example.modules.common.UpdateModuleConfigRequest
 import com.example.ui.notifications.TradeNotificationDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -21,30 +26,25 @@ import java.util.UUID
 class QuickTradingViewModel(
   private val marketRepo: MarketDataRepository,
   private val store: QuickTradingStore,
+  private val backendClient: RealModulesBackendClient,
   private val notificationDispatcher: TradeNotificationDispatcher
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(QuickTradingUiState())
   val uiState: StateFlow<QuickTradingUiState> = _uiState.asStateFlow()
 
-  init {
-    val config = store.loadConfig()
-    val active = store.loadActiveTrades()
-    val history = store.loadHistory()
-    val stats = QuickTradingEngine.computeStats(history)
-    _uiState.update {
-      it.copy(
-        config = config,
-        activeTrades = active,
-        history = history,
-        stats = stats,
-        nowMs = System.currentTimeMillis()
-      )
-    }
+  private val dispatchedNotifIds = mutableSetOf<String>()
+  private var closeAttemptedForPosId: String? = null
+  private var lastOpportunityNotifAtMs = 0L
 
-    startCountdownAndSettlementLoop()
+  init {
+    val cfg = store.loadConfig()
+    _uiState.update { it.copy(config = cfg, nowMs = System.currentTimeMillis()) }
+
+    startCountdownAndAutoExpiryLoop()
     startTickerLoop()
     startKlineLoop()
+    startBackendSyncLoop()
     observeLiveStreamTicks()
   }
 
@@ -62,9 +62,18 @@ class QuickTradingViewModel(
         }
         if (priceUpdates.isNotEmpty()) {
           _uiState.update { cur ->
+            val merged = cur.livePrices + priceUpdates
+            val updatedPos = cur.activePosition?.let { pos ->
+              val mark = merged[pos.symbol] ?: pos.lastMarkPrice
+              pos.copy(
+                lastMarkPrice = mark,
+                lastUnrealizedPnlUsdt = QuickTradingEngine.computeUnrealizedPnl(pos, mark)
+              )
+            }
             cur.copy(
-              livePrices = cur.livePrices + priceUpdates,
+              livePrices = merged,
               liveChangePct = cur.liveChangePct + pctUpdates,
+              activePosition = updatedPos,
               lastFeedSyncMs = System.currentTimeMillis()
             )
           }
@@ -85,9 +94,18 @@ class QuickTradingViewModel(
             val pMap = entities.filter { it.lastPrice > 0.0 }.associate { it.symbol to it.lastPrice }
             val cMap = entities.associate { it.symbol to it.priceChangePercent }
             _uiState.update { cur ->
+              val merged = cur.livePrices + pMap
+              val updatedPos = cur.activePosition?.let { pos ->
+                val mark = merged[pos.symbol] ?: pos.lastMarkPrice
+                pos.copy(
+                  lastMarkPrice = mark,
+                  lastUnrealizedPnlUsdt = QuickTradingEngine.computeUnrealizedPnl(pos, mark)
+                )
+              }
               cur.copy(
-                livePrices = cur.livePrices + pMap,
+                livePrices = merged,
                 liveChangePct = cur.liveChangePct + cMap,
+                activePosition = updatedPos,
                 lastFeedSyncMs = System.currentTimeMillis(),
                 errorMessage = null
               )
@@ -96,7 +114,7 @@ class QuickTradingViewModel(
         } catch (e: CancellationException) {
           throw e
         } catch (e: Exception) {
-          _uiState.update { it.copy(errorMessage = "Quick feed sync warning: ${e.message ?: "network error"}") }
+          _uiState.update { it.copy(errorMessage = "Market feed warning: ${e.message ?: "network error"}") }
         }
         delay(3_000L)
       }
@@ -112,14 +130,105 @@ class QuickTradingViewModel(
     }
   }
 
-  private fun startCountdownAndSettlementLoop() {
+  private fun startBackendSyncLoop() {
+    viewModelScope.launch {
+      refreshAccountAndState()
+      while (isActive) {
+        delay(10_000L)
+        refreshAccountAndState(silent = true)
+      }
+    }
+  }
+
+  private fun startCountdownAndAutoExpiryLoop() {
     viewModelScope.launch {
       while (isActive) {
         val now = System.currentTimeMillis()
-        settleExpiredTradesIfNeeded(now)
         _uiState.update { it.copy(nowMs = now) }
+        val active = _uiState.value.activePosition
+        if (active != null && active.expiresAtMs != null && now >= active.expiresAtMs) {
+          if (closeAttemptedForPosId != active.id && !_uiState.value.isClosingPosition) {
+            closeAttemptedForPosId = active.id
+            closeActivePosition(reason = "Timer Expired (${active.durationMinutes ?: 1}m)")
+          }
+        }
         delay(1_000L)
       }
+    }
+  }
+
+  fun refreshAllNow() {
+    viewModelScope.launch {
+      refreshAccountAndState(silent = false)
+      refreshSelectedChartInternal(showSpinner = true)
+    }
+  }
+
+  private suspend fun refreshAccountAndState(silent: Boolean = false) {
+    if (!silent) _uiState.update { it.copy(isLoadingAccount = true) }
+    val accRes = withContext(Dispatchers.IO) { backendClient.fetchAccount() }
+    accRes.onSuccess { acc ->
+      _uiState.update {
+        it.copy(
+          account = acc,
+          isLoadingAccount = false,
+          accountError = acc.blockerReason
+        )
+      }
+    }.onFailure { err ->
+      _uiState.update {
+        it.copy(
+          isLoadingAccount = false,
+          accountError = err.message ?: "Unable to connect to Binance Mainnet backend."
+        )
+      }
+    }
+
+    val stateRes = withContext(Dispatchers.IO) { backendClient.syncQuick() }
+    stateRes.onSuccess { applyBackendState(it) }
+      .onFailure {
+        // Fallback read-only state if sync failed temporarily
+        val fallback = withContext(Dispatchers.IO) { backendClient.fetchState() }
+        fallback.onSuccess { applyBackendState(it.quick) }
+      }
+  }
+
+  private fun applyBackendState(dto: ModuleStateDto) {
+    val active = dto.activePositions.firstOrNull()
+    if (active == null) {
+      closeAttemptedForPosId = null
+    }
+    _uiState.update { cur ->
+      val mark = if (active != null) cur.livePrices[active.symbol] ?: active.lastMarkPrice else 0.0
+      val refreshedActive = active?.copy(
+        lastMarkPrice = mark,
+        lastUnrealizedPnlUsdt = QuickTradingEngine.computeUnrealizedPnl(active, mark)
+      )
+      cur.copy(
+        activePosition = refreshedActive,
+        history = dto.closedTrades,
+        auditLog = dto.auditLog,
+        stats = dto.stats
+      )
+    }
+    processBackendNotifications(dto.notifications)
+  }
+
+  private fun processBackendNotifications(notifs: List<ModuleNotificationDto>) {
+    val fresh = notifs.filter { !it.acknowledged && dispatchedNotifIds.add(it.id) }
+    if (fresh.isEmpty()) return
+    val enabled = _uiState.value.config.notificationsEnabled
+    fresh.forEach { n ->
+      notificationDispatcher.postGenericNotification(
+        idKey = "real_quick_${n.id}",
+        title = n.title,
+        body = n.body,
+        notificationsEnabled = enabled,
+        highPriority = true
+      )
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      backendClient.ackNotifications("QUICK", fresh.map { it.id })
     }
   }
 
@@ -142,143 +251,206 @@ class QuickTradingViewModel(
   }
 
   fun selectDuration(duration: QuickTradeDuration) {
-    updateConfig { it.copy(defaultDuration = duration) }
+    updateConfigLocal { it.copy(defaultDuration = duration) }
   }
 
-  fun updateStake(stakeUsdt: Double) {
-    val safe = stakeUsdt.coerceIn(1.0, _uiState.value.config.maxStakePerTradeUsdt)
-    updateConfig { it.copy(defaultStakeUsdt = safe) }
+  fun updateAmount(amountUsdt: Double) {
+    val safe = amountUsdt.coerceIn(5.0, _uiState.value.config.maxTradeAmountUsdt.coerceAtLeast(5.0))
+    updateConfigLocal { it.copy(defaultAmountUsdt = safe) }
+  }
+
+  fun updateLeverage(leverage: Int) {
+    updateConfigLocal { it.copy(leverage = leverage.coerceIn(1, 20)) }
   }
 
   fun toggleAutoTrade(enabled: Boolean) {
-    updateConfig { it.copy(autoTradeEnabled = enabled) }
-    val msg = if (enabled) {
-      "AI Auto-Trading ON (Simulation Mode • min ${_uiState.value.config.minAutoConfidence}% confidence)"
-    } else {
-      "AI Auto-Trading paused."
+    if (enabled && _uiState.value.account.blockerReason != null) {
+      _uiState.update {
+        it.copy(bannerMessage = "Cannot enable Auto-Trade: ${_uiState.value.account.blockerReason}")
+      }
+      return
     }
-    _uiState.update { it.copy(bannerMessage = msg) }
+    updateConfigLocal { it.copy(autoTradeEnabled = enabled) }
+    _uiState.update {
+      it.copy(
+        bannerMessage = if (enabled) {
+          "AI Quick Auto-Trading ON (REAL BINANCE MAINNET • min ${_uiState.value.config.minAutoConfidence}% conf)"
+        } else {
+          "AI Quick Auto-Trading paused."
+        }
+      )
+    }
   }
 
   fun updateSettings(
-    defaultStake: Double,
-    payoutRate: Double,
+    defaultAmount: Double,
+    leverage: Int,
     minAutoConfidence: Int,
-    maxConcurrentTrades: Int,
-    maxStakePerTrade: Double,
+    maxTradeAmount: Double,
     maxDailyLoss: Double,
     cooldownSeconds: Int,
     notificationsEnabled: Boolean
   ) {
-    updateConfig {
+    val safeMaxTrade = maxTradeAmount.coerceAtLeast(5.0)
+    val safeLev = leverage.coerceIn(1, 20)
+    val safeDaily = maxDailyLoss.coerceAtLeast(5.0)
+    val safeCooldown = cooldownSeconds.coerceIn(10, 300)
+    updateConfigLocal {
       it.copy(
-        defaultStakeUsdt = defaultStake.coerceIn(1.0, maxStakePerTrade.coerceAtLeast(10.0)),
-        payoutRate = payoutRate.coerceIn(0.50, 0.98),
+        defaultAmountUsdt = defaultAmount.coerceIn(5.0, safeMaxTrade),
+        leverage = safeLev,
         minAutoConfidence = minAutoConfidence.coerceIn(55, 95),
-        maxConcurrentTrades = maxConcurrentTrades.coerceIn(1, 10),
-        maxStakePerTradeUsdt = maxStakePerTrade.coerceAtLeast(10.0),
-        maxDailyLossUsdt = maxDailyLoss.coerceAtLeast(10.0),
-        cooldownSeconds = cooldownSeconds.coerceIn(5, 300),
+        maxTradeAmountUsdt = safeMaxTrade,
+        maxDailyLossUsdt = safeDaily,
+        cooldownSeconds = safeCooldown,
         notificationsEnabled = notificationsEnabled
       )
     }
-    _uiState.update { it.copy(bannerMessage = "Quick Trading settings saved (isolated from Main Trading).") }
-  }
-
-  fun resetVirtualBalance(newBalance: Double = 1000.0) {
-    val safe = newBalance.coerceIn(50.0, 1_000_000.0)
-    updateConfig { it.copy(balanceUsdt = safe) }
-    _uiState.update { it.copy(bannerMessage = "Virtual balance set to $${"%.2f".format(safe)} (Simulation).") }
-  }
-
-  fun clearHistory() {
-    store.saveHistory(emptyList())
-    _uiState.update {
-      it.copy(
-        history = emptyList(),
-        stats = QuickTradingStats(),
-        bannerMessage = "Quick Trading history cleared."
-      )
-    }
-  }
-
-  fun refreshAnalysisNow() {
     viewModelScope.launch {
-      refreshSelectedChartInternal(showSpinner = true)
+      val res = withContext(Dispatchers.IO) {
+        backendClient.updateQuickConfig(
+          UpdateModuleConfigRequest(
+            maxTradeAmountUsdt = safeMaxTrade,
+            maxDailyLossUsdt = safeDaily,
+            leverage = safeLev,
+            marginType = "ISOLATED",
+            maxOpenPositions = 1,
+            cooldownSeconds = safeCooldown
+          )
+        )
+      }
+      res.onSuccess {
+        applyBackendState(it)
+        _uiState.update { st -> st.copy(bannerMessage = "Quick Trading risk settings synced to backend.") }
+      }.onFailure { err ->
+        _uiState.update { st -> st.copy(bannerMessage = "Saved locally; backend sync failed: ${err.message}") }
+      }
     }
   }
 
   fun placeQuickTrade(
     direction: QuickDirection,
-    stakeOverride: Double? = null,
+    amountOverride: Double? = null,
     durationOverride: QuickTradeDuration? = null,
     source: String = "MANUAL"
   ) {
     val state = _uiState.value
+    if (state.isSubmittingOrder) return
     val config = state.config
     val symbol = config.selectedSymbol
-    val stake = stakeOverride ?: config.defaultStakeUsdt
+    val amount = amountOverride ?: config.defaultAmountUsdt
     val duration = durationOverride ?: config.defaultDuration
-    val now = System.currentTimeMillis()
-    val entryPrice = state.livePrices[symbol]
-      ?: state.candles.lastOrNull()?.close
-      ?: 0.0
+    val entryPrice = state.livePrices[symbol] ?: state.candles.lastOrNull()?.close ?: 0.0
 
-    val rejection = QuickTradingEngine.validateNewTrade(
+    val rejection = QuickTradingEngine.validateRealEntry(
       config = config,
-      activeTrades = state.activeTrades,
-      history = state.history,
-      symbol = symbol,
+      account = state.account,
+      activePosition = state.activePosition,
+      stats = state.stats,
       direction = direction,
-      stakeUsdt = stake,
-      entryPrice = entryPrice,
-      nowMs = now
+      amountUsdt = amount,
+      entryPrice = entryPrice
     )
     if (rejection != null) {
-      if (source == "MANUAL") {
-        _uiState.update { it.copy(bannerMessage = rejection) }
-      }
+      if (source == "MANUAL") _uiState.update { it.copy(bannerMessage = rejection) }
       return
     }
 
-    val record = QuickTradeRecord(
-      id = UUID.randomUUID().toString(),
-      symbol = symbol,
-      direction = direction,
-      duration = duration,
-      stakeUsdt = stake,
-      payoutRate = config.payoutRate,
-      entryPrice = entryPrice,
-      openedAtMs = now,
-      expiresAtMs = now + duration.durationMs,
-      status = QuickTradeStatus.ACTIVE,
-      source = source,
-      mode = QuickExecutionMode.SIMULATION,
-      aiConfidence = state.aiSignal?.confidence ?: 0,
-      aiRationale = state.aiSignal?.rationale.orEmpty()
-    )
+    val clientOrderId = "NMQO_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+    val reason = state.aiSignal?.rationale?.takeIf { it.isNotBlank() }
+      ?: "$source ${direction.name} ${duration.label}"
 
-    val updatedConfig = config.copy(balanceUsdt = (config.balanceUsdt - stake).coerceAtLeast(0.0))
-    val updatedActive = listOf(record) + state.activeTrades
-    store.saveConfig(updatedConfig)
-    store.saveActiveTrades(updatedActive)
-
-    _uiState.update {
-      it.copy(
-        config = updatedConfig,
-        activeTrades = updatedActive,
-        lastAutoTradeAtMs = if (source == "AI_AUTO") now else it.lastAutoTradeAtMs,
-        bannerMessage = "SIMULATION ${direction.name} $symbol • $${"%.2f".format(stake)} (${duration.label}) @ ${formatCryptoPrice(entryPrice)}"
-      )
+    viewModelScope.launch {
+      _uiState.update { it.copy(isSubmittingOrder = true, bannerMessage = null) }
+      val res = withContext(Dispatchers.IO) {
+        backendClient.openQuick(
+          OpenQuickModuleRequest(
+            symbol = symbol,
+            direction = direction.name,
+            amountUsdt = amount,
+            durationMinutes = duration.minutes,
+            leverage = config.leverage,
+            entryReason = "$source: $reason",
+            aiConfidence = state.aiSignal?.confidence ?: 0,
+            clientOrderId = clientOrderId
+          )
+        )
+      }
+      res.onSuccess { opened ->
+        closeAttemptedForPosId = null
+        applyBackendState(opened.state)
+        val pos = opened.position
+        _uiState.update {
+          it.copy(
+            isSubmittingOrder = false,
+            lastAutoTradeAtMs = if (source == "AI_AUTO") System.currentTimeMillis() else it.lastAutoTradeAtMs,
+            bannerMessage = "LIVE ${pos.side} ${pos.symbol} OPENED (#${pos.openOrderId}) @ ${formatCryptoPrice(pos.entryPrice)}"
+          )
+        }
+        // Immediately refresh real Binance available balance
+        withContext(Dispatchers.IO) { backendClient.fetchAccount() }.onSuccess { acc ->
+          _uiState.update { it.copy(account = acc, accountError = acc.blockerReason) }
+        }
+      }.onFailure { err ->
+        val sideLabel = if (direction == QuickDirection.DOWN) "SHORT" else "LONG"
+        _uiState.update {
+          it.copy(
+            isSubmittingOrder = false,
+            bannerMessage = "Order rejected: ${err.message ?: "Binance execution failed"}"
+          )
+        }
+        notificationDispatcher.postGenericNotification(
+          idKey = "quick_rej_$clientOrderId",
+          title = "AI Quick Trading • $sideLabel $symbol Rejected",
+          body = "Amount $${"%.2f".format(amount)} • Entry ${formatCryptoPrice(entryPrice)} • Status FAILED • ${err.message ?: "Rejected"}",
+          notificationsEnabled = config.notificationsEnabled,
+          highPriority = true
+        )
+        // Reconcile state in case order succeeded before network timeout
+        withContext(Dispatchers.IO) { backendClient.syncQuick() }.onSuccess { applyBackendState(it) }
+      }
     }
+  }
 
-    notificationDispatcher.postGenericNotification(
-      idKey = "quick_open_${record.id}",
-      title = "Quick Trade (SIM) ${direction.name} $symbol",
-      body = "$source • Stake $${"%.2f".format(stake)} • ${duration.label} @ ${formatCryptoPrice(entryPrice)}",
-      notificationsEnabled = updatedConfig.notificationsEnabled,
-      highPriority = false
-    )
+  fun closeActivePosition(reason: String = "Manual Close") {
+    val active = _uiState.value.activePosition ?: return
+    if (_uiState.value.isClosingPosition) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isClosingPosition = true) }
+      val res = withContext(Dispatchers.IO) {
+        backendClient.closeQuick(positionId = active.id, reason = reason)
+      }
+      res.onSuccess { closed ->
+        closeAttemptedForPosId = null
+        applyBackendState(closed.state)
+        val t = closed.closedTrade
+        val sign = if (t.netRealizedPnlUsdt >= 0) "+" else ""
+        _uiState.update {
+          it.copy(
+            isClosingPosition = false,
+            bannerMessage = "${t.result}: ${t.symbol} ${t.side} $sign$${"%.2f".format(t.netRealizedPnlUsdt)} (fees $${"%.4f".format(t.tradingFeesUsdt)})"
+          )
+        }
+        withContext(Dispatchers.IO) { backendClient.fetchAccount() }.onSuccess { acc ->
+          _uiState.update { it.copy(account = acc, accountError = acc.blockerReason) }
+        }
+      }.onFailure { err ->
+        closeAttemptedForPosId = null
+        _uiState.update {
+          it.copy(
+            isClosingPosition = false,
+            bannerMessage = "Close failed: ${err.message ?: "Retry after syncing"}"
+          )
+        }
+        notificationDispatcher.postGenericNotification(
+          idKey = "quick_close_err_${active.id}_${System.currentTimeMillis() / 10_000L}",
+          title = "AI Quick Trading • Close Failed (${active.symbol})",
+          body = "${active.side} • Entry ${formatCryptoPrice(active.entryPrice)} • Status CLOSE_FAILED • ${err.message}",
+          notificationsEnabled = _uiState.value.config.notificationsEnabled,
+          highPriority = true
+        )
+      }
+    }
   }
 
   fun clearBanner() {
@@ -287,11 +459,7 @@ class QuickTradingViewModel(
 
   private suspend fun refreshSelectedChartInternal(showSpinner: Boolean) {
     val symbol = _uiState.value.config.selectedSymbol
-    if (showSpinner) {
-      _uiState.update { it.copy(isLoadingChart = true, isAnalyzing = true) }
-    } else {
-      _uiState.update { it.copy(isAnalyzing = true) }
-    }
+    if (showSpinner) _uiState.update { it.copy(isLoadingChart = true) }
     try {
       val result = withContext(Dispatchers.IO) {
         marketRepo.fetchKlines(symbol = symbol, interval = "1m", limit = 90, testnet = false)
@@ -313,17 +481,16 @@ class QuickTradingViewModel(
             aiSignal = signal,
             livePrices = updatedPrices,
             isLoadingChart = false,
-            isAnalyzing = false,
             lastFeedSyncMs = System.currentTimeMillis(),
             errorMessage = null
           )
         }
+        maybeNotifyOpportunity(signal, lastClose)
         maybeExecuteAutoTrade(signal)
       } else {
         _uiState.update {
           it.copy(
             isLoadingChart = false,
-            isAnalyzing = false,
             errorMessage = result.exceptionOrNull()?.message ?: "No live 1m candles returned for $symbol."
           )
         }
@@ -334,11 +501,26 @@ class QuickTradingViewModel(
       _uiState.update {
         it.copy(
           isLoadingChart = false,
-          isAnalyzing = false,
           errorMessage = e.message ?: "Unable to fetch live 1m candles."
         )
       }
     }
+  }
+
+  private fun maybeNotifyOpportunity(signal: QuickMarketSignal, entryPrice: Double) {
+    val cfg = _uiState.value.config
+    val now = System.currentTimeMillis()
+    if (signal.direction == QuickDirection.NEUTRAL || signal.confidence < cfg.minAutoConfidence) return
+    if (now - lastOpportunityNotifAtMs < 120_000L) return
+    lastOpportunityNotifAtMs = now
+    val dirLabel = if (signal.direction == QuickDirection.DOWN) "SHORT" else "LONG"
+    notificationDispatcher.postGenericNotification(
+      idKey = "quick_opp_${signal.symbol}_${now / 60_000L}",
+      title = "AI Quick Trading • Opportunity $dirLabel ${signal.symbol}",
+      body = "Conf ${signal.confidence}% • Entry ${formatCryptoPrice(entryPrice)} • Amt $${"%.2f".format(cfg.defaultAmountUsdt)} • Status SIGNAL_DETECTED • ${signal.rationale}",
+      notificationsEnabled = cfg.notificationsEnabled,
+      highPriority = false
+    )
   }
 
   private fun maybeExecuteAutoTrade(signal: QuickMarketSignal) {
@@ -348,9 +530,10 @@ class QuickTradingViewModel(
     if (entryPrice <= 0.0) return
     if (QuickTradingEngine.shouldAutoEnter(
         config = state.config,
+        account = state.account,
         signal = signal,
-        activeTrades = state.activeTrades,
-        history = state.history,
+        activePosition = state.activePosition,
+        stats = state.stats,
         lastAutoTradeAtMs = state.lastAutoTradeAtMs,
         nowMs = now
       )
@@ -359,57 +542,7 @@ class QuickTradingViewModel(
     }
   }
 
-  private fun settleExpiredTradesIfNeeded(nowMs: Long) {
-    val state = _uiState.value
-    if (state.activeTrades.isEmpty()) return
-    val expired = state.activeTrades.filter { nowMs >= it.expiresAtMs }
-    if (expired.isEmpty()) return
-
-    val remaining = state.activeTrades.filterNot { nowMs >= it.expiresAtMs }
-    var returnedBalance = 0.0
-    val settledList = expired.map { trade ->
-      val exitPrice: Double = state.livePrices[trade.symbol]
-        ?: (if (trade.symbol == state.config.selectedSymbol) state.candles.lastOrNull()?.close else null)
-        ?: trade.entryPrice
-      val settled = QuickTradingEngine.settleTrade(trade, exitPrice, nowMs)
-      returnedBalance += QuickTradingEngine.settlementReturnAmount(settled)
-      settled
-    }
-
-    val updatedConfig = state.config.copy(balanceUsdt = state.config.balanceUsdt + returnedBalance)
-    val updatedHistory = (settledList + state.history).take(200)
-    val updatedStats = QuickTradingEngine.computeStats(updatedHistory, nowMs)
-
-    store.saveConfig(updatedConfig)
-    store.saveActiveTrades(remaining)
-    store.saveHistory(updatedHistory)
-
-    val latest = settledList.first()
-    val sign = if (latest.pnlUsdt >= 0.0) "+" else ""
-    val banner = "SIM ${latest.status.name}: ${latest.symbol} ${latest.direction.name} $sign$${"%.2f".format(latest.pnlUsdt)}"
-    _uiState.update {
-      it.copy(
-        config = updatedConfig,
-        activeTrades = remaining,
-        history = updatedHistory,
-        stats = updatedStats,
-        bannerMessage = banner
-      )
-    }
-
-    settledList.forEach { settled ->
-      val pnlSign = if (settled.pnlUsdt >= 0.0) "+" else ""
-      notificationDispatcher.postGenericNotification(
-        idKey = "quick_close_${settled.id}",
-        title = "Quick Trade ${settled.status.name} • ${settled.symbol}",
-        body = "SIM ${settled.direction.name} ${settled.duration.label}: $pnlSign$${"%.2f".format(settled.pnlUsdt)} (${formatCryptoPrice(settled.entryPrice)} → ${formatCryptoPrice(settled.exitPrice ?: settled.entryPrice)})",
-        notificationsEnabled = updatedConfig.notificationsEnabled,
-        highPriority = true
-      )
-    }
-  }
-
-  private fun updateConfig(transform: (QuickTradingConfig) -> QuickTradingConfig) {
+  private fun updateConfigLocal(transform: (QuickTradingConfig) -> QuickTradingConfig) {
     val updated = transform(_uiState.value.config)
     store.saveConfig(updated)
     _uiState.update { it.copy(config = updated) }

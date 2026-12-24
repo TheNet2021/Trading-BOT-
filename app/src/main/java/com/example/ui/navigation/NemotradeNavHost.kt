@@ -22,11 +22,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -85,6 +87,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -1451,11 +1454,27 @@ private fun PremiumBottomNav(
   // Floating pill bar with five equal flexible columns. A custom row (not
   // NavigationBarItem) keeps labels fully visible on narrow phones: the
   // Material item's internal padding clipped "AI Center"/"Portfolio".
+  //
+  // navigationBarsPadding() is load-bearing: MainActivity is edge-to-edge
+  // and Scaffold does not inset the bottomBar slot, so without it the pill
+  // sat under the Android system navigation bar — labels obscured and all
+  // five tabs unpressable on 3-button devices (see NavigationPolicy).
+  // Order matters: background first so the inset strip behind the system
+  // bar is painted with the app background, then the inset padding lifts
+  // the pill fully above the system buttons, plus the constant floating
+  // gap (gesture mode included). Scaffold reserves this whole height in
+  // the content padding, so content is never hidden behind the pill.
   Box(
     modifier = Modifier
       .fillMaxWidth()
       .background(CreamBackground)
-      .padding(horizontal = 8.dp, vertical = 8.dp)
+      .navigationBarsPadding()
+      .padding(
+        start = 8.dp,
+        end = 8.dp,
+        top = 8.dp,
+        bottom = NavigationPolicy.BOTTOM_BAR_FLOAT_GAP_DP.dp
+      )
   ) {
     Row(
       modifier = Modifier
@@ -1472,13 +1491,17 @@ private fun PremiumBottomNav(
         Column(
           modifier = Modifier
             .weight(1f)
-            .heightIn(min = 56.dp)
+            // Whole column is the touch target: >= 56dp tall and one
+            // fifth of the bar wide, comfortably above the 48dp minimum.
+            .heightIn(min = NavigationPolicy.BOTTOM_BAR_MIN_TOUCH_TARGET_DP.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(
               if (selected) EmeraldPrimary.copy(alpha = 0.16f)
               else androidx.compose.ui.graphics.Color.Transparent
             )
-            .clickable { navigateSingleTop(route) }
+            .selectable(selected = selected, role = Role.Tab) {
+              navigateSingleTop(route)
+            }
             .padding(horizontal = 1.dp, vertical = 6.dp)
             .testTag("nav_tab_$route"),
           horizontalAlignment = Alignment.CenterHorizontally,
@@ -1487,28 +1510,35 @@ private fun PremiumBottomNav(
           Icon(
             icon,
             contentDescription = label,
-            tint = if (selected) EmeraldPrimary else TextMuted,
+            // TextSecondary (not TextMuted) keeps unselected tabs clearly
+            // legible in both palettes: ~7.7:1 light, ~9.9:1 dark.
+            tint = if (selected) EmeraldPrimary else TextSecondary,
             modifier = Modifier.size(22.dp)
           )
           Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
-              fontSize = 10.sp,
-              lineHeight = 12.sp,
+              fontSize = 11.sp,
+              lineHeight = 13.sp,
               letterSpacing = 0.sp
             ),
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) EmeraldPrimary else TextMuted,
+            color = if (selected) EmeraldPrimary else TextSecondary,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Visible
           )
+          // Gold dot space is always reserved so labels never shift when
+          // the active tab changes.
           Box(
             modifier = Modifier
               .padding(top = 2.dp)
-              .size(if (selected) 5.dp else 0.dp)
+              .size(5.dp)
               .clip(RoundedCornerShape(50))
-              .background(GoldAccent)
+              .background(
+                if (selected) GoldAccent
+                else androidx.compose.ui.graphics.Color.Transparent
+              )
           )
         }
       }
@@ -1546,7 +1576,7 @@ private fun PremiumNavRail(
             Icon(
               icon,
               contentDescription = label,
-              tint = if (selected) EmeraldPrimary else TextMuted,
+              tint = if (selected) EmeraldPrimary else TextSecondary,
               modifier = Modifier.size(26.dp)
             )
           },
@@ -1554,7 +1584,7 @@ private fun PremiumNavRail(
             Text(
               label,
               fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-              color = if (selected) EmeraldPrimary else TextMuted,
+              color = if (selected) EmeraldPrimary else TextSecondary,
               maxLines = 1,
               softWrap = false,
               overflow = TextOverflow.Ellipsis
@@ -1563,8 +1593,8 @@ private fun PremiumNavRail(
           colors = NavigationRailItemDefaults.colors(
             selectedIconColor = EmeraldPrimary,
             selectedTextColor = EmeraldPrimary,
-            unselectedIconColor = TextMuted,
-            unselectedTextColor = TextMuted,
+            unselectedIconColor = TextSecondary,
+            unselectedTextColor = TextSecondary,
             indicatorColor = EmeraldPrimary.copy(alpha = 0.14f)
           )
         )

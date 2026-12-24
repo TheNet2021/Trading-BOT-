@@ -187,3 +187,22 @@ market making / Avellaneda-Stoikov quoting, XEMM/arbitrage, grid and
 DCA ladders, TWAP splitting (order is already minimum size; splitting
 multiplies fees), LP executors. Real MM/arbitrage need capital, queue
 position and latency this setup does not have; Demo fills would mislead.
+
+### Freqtrade / NautilusTrader / QuantConnect LEAN comparison
+- Freqtrade (Python, GPL-3.0, https://www.freqtrade.io/en/stable/):
+  ideas only, no code (GPL). Taken: Protections (loss-streak/cooldown
+  guard, already in QuickLossGuard), lookahead/recursive-bias analysis
+  discipline in backtests. Rejected: embedding, Hyperopt (overfits the
+  consumed sample), FreqAI (heavy ML, no proven OOS edge here).
+- NautilusTrader (Rust/Python, LGPL-3.0,
+  https://nautilustrader.io/docs/latest/): taken as principle —
+  backtest/live parity and pre-execution risk gates (our fee/spread/
+  abstention gates run identically in analysis and auto entry).
+  Rejected: embedding the runtime in Android.
+- QuantConnect LEAN (C#/Python, Apache-2.0,
+  https://github.com/QuantConnect/Lean): taken as concepts — explicit
+  fill/slippage/fee models in backtests (0.12% RT cost model, maker
+  scenario tested separately), alpha -> portfolio construction -> risk
+  management separation (ensemble -> sizing caps -> guards). Rejected:
+  embedding LEAN, multi-asset portfolio construction for a $4.55
+  single-position account, paid QuantConnect data.

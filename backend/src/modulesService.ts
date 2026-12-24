@@ -969,7 +969,10 @@ export async function syncModuleWithBinance(
       const exitPx = closingFill?.price || pos.lastMarkPrice || pos.entryPrice;
       const feeInfo = extractExactOrderFeesAndPnl(trades, pos.openOrderId, closeOrderId, pos.notionalUsdt);
 
-      let exitReason = "Exchange Position Closed";
+      let exitReason =
+        pos.expiresAtMs && now >= pos.expiresAtMs
+          ? `Timer Expired (${pos.durationMinutes || 1}m)`
+          : "Exchange Position Closed";
       let eventType: StoredModuleNotification["eventType"] = "POSITION_CLOSED";
       if (pos.takeProfit > 0 && ((pos.side === "LONG" && exitPx >= pos.takeProfit * 0.997) || (pos.side === "SHORT" && exitPx <= pos.takeProfit * 1.003))) {
         exitReason = "Take Profit Triggered";

@@ -750,9 +750,42 @@ fun QuickTradingScreen(
                 )
               }
             }
+            var pendingMainnetDirection by remember { mutableStateOf<QuickDirection?>(null) }
+            if (pendingMainnetDirection != null) {
+              val dir = pendingMainnetDirection!!
+              AlertDialog(
+                onDismissRequest = { pendingMainnetDirection = null },
+                title = { Text(strings.quickMainnetConfirmTitle) },
+                text = {
+                  Text(
+                    strings.quickMainnetConfirmBody
+                      .replace("{symbol}", state.config.selectedSymbol)
+                      .replace("{side}", if (dir == QuickDirection.UP) "LONG" else "SHORT")
+                      .replace("{lev}", state.config.leverage.toString())
+                      .replace("{notional}", "%.2f".format(effectiveNotional))
+                      .replace("{margin}", "%.2f".format(estMargin))
+                      .replace("{duration}", state.config.defaultDuration.minutes.toString())
+                  )
+                },
+                confirmButton = {
+                  TextButton(onClick = {
+                    pendingMainnetDirection = null
+                    viewModel.placeQuickTrade(dir)
+                  }) { Text(strings.quickMainnetConfirmAction) }
+                },
+                dismissButton = {
+                  TextButton(onClick = { pendingMainnetDirection = null }) {
+                    Text(strings.cancelLabel)
+                  }
+                }
+              )
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
               Button(
-                onClick = { viewModel.placeQuickTrade(QuickDirection.UP) },
+                onClick = {
+                  if (isTestnet) viewModel.placeQuickTrade(QuickDirection.UP)
+                  else pendingMainnetDirection = QuickDirection.UP
+                },
                 enabled = !state.isSubmittingOrder, // tappable with active position: tap explains the block
                 modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("quick_trade_up_btn"),
                 shape = RoundedCornerShape(18.dp),
@@ -763,7 +796,10 @@ fun QuickTradingScreen(
                 Text(if (state.isSubmittingOrder) strings.sendingLabel else strings.upLongLabel, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
               }
               Button(
-                onClick = { viewModel.placeQuickTrade(QuickDirection.DOWN) },
+                onClick = {
+                  if (isTestnet) viewModel.placeQuickTrade(QuickDirection.DOWN)
+                  else pendingMainnetDirection = QuickDirection.DOWN
+                },
                 enabled = !state.isSubmittingOrder, // tappable with active position: tap explains the block
                 modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("quick_trade_down_btn"),
                 shape = RoundedCornerShape(18.dp),

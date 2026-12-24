@@ -776,6 +776,27 @@ class QuickTradingViewModel(
         }
         val strings = stringsFor(notificationDispatcher.currentLanguage())
         if (adopted != null) {
+          // One truthful opened notification with the ACTUAL executed
+          // notional/quantity; dedupe suppresses a duplicate from state sync.
+          notificationDispatcher.postOrderOpenedNotification(
+            TradeOpenSummary(
+              symbol = adopted.symbol,
+              positionSide = adopted.side,
+              leverage = adopted.leverage.coerceAtLeast(1),
+              mode = adopted.environment.ifBlank { env.name },
+              source = "QUICK",
+              entryPrice = adopted.entryPrice,
+              quantity = adopted.quantity,
+              stopLoss = adopted.stopLoss.takeIf { it > 0.0 },
+              takeProfit = adopted.takeProfit.takeIf { it > 0.0 },
+              orderId = adopted.openOrderId.takeIf { it.isNotBlank() },
+              stopLossVerified = adopted.stopLossVerified,
+              takeProfitVerified = adopted.takeProfitVerified,
+              openedAtMs = adopted.openedAtMs,
+              destination = TradeNotificationDispatcher.DEST_QUICK
+            ),
+            notificationsEnabled = config.notificationsEnabled
+          )
           _uiState.update {
             it.copy(
               isSubmittingOrder = false,

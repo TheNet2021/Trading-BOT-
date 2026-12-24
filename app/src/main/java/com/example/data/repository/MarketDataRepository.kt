@@ -386,7 +386,7 @@ class MarketDataRepository(
       emit(false)
       return@flow
     }
-    val streamHostLabel = if (testnet) "stream.binancefuture.com" else "fstream.binance.com"
+    val streamHostLabel = if (testnet) "demo-fstream.binance.com" else "fstream.binance.com"
 
     var retryDelayMs = 2000L
     while (true) {

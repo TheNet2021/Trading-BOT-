@@ -26,19 +26,20 @@ enum class BinanceEnvironment(
     isTestnet = false
   ),
   TESTNET(
-    // Classic Futures testnet first, then the Demo Trading host that current
-    // Binance docs issue keys for (demo.binance.com). Both are virtual-funds
-    // only; neither can ever reach production.
+    // Binance Demo Trading (demo.binance.com) is the current Futures
+    // testnet: official USD-M docs list demo-fapi/demo-fstream as the
+    // testnet base URLs, and Demo keys are created inside Demo Trading.
+    // The legacy testnet.binancefuture.com host is intentionally NOT used,
+    // so a Demo key is never tried against the old host or production.
     futuresHosts = listOf(
-      "https://testnet.binancefuture.com",
       "https://demo-fapi.binance.com"
     ),
-    streamHost = "wss://stream.binancefuture.com/stream",
+    streamHost = "wss://demo-fstream.binance.com/stream",
     isTestnet = true
   );
 
   /** Short badge shown wherever this environment is active. */
-  val badge: String get() = if (isTestnet) "TESTNET" else "MAINNET LIVE"
+  val badge: String get() = if (isTestnet) "TESTNET / DEMO" else "MAINNET LIVE"
 
   fun allowsHost(host: String): Boolean {
     val clean = host.trim().trimEnd('/').lowercase()

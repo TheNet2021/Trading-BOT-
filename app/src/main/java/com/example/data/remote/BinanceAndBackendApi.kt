@@ -1465,14 +1465,14 @@ object NetworkFactory {
     "https://fapi.binance.me/"
   )
 
-  // Testnet/demo public hosts only — never a production host.
+  // Binance Demo Trading public host only (official USD-M testnet base
+  // URL) — never a production host, never the legacy testnet host.
   val FUTURES_TESTNET_HOSTS = listOf(
-    "https://testnet.binancefuture.com/",
     "https://demo-fapi.binance.com/"
   )
 
   const val STREAM_FUTURES_MAINNET = "wss://fstream.binance.com/stream"
-  const val STREAM_FUTURES_TESTNET = "wss://stream.binancefuture.com/stream"
+  const val STREAM_FUTURES_TESTNET = "wss://demo-fstream.binance.com/stream"
 
   private val moshi: Moshi = Moshi.Builder()
     .addLast(KotlinJsonAdapterFactory())

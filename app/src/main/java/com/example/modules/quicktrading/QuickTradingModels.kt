@@ -30,7 +30,7 @@ enum class QuickDirection {
 
 enum class QuickExecutionMode(val badge: String, val environment: BinanceEnvironment) {
   BINANCE_MAINNET("MAINNET LIVE", BinanceEnvironment.MAINNET),
-  BINANCE_TESTNET("TESTNET", BinanceEnvironment.TESTNET);
+  BINANCE_TESTNET("TESTNET / DEMO", BinanceEnvironment.TESTNET);
 
   companion object {
     fun of(env: BinanceEnvironment): QuickExecutionMode =

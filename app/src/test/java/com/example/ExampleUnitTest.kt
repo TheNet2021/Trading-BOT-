@@ -179,7 +179,7 @@ class ExampleUnitTest {
   @Test
   fun `binance futures public endpoints prioritize fapi host with testnet failover`() {
     assertEquals("https://fapi.binance.com/", NetworkFactory.FUTURES_PUBLIC_HOSTS.first())
-    assertEquals("https://testnet.binancefuture.com/", NetworkFactory.FUTURES_TESTNET_HOSTS.first())
+    assertEquals("https://demo-fapi.binance.com/", NetworkFactory.FUTURES_TESTNET_HOSTS.first())
     assertTrue(NetworkFactory.publicFuturesApis(testnet = false).size >= 2)
   }
 
@@ -229,7 +229,7 @@ class ExampleUnitTest {
       interval = "1h",
       testnet = true
     )
-    assertTrue(testnetWsUrl.startsWith("wss://stream.binancefuture.com/stream?streams="))
+    assertTrue(testnetWsUrl.startsWith("wss://demo-fstream.binance.com/stream?streams="))
 
     val tickerJson = """
       {"stream":"homeusdt@ticker","data":{"e":"24hrTicker","E":1765300000000,"s":"HOMEUSDT","P":"16.03","c":"0.003807","o":"0.003281","h":"0.004213","l":"0.003249","q":"18060000.0"}}

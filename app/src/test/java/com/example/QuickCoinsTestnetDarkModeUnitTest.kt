@@ -250,7 +250,7 @@ class QuickCoinsTestnetDarkModeUnitTest {
     val mainnet = BinanceEnvironment.MAINNET.futuresHosts.toSet()
     val testnet = BinanceEnvironment.TESTNET.futuresHosts.toSet()
     assertTrue(mainnet.intersect(testnet).isEmpty())
-    assertTrue("https://testnet.binancefuture.com" in testnet)
+    assertFalse("https://testnet.binancefuture.com" in testnet)
     assertTrue("https://demo-fapi.binance.com" in testnet)
     assertTrue(testnet.none { it.contains("fapi.binance.com") && !it.contains("demo-") })
     assertEquals(

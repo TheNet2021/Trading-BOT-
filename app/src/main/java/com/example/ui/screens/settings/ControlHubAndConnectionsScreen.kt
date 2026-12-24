@@ -423,13 +423,13 @@ fun BinanceConnectionScreen(
         Text("Link API Key (Device Keystore + Cloud Vault)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           FilterChip(selected = env == "MAINNET", onClick = { env = "MAINNET" }, label = { Text("Futures Mainnet") })
-          FilterChip(selected = env == "TESTNET", onClick = { env = "TESTNET" }, label = { Text("Futures Testnet") })
+          FilterChip(selected = env == "TESTNET", onClick = { env = "TESTNET" }, label = { Text("Futures Testnet/Demo") })
         }
         Text(
           if (env == "MAINNET") {
             "Use Futures Mainnet for your real Binance USD-M Futures wallet (e.g. $1.80 USDT). Saved encrypted on your phone to bypass Cloudflare 403."
           } else {
-            "Use Futures Testnet only with demo keys generated at testnet.binancefuture.com (Mainnet keys will fail with -2015 on Testnet)."
+            "Use Futures Testnet/Demo only with Demo keys created at demo.binance.com/en/futures under API Management (Mainnet keys will fail with -2015 on Demo)."
           },
           style = MaterialTheme.typography.labelMedium,
           color = TextSecondary

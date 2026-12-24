@@ -77,6 +77,11 @@ Open **nemotrade-ai-worker → Settings → Variables and Secrets → Add** (sel
 | `BINANCE_API_KEY` | Optional (if not using KV connect) | Your Binance Spot Testnet or Mainnet API Key |
 | `BINANCE_API_SECRET` | Optional (if not using KV connect) | Your Binance Spot Testnet or Mainnet API Secret |
 | `BINANCE_ENV` | Optional (`TESTNET` or `MAINNET`) | Defaults to `TESTNET` when using secret-stored Binance keys |
+| `OWNER_UID` | **Required with global Binance secrets + Firebase sign-in** | Your Firebase user uid. Global `BINANCE_API_KEY`/`BINANCE_API_SECRET` Worker Secrets are **owner-only**: without `OWNER_UID` (or `ALLOWED_UIDS`) no Firebase account can use them (fail-closed); worker-token access is unaffected |
+| `ALLOWED_UIDS` | Optional (comma-separated) | Extra Firebase uids allowed to use the worker. When set, non-listed Firebase accounts are rejected entirely |
+| `GLOBAL_MAX_SINGLE_ORDER_NOTIONAL_USDT` / `GLOBAL_MAX_TOTAL_NOTIONAL_USDT` / `GLOBAL_MAX_OPEN_POSITIONS` | Optional | Global exposure caps across all engines. Defaults: 10000 / 25000 / 10. Raise only deliberately |
+
+> **Safety migration (critical fixes):** after deploying this version, set `OWNER_UID` to your Firebase uid if you use global Binance Worker Secrets with Google Sign-In, otherwise Firebase-authenticated requests will report no Binance credentials (by design). Autonomous LIVE mode now also requires the `NEMOTRADE_KV` binding for durable state.
 
 *(Note: Keep `ALLOWED_ORIGINS` non-wildcard and `ENFORCE_APP_CHECK = "false"` in `wrangler.toml` unless your Android build includes `google-services.json` with App Check enforced.)*
 

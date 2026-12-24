@@ -3,9 +3,14 @@ package com.example.modules.microgrowth
 import android.content.Context
 import com.example.data.local.LocalBinanceCredentials
 import com.example.data.local.SecureBinanceVault
+import com.example.data.remote.DirectTradingHalt
+import com.example.data.remote.OrderSafetyPolicy
 import com.example.modules.common.RealModulesDirectMath
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
@@ -168,7 +173,37 @@ class MicroGrowthGateway(
   }
 
   private fun canTryDirectFallback(err: Throwable): Boolean {
+    if (OrderSafetyPolicy.isCancellation(err)) return false
     return RealModulesDirectMath.shouldFallbackToDirect(err) || isWorkerAuthOrConfigMissing(err)
+  }
+
+  private fun throwIfCancellation(err: Throwable) {
+    if (OrderSafetyPolicy.isCancellation(err)) throw err
+  }
+
+  private fun <T> Result<T>.rethrowCancellation(): Result<T> {
+    exceptionOrNull()?.let { throwIfCancellation(it) }
+    return this
+  }
+
+  /**
+   * C6 gate for Worker ORDER failures (open/close): direct execution only
+   * after a definitive edge block (or when the Worker was never configured,
+   * so it provably did not execute), with a MAINNET device key. Ambiguous
+   * timeout/5xx/502/503 outcomes never fall back.
+   */
+  private fun <T> orderFallbackGate(err: Throwable): Result<T>? {
+    throwIfCancellation(err)
+    if (isWorkerAuthOrConfigMissing(err)) return null
+    val deviceEnv = secureBinanceVault.getCredentials(userId)?.environment
+    val decision = OrderSafetyPolicy.canFallbackOrderToDirect(err, "LIVE", deviceEnv)
+    if (decision.allowed) {
+      markWorkerBlocked(err)
+      return null
+    }
+    return Result.failure(
+      IllegalStateException("${decision.reason} Worker error: ${err.message}", err)
+    )
   }
 
   suspend fun fetchAccount(): Result<MicroGrowthAccountSummaryDto> {
@@ -182,6 +217,7 @@ class MicroGrowthGateway(
         workerBlockedUntilMs = System.currentTimeMillis() + 60_000L
       } else {
         val err = workerRes.exceptionOrNull()!!
+        throwIfCancellation(err)
         markWorkerBlocked(err)
         if (!canTryDirectFallback(err)) return Result.failure(err)
       }
@@ -252,6 +288,7 @@ class MicroGrowthGateway(
         return Result.success(st)
       } else {
         val err = workerRes.exceptionOrNull()!!
+        throwIfCancellation(err)
         markWorkerBlocked(err)
         if (!canTryDirectFallback(err)) return Result.failure(err)
       }
@@ -268,6 +305,7 @@ class MicroGrowthGateway(
         return Result.success(st)
       } else {
         val err = workerRes.exceptionOrNull()!!
+        throwIfCancellation(err)
         markWorkerBlocked(err)
         if (!canTryDirectFallback(err)) return Result.failure(err)
       }
@@ -302,6 +340,7 @@ class MicroGrowthGateway(
         return Result.success(st)
       } else {
         val err = workerRes.exceptionOrNull()!!
+        throwIfCancellation(err)
         markWorkerBlocked(err)
         if (!canTryDirectFallback(err)) return Result.failure(err)
       }
@@ -325,8 +364,7 @@ class MicroGrowthGateway(
         return Result.success(resp)
       } else {
         val err = workerRes.exceptionOrNull()!!
-        markWorkerBlocked(err)
-        if (!canTryDirectFallback(err)) return Result.failure(err)
+        orderFallbackGate<MicroGrowthOpenResponseDto>(err)?.let { return it }
       }
     }
     return openDirect(req)
@@ -348,6 +386,28 @@ class MicroGrowthGateway(
     val filters = spotClient.getSpotExchangeInfo(listOf(symbol)).firstOrNull { it.symbol == symbol }
       ?: throw IllegalStateException("Spot symbol $symbol is not actively trading on Binance.")
     val book = spotClient.getSpotBookTicker(symbol)
+
+    // C6 reconciliation: if Binance already shows open orders or a material
+    // base-asset holding for this symbol, the Worker (or a manual trade) may
+    // already have bought it; refusing prevents a duplicate buy.
+    DirectTradingHalt.checkEntryAllowed("MAINNET")
+    val preOpenOrders = spotClient.getSpotOpenOrders(creds.apiKey, creds.apiSecret, symbol)
+    if (preOpenOrders.isNotEmpty()) {
+      throw IllegalStateException(
+        "Direct entry refused: Binance already shows ${preOpenOrders.size} open order(s) on $symbol. " +
+          "Reconcile them before opening; this prevents duplicating an order the Worker may already have executed."
+      )
+    }
+    val preSpotAcc = spotClient.getSpotAccount(creds.apiKey, creds.apiSecret)
+    val preBase = preSpotAcc.balances.firstOrNull { it.asset.equals(filters.baseAsset, true) }
+    val preBaseQty = preBase?.let { it.free + it.locked } ?: 0.0
+    if (book.askPrice > 0.0 && preBaseQty * book.askPrice > filters.minNotional) {
+      throw IllegalStateException(
+        "Direct entry refused: Binance already holds ${filters.baseAsset} worth about " +
+          "$${"%.2f".format(preBaseQty * book.askPrice)} while MicroGrowth has no active position. " +
+          "Reconcile the holding before opening; this prevents duplicating a Worker buy."
+      )
+    }
     val stats = MicroGrowthAnalysisEngine.computeStats(state.closedTrades, state.entryTimestampsMs, state.config)
 
     // Re-validate strict risk, allocation, net profitability & Binance filter rules right before sending order
@@ -381,6 +441,9 @@ class MicroGrowthGateway(
       throw IllegalStateException("Calculated qty below Binance minQty (${filters.minQty}) within 2% risk & 90% cap.")
     }
     val plannedNotional = qty * entryAsk
+    // C4 (Android part): central single-order cap for direct execution.
+    OrderSafetyPolicy.exposureRejection(emptyList(), plannedNotional)
+      ?.let { throw IllegalStateException(it) }
     if (plannedNotional < filters.minNotional) {
       throw IllegalStateException("90% alloc ($${"%.2f".format(maxAllocationUsdt)}) or 2% risk qty ($${"%.2f".format(plannedNotional)}) < Binance MIN_NOTIONAL $${"%.2f".format(filters.minNotional)} on $symbol.")
     }
@@ -400,13 +463,15 @@ class MicroGrowthGateway(
       throw IllegalStateException("Trade skipped: expected NET profit $${"%.4f".format(expectedNetProfit)} / NET R:R ${"%.2f".format(netRr)}:1 < ${"%.1f".format(minRr)}:1.")
     }
 
-    val cid = req.clientOrderId.ifBlank { "NMMG_${System.currentTimeMillis().toString(36)}" }.take(32)
+    val cid = OrderSafetyPolicy.resolveClientOrderId(req.clientOrderId, null, "NMMG")
     val qtyStr = DirectBinanceSpotClient.formatToStep(qty, filters.stepSize)
 
     val buyResult = try {
       spotClient.placeSpotMarketOrder(creds.apiKey, creds.apiSecret, symbol, "BUY", qtyStr, cid)
     } catch (buyErr: Throwable) {
-      // Idempotency safety: inspect origClientOrderId before reporting failure or retrying
+      // Idempotency safety: inspect origClientOrderId before reporting failure or retrying.
+      // This also covers cancellation: if the buy did execute, it is adopted
+      // and protected below instead of being abandoned unprotected.
       val recovered = runCatching { spotClient.getSpotOrderByClientId(creds.apiKey, creds.apiSecret, symbol, cid) }.getOrNull()
       if (recovered == null || recovered.executedQty <= 0.0) {
         mutex.withLock {
@@ -415,6 +480,7 @@ class MicroGrowthGateway(
           state = appendAudit(state, "BUY_FAILED", symbol, "FAILED", buyErr.message ?: "Order rejected")
           ledger.save(state)
         }
+        if (buyErr is CancellationException) throw buyErr
         throw buyErr
       }
       recovered
@@ -456,6 +522,9 @@ class MicroGrowthGateway(
     var tpVerified = false
     var protectionError: String? = null
 
+    // Once the buy has filled, protection / emergency sell must complete
+    // even if the calling coroutine is cancelled (C3).
+    withContext(NonCancellable) {
     try {
       val oco = spotClient.placeSpotOcoSellOrder(
         apiKey = creds.apiKey,
@@ -465,7 +534,7 @@ class MicroGrowthGateway(
         takeProfitPrice = DirectBinanceSpotClient.formatToStep(tp, filters.tickSize),
         stopPrice = DirectBinanceSpotClient.formatToStep(sl, filters.tickSize),
         stopLimitPrice = DirectBinanceSpotClient.formatToStep(sl * 0.997, filters.tickSize),
-        listClientOrderId = "NMMG_OCO_${now.toString(36)}"
+        listClientOrderId = OrderSafetyPolicy.deriveChildClientOrderId(cid, "OCO")
       )
       ocoOrderListId = oco.orderListId
       slOrderId = oco.slOrderId
@@ -474,23 +543,88 @@ class MicroGrowthGateway(
       slVerified = openOrders.any { it.type.contains("STOP_LOSS", true) }
       tpVerified = openOrders.any { it.type.contains("LIMIT_MAKER", true) || it.type.equals("LIMIT", true) }
     } catch (ocoErr: Throwable) {
+      if (ocoErr is CancellationException) {
+        DirectTradingHalt.trip(
+          "MAINNET",
+          "MicroGrowth buy ${buyResult.orderId} on $symbol filled but protection placement was " +
+            "cancelled. The holding may be UNPROTECTED."
+        )
+        throw ocoErr
+      }
       protectionError = ocoErr.message ?: "OCO protective order failed."
       // Fallback single STOP_LOSS_LIMIT so the position is not left exposed
-      runCatching {
+      try {
         val slOnly = spotClient.placeSpotStopLossLimitOrder(
           apiKey = creds.apiKey,
           apiSecret = creds.apiSecret,
           symbol = symbol,
           quantity = DirectBinanceSpotClient.formatToStep(sellableQty, filters.stepSize),
           stopPrice = DirectBinanceSpotClient.formatToStep(sl, filters.tickSize),
-          limitPrice = DirectBinanceSpotClient.formatToStep(sl * 0.997, filters.tickSize)
+          limitPrice = DirectBinanceSpotClient.formatToStep(sl * 0.997, filters.tickSize),
+          clientOrderId = OrderSafetyPolicy.deriveChildClientOrderId(cid, "SL")
         )
         slOrderId = slOnly.orderId
         val openOrders = runCatching { spotClient.getSpotOpenOrders(creds.apiKey, creds.apiSecret, symbol) }.getOrDefault(emptyList())
         slVerified = openOrders.any { it.orderId == slOnly.orderId || it.type.contains("STOP_LOSS", true) }
+      } catch (slErr: CancellationException) {
+        DirectTradingHalt.trip(
+          "MAINNET",
+          "MicroGrowth buy ${buyResult.orderId} on $symbol filled but stop-loss placement was " +
+            "cancelled. The holding may be UNPROTECTED."
+        )
+        throw slErr
+      } catch (slErr: Exception) {
+        protectionError = "${protectionError}; SL-only fallback failed: ${slErr.message}"
       }
     }
 
+    // C3: no stop-loss placed at all -> emergency market sell instead of
+    // holding an unprotected position with only an alert. If the sell also
+    // fails, halt new entries and keep the UNPROTECTED_ALERT position record.
+    if (slOrderId.isNullOrBlank() && !slVerified) {
+      val emergencySellId = try {
+        if (sellableQty <= 0.0) throw IllegalStateException("sellable quantity is zero")
+        spotClient.placeSpotMarketOrder(
+          creds.apiKey, creds.apiSecret, symbol, "SELL",
+          DirectBinanceSpotClient.formatToStep(sellableQty, filters.stepSize),
+          OrderSafetyPolicy.deriveChildClientOrderId(cid, "EMG")
+        ).orderId
+      } catch (emgErr: CancellationException) {
+        DirectTradingHalt.trip(
+          "MAINNET",
+          "MicroGrowth buy ${buyResult.orderId} on $symbol filled without a stop-loss " +
+            "($protectionError) and the emergency sell was cancelled. The holding may be UNPROTECTED."
+        )
+        throw emgErr
+      } catch (emgErr: Exception) {
+        DirectTradingHalt.trip(
+          "MAINNET",
+          "MicroGrowth buy ${buyResult.orderId} on $symbol filled without a stop-loss " +
+            "($protectionError) and the emergency sell failed: ${emgErr.message}. " +
+            "The holding may be UNPROTECTED."
+        )
+        protectionError = "$protectionError; EMERGENCY SELL FAILED: ${emgErr.message}"
+        null
+      }
+      if (emergencySellId != null) {
+        mutex.withLock {
+          state = ledger.load()
+          state = appendNotif(state, "PROTECTION_FAILED", symbol, "Micro Growth • Emergency Exit ($symbol)",
+            "Buy ${buyResult.orderId} filled but no stop-loss could be placed ($protectionError); " +
+              "the holding was emergency-sold (order $emergencySellId) instead of being left unprotected.")
+          state = appendAudit(state, "EMERGENCY_EXIT", symbol, "CLOSED",
+            "SL placement failed ($protectionError); emergency sell order $emergencySellId", buyResult.orderId)
+          ledger.save(state)
+        }
+        throw IllegalStateException(
+          "MicroGrowth buy ${buyResult.orderId} on $symbol filled but no stop-loss could be placed " +
+            "($protectionError); the holding was emergency-sold (order $emergencySellId) " +
+            "instead of being left unprotected."
+        )
+      }
+    }
+
+    }
     val status = when {
       slVerified && tpVerified -> "PROTECTED"
       slVerified -> "OPEN"
@@ -541,7 +675,7 @@ class MicroGrowthGateway(
       ledger.save(st)
     }
     MicroGrowthOpenResponseDto(position = position, state = saved)
-  }
+  }.rethrowCancellation()
 
   suspend fun close(reason: String = "Manual Close"): Result<MicroGrowthCloseResponseDto> {
     if (!shouldSkipWorker()) {
@@ -552,8 +686,7 @@ class MicroGrowthGateway(
         return Result.success(resp)
       } else {
         val err = workerRes.exceptionOrNull()!!
-        markWorkerBlocked(err)
-        if (!canTryDirectFallback(err)) return Result.failure(err)
+        orderFallbackGate<MicroGrowthCloseResponseDto>(err)?.let { return it }
       }
     }
     return closeDirect(reason)
@@ -588,7 +721,7 @@ class MicroGrowthGateway(
       symbol = pos.symbol,
       side = "SELL",
       quantity = qtyStr,
-      clientOrderId = "NMMG_CLS_${System.currentTimeMillis().toString(36)}"
+      clientOrderId = OrderSafetyPolicy.resolveClientOrderId(null, "close-${pos.id}", "NMMG-CLS")
     )
     val closedTrade = finalizeClosedTradeDirect(
       creds = creds,
@@ -603,7 +736,7 @@ class MicroGrowthGateway(
       ledger.save(applyClosedTrade(st, closedTrade, "TRADE_CLOSED"))
     }
     MicroGrowthCloseResponseDto(closedTrade = closedTrade, state = saved)
-  }
+  }.rethrowCancellation()
 
   private suspend fun finalizeClosedTradeDirect(
     creds: LocalBinanceCredentials,
@@ -722,6 +855,7 @@ class MicroGrowthGateway(
         return Result.success(st)
       } else {
         val err = workerRes.exceptionOrNull()!!
+        throwIfCancellation(err)
         markWorkerBlocked(err)
         if (!canTryDirectFallback(err)) return Result.failure(err)
       }

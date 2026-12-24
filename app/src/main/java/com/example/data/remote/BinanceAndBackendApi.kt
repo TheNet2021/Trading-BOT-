@@ -346,7 +346,11 @@ data class BinanceSpotOrderRequest(
   val leverage: Int? = 5,
   val noLeverageMode: Boolean = false,
   val marginType: String? = "ISOLATED",
-  val reduceOnly: Boolean = false
+  val reduceOnly: Boolean = false,
+  // Idempotency key for this order intent (C2): generated once by the caller and
+  // reused verbatim for the Worker request and any permitted direct execution,
+  // so the same intent can never become two orders.
+  val clientOrderId: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -443,7 +447,8 @@ data class BinanceOpenOrderDto(
   val stopPrice: Double = 0.0,
   val origQty: Double = 0.0,
   val executedQty: Double = 0.0,
-  val time: Long = 0L
+  val time: Long = 0L,
+  val clientOrderId: String = ""
 )
 
 @JsonClass(generateAdapter = true)

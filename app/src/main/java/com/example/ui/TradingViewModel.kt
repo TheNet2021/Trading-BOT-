@@ -52,6 +52,7 @@ import com.example.data.remote.DirectBinanceFuturesClient
 import com.example.data.remote.EngineConfigSyncDto
 import com.example.data.remote.NemotradeBackendApi
 import com.example.data.remote.NetworkFactory
+import com.example.data.remote.OrderSafetyPolicy
 import com.example.data.remote.PlaceBinanceOrderResponse
 import com.example.data.remote.RankedCandidateDto
 import com.example.data.remote.RankedSelectionReportDto
@@ -349,6 +350,17 @@ class TradingViewModel(
   val hasLocalBinanceCredsState = _hasLocalBinanceCreds.asStateFlow()
 
   private fun localCredsOrNull(): LocalBinanceCredentials? = secureBinanceVault?.getCredentials(currentUserId)
+
+  /**
+   * C6: direct mutations are allowed only when the device key environment
+   * exactly matches the configured trading mode (TESTNET never becomes
+   * MAINNET; PAPER never executes directly).
+   */
+  private fun directEnvMatchesMode(creds: LocalBinanceCredentials?): Boolean {
+    if (creds == null) return false
+    val mode = (tradingConfigState.value as? UiState.Success)?.data?.tradingMode
+    return OrderSafetyPolicy.environmentMatches(mode, creds.environment)
+  }
 
   private val _selectedSymbol = MutableStateFlow("")
   val selectedSymbol = _selectedSymbol.asStateFlow()
@@ -719,7 +731,8 @@ class TradingViewModel(
             throw IllegalStateException("No Worker")
           }
         }.recoverCatching { err ->
-          if (localCreds != null && (api == null || tokens == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
+          if (err is CancellationException) throw err
+          if (localCreds != null && directEnvMatchesMode(localCreds) && (api == null || tokens == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
             directBinanceClient.getOpenOrders(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, pos.symbol)
           } else {
             emptyList()
@@ -747,7 +760,8 @@ class TradingViewModel(
               throw IllegalStateException("No Worker")
             }
           }.recoverCatching { err ->
-            if (localCreds != null && (api == null || tokens == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
+            if (err is CancellationException) throw err
+            if (localCreds != null && directEnvMatchesMode(localCreds) && (api == null || tokens == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
               directBinanceClient.updateFuturesProtection(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, restoreReq)
             } else {
               throw err
@@ -786,7 +800,8 @@ class TradingViewModel(
               throw IllegalStateException("No Worker")
             }
           }.recoverCatching { err ->
-            if (localCreds != null && (api == null || tokens == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
+            if (err is CancellationException) throw err
+            if (localCreds != null && directEnvMatchesMode(localCreds) && (api == null || tokens == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
               directBinanceClient.updateFuturesProtection(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, updReq)
             } else {
               throw err
@@ -2357,9 +2372,10 @@ class TradingViewModel(
                 leverage = effLev,
                 marginType = mgn,
                 reduceOnly = red,
-                noLeverageMode = cfg.noLeverageMode
+                noLeverageMode = cfg.noLeverageMode,
+                clientOrderId = OrderSafetyPolicy.resolveClientOrderId(null, null, if (red) "NMMCLS" else "NMMO")
               )
-              val res = executeFuturesOrderWithFallback(api, req)
+              val res = executeFuturesOrderWithFallback(api, req, cfg.tradingMode)
               fetchBalancesInternal(false)
               val ord = res.order
               if (!red) {
@@ -2456,8 +2472,12 @@ class TradingViewModel(
           marketCategory = "FUTURES",
           leverage = pos.leverage,
           marginType = pos.marginType,
-          reduceOnly = true
-        )
+          reduceOnly = true,
+          clientOrderId = OrderSafetyPolicy.resolveClientOrderId(
+            null, "manual-close-${pos.symbol}-${pos.positionSide}-${abs(pos.positionAmt)}", "NMMCLS"
+          )
+        ),
+        cfg.tradingMode
       )
       val liveKey = "${pos.symbol}_${pos.positionSide}"
       val tracked = trackedLivePositions.remove(liveKey)
@@ -2629,7 +2649,8 @@ class TradingViewModel(
           throw IllegalStateException("No Worker")
         }
       }.recoverCatching { err ->
-        if (localCreds != null && (api == null || authPair == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err) || err is IllegalStateException)) {
+        if (err is CancellationException) throw err
+        if (localCreds != null && directEnvMatchesMode(localCreds) && (api == null || authPair == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
           directBinanceClient.updateFuturesProtection(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, req)
         } else {
           throw err
@@ -2688,7 +2709,8 @@ class TradingViewModel(
           throw IllegalStateException("No Worker")
         }
       }.recoverCatching { err ->
-        if (localCreds != null && (api == null || authPair == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err) || err is IllegalStateException)) {
+        if (err is CancellationException) throw err
+        if (localCreds != null && directEnvMatchesMode(localCreds) && (api == null || authPair == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
           directBinanceClient.cancelOrder(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, cleanSym, orderId)
         } else {
           throw err
@@ -2736,8 +2758,14 @@ class TradingViewModel(
           } else {
             throw IllegalStateException("No Worker")
           }
+        } catch (err: CancellationException) {
+          throw err
         } catch (err: Exception) {
-          if (localCreds != null && (api == null || !DirectBinanceFuturesClient.isBinanceCredentialRejection(err))) {
+          // Leverage/margin are idempotent state settings, but the device key
+          // environment must still match the requested mode (C6).
+          if (localCreds != null && directEnvMatchesMode(localCreds) &&
+            (api == null || !DirectBinanceFuturesClient.isBinanceCredentialRejection(err))
+          ) {
             directBinanceClient.setLeverageAndMargin(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, symbol, cleanLev, cleanMargin)
           } else {
             throw err
@@ -3084,12 +3112,69 @@ class TradingViewModel(
     }
   }
 
+  /**
+   * Worker-first order execution with a strictly gated direct fallback (C6):
+   * - cancellation is rethrown, never converted into a direct order;
+   * - direct execution (fallback or direct-only) requires the device key
+   *   environment to exactly match [requestedMode] (TESTNET never becomes
+   *   MAINNET, PAPER never executes directly);
+   * - fallback after a Worker failure is allowed only for a definitive
+   *   pre-execution edge block (WAF 403 / geo 451); timeout/5xx/502/503 are
+   *   ambiguous and surface for reconciliation instead of duplicating;
+   * - before a direct OPEN, live positions are reconciled so a Worker entry
+   *   that succeeded before a later step failed is not duplicated.
+   * The same req.clientOrderId is used for Worker and direct (C2).
+   */
   private suspend fun executeFuturesOrderWithFallback(
     api: NemotradeBackendApi?,
-    req: BinanceSpotOrderRequest
+    req: BinanceSpotOrderRequest,
+    requestedMode: String,
+    requireStopLoss: Boolean = false
   ): PlaceBinanceOrderResponse {
     val localCreds = localCredsOrNull()
     val isSpot = req.marketCategory.equals("SPOT", ignoreCase = true)
+
+    suspend fun executeDirect(creds: LocalBinanceCredentials): PlaceBinanceOrderResponse {
+      if (!OrderSafetyPolicy.environmentMatches(requestedMode, creds.environment)) {
+        throw IllegalStateException(
+          "Direct execution refused: requested mode $requestedMode requires a " +
+            "${OrderSafetyPolicy.requiredDeviceEnvironment(requestedMode) ?: "non-direct"} device key, " +
+            "but the device key is ${creds.environment}. No order was sent (fail-closed)."
+        )
+      }
+      if (!isSpot && !req.reduceOnly) {
+        val account = directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, creds.environment)
+        val wantedSide = if (req.side.equals("SELL", ignoreCase = true) || req.side.equals("SHORT", ignoreCase = true)) "SHORT" else "LONG"
+        val existing = account.positions.firstOrNull {
+          it.symbol.equals(req.symbol, ignoreCase = true) &&
+            it.positionSide.equals(wantedSide, ignoreCase = true) &&
+            abs(it.positionAmt) > 0.0
+        }
+        if (existing != null) {
+          throw IllegalStateException(
+            "Direct entry refused: Binance already shows an open ${existing.symbol} ${existing.positionSide} " +
+              "position (qty=${existing.positionAmt}). Reconcile it before adding; this prevents " +
+              "duplicating an order the Worker may already have executed."
+          )
+        }
+      }
+      val resp = if (isSpot) {
+        directBinanceClient.placeSpotOrder(
+          creds.apiKey, creds.apiSecret, creds.environment,
+          req.symbol, req.side, req.type, req.quantity,
+          if (req.quantity == null) req.notionalUsdt else null,
+          req.price, req.stopPrice, null,
+          clientOrderId = req.clientOrderId
+        )
+      } else {
+        directBinanceClient.placeFuturesOrder(creds.apiKey, creds.apiSecret, creds.environment, req, requireStopLoss = requireStopLoss)
+      }
+      if (!isSpot) {
+        secureBinanceVault?.recordBracketVerification(currentUserId, resp.order.stopLossVerified, resp.order.takeProfitVerified)
+      }
+      return resp
+    }
+
     if (api != null) {
       try {
         val (b, ac) = authTokens()
@@ -3102,37 +3187,19 @@ class TradingViewModel(
           secureBinanceVault?.recordBracketVerification(currentUserId, resp.order.stopLossVerified, resp.order.takeProfitVerified)
         }
         return resp
-      } catch (err: Exception) {
-        if (localCreds != null && !DirectBinanceFuturesClient.isBinanceCredentialRejection(err)) {
-          val resp = if (isSpot) {
-            directBinanceClient.placeSpotOrder(
-              localCreds.apiKey, localCreds.apiSecret, localCreds.environment,
-              req.symbol, req.side, req.type, req.quantity, null, req.price, req.stopPrice, null
-            )
-          } else {
-            directBinanceClient.placeFuturesOrder(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, req)
-          }
-          if (!isSpot) {
-            secureBinanceVault?.recordBracketVerification(currentUserId, resp.order.stopLossVerified, resp.order.takeProfitVerified)
-          }
-          return resp
-        }
+      } catch (err: CancellationException) {
         throw err
+      } catch (err: Exception) {
+        if (localCreds == null) throw err
+        val decision = OrderSafetyPolicy.canFallbackOrderToDirect(err, requestedMode, localCreds.environment)
+        if (!decision.allowed) {
+          throw IllegalStateException("${decision.reason} Worker error: ${err.message}", err)
+        }
+        return executeDirect(localCreds)
       }
     }
     if (localCreds != null) {
-      val resp = if (isSpot) {
-        directBinanceClient.placeSpotOrder(
-          localCreds.apiKey, localCreds.apiSecret, localCreds.environment,
-          req.symbol, req.side, req.type, req.quantity, null, req.price, req.stopPrice, null
-        )
-      } else {
-        directBinanceClient.placeFuturesOrder(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, req)
-      }
-      if (!isSpot) {
-        secureBinanceVault?.recordBracketVerification(currentUserId, resp.order.stopLossVerified, resp.order.takeProfitVerified)
-      }
-      return resp
+      return executeDirect(localCreds)
     }
     throw IllegalStateException("Connect Binance ${if (isSpot) "Spot" else "Futures"} keys or set Cloudflare Worker URL in Settings.")
   }
@@ -3701,8 +3768,78 @@ class TradingViewModel(
             }
         }
       }
+      // H11: an emergency stop must not merely flip local/Worker status while
+      // LIVE Direct positions stay open. When a matching device key exists,
+      // cancel open Futures orders and reduce-only close every live position
+      // directly, and report any failure instead of claiming success.
+      // (Spot holdings are not auto-sold: their cost basis/ownership is not
+      // tracked here, so they are flagged for manual reconciliation.)
+      var directEmergencyNote = ""
+      if (emergency && cfg.tradingMode != "PAPER") {
+        val localCreds = localCredsOrNull()
+        if (localCreds != null && OrderSafetyPolicy.environmentMatches(cfg.tradingMode, localCreds.environment)) {
+          val failures = mutableListOf<String>()
+          var closedCount = 0
+          try {
+            val liveAccount = directBinanceClient.getFuturesAccount(
+              localCreds.apiKey, localCreds.apiSecret, localCreds.environment
+            )
+            val livePositions = liveAccount.positions.filter { abs(it.positionAmt) > 0.0 }
+            for (pos in livePositions) {
+              runCatching {
+                directBinanceClient.getOpenOrders(
+                  localCreds.apiKey, localCreds.apiSecret, localCreds.environment, pos.symbol
+                ).forEach { ord ->
+                  runCatching {
+                    directBinanceClient.cancelOrder(
+                      localCreds.apiKey, localCreds.apiSecret, localCreds.environment, pos.symbol, ord.orderId
+                    )
+                  }
+                }
+              }
+              try {
+                directBinanceClient.placeFuturesOrder(
+                  localCreds.apiKey, localCreds.apiSecret, localCreds.environment,
+                  BinanceSpotOrderRequest(
+                    symbol = pos.symbol,
+                    side = if (pos.positionSide.equals("SHORT", ignoreCase = true) || pos.positionAmt < 0.0) "BUY" else "SELL",
+                    type = "MARKET",
+                    quantity = abs(pos.positionAmt),
+                    marketCategory = "FUTURES",
+                    leverage = pos.leverage,
+                    marginType = pos.marginType,
+                    reduceOnly = true,
+                    clientOrderId = OrderSafetyPolicy.resolveClientOrderId(
+                      null, "emergency-${pos.symbol}-${pos.positionSide}-${abs(pos.positionAmt)}", "NMEMG"
+                    )
+                  )
+                )
+                closedCount++
+              } catch (e: CancellationException) {
+                throw e
+              } catch (e: Exception) {
+                failures.add("${pos.symbol} ${pos.positionSide}: ${e.message}")
+              }
+            }
+            directEmergencyNote = when {
+              livePositions.isEmpty() -> " No live Direct Futures positions were open."
+              failures.isEmpty() -> " Direct emergency close: $closedCount/${livePositions.size} Futures position(s) closed reduce-only."
+              else -> " Direct emergency close: $closedCount/${livePositions.size} closed; FAILURES (positions may still be open): ${failures.joinToString("; ")}"
+            }
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            directEmergencyNote = " Direct emergency close could not verify/close live Futures positions: ${e.message}. Check Binance immediately."
+          }
+        } else if (localCreds != null) {
+          directEmergencyNote = " Device key environment (${localCreds.environment}) does not match mode ${cfg.tradingMode}; " +
+            "no direct emergency close was attempted. Check Binance immediately."
+        } else {
+          directEmergencyNote = " No device key for a direct emergency close; verify on Binance that the Worker closed all positions."
+        }
+      }
       val status = if (emergency) "EMERGENCY_HALT" else "STOPPED"
-      val summary = workerMsg?.ifBlank { null } ?: if (emergency) "EMERGENCY STOP triggered." else "STOP AI (${cfg.stopSafetyPolicy})."
+      val summary = (workerMsg?.ifBlank { null } ?: if (emergency) "EMERGENCY STOP triggered." else "STOP AI (${cfg.stopSafetyPolicy}).") + directEmergencyNote
       tradingRepo.updateEngineState(currentUserId, status, cfg.tradingMode, remUsed, eng.dailyPnlUsdt + realized, eng.totalRealizedPnlUsdt + realized, remOpen, eng.cycleCount, summary)
       emitLiveEvent(
         "STOPPED",
@@ -3711,7 +3848,9 @@ class TradingViewModel(
         "",
         !emergency
       )
-      _actionBanner.value = workerMsg?.ifBlank { null } ?: if (emergency) "EMERGENCY STOP activated." else "Engine stopped."
+      _actionBanner.value = summary
+    } catch (e: CancellationException) {
+      throw e
     } catch (e: Exception) { _actionBanner.value = formatNetworkThrowable(e) } finally { _isBusy.value = false }
   }
 
@@ -4440,15 +4579,21 @@ class TradingViewModel(
                   leverage = lev,
                   marginType = cfg.futuresMarginType,
                   reduceOnly = false,
-                  noLeverageMode = cfg.noLeverageMode
-                )
+                  noLeverageMode = cfg.noLeverageMode,
+                  clientOrderId = OrderSafetyPolicy.resolveClientOrderId(null, null, "NMAI")
+                ),
+                cfg.tradingMode,
+                requireStopLoss = true
               )
             }
             if (orderAttempt.isFailure) {
               val orderErr = orderAttempt.exceptionOrNull()!!
               if (orderErr is CancellationException ||
                 DirectBinanceFuturesClient.isBinanceCredentialRejection(orderErr) ||
-                DirectBinanceFuturesClient.isTimeoutError(orderErr)
+                DirectBinanceFuturesClient.isTimeoutError(orderErr) ||
+                OrderSafetyPolicy.isAmbiguousOrderOutcome(orderErr) ||
+                orderErr.message.orEmpty().contains("AMBIGUOUS") ||
+                orderErr.message.orEmpty().contains("EMERGENCY")
               ) {
                 throw orderErr
               }
@@ -5167,15 +5312,21 @@ class TradingViewModel(
                 leverage = lev,
                 marginType = cfg.futuresMarginType,
                 reduceOnly = false,
-                noLeverageMode = cfg.noLeverageMode
-              )
+                noLeverageMode = cfg.noLeverageMode,
+                clientOrderId = OrderSafetyPolicy.resolveClientOrderId(null, null, "NMAI")
+              ),
+              cfg.tradingMode,
+              requireStopLoss = true
             )
           }
           if (orderAttempt.isFailure) {
             val orderErr = orderAttempt.exceptionOrNull()!!
             if (orderErr is CancellationException ||
               DirectBinanceFuturesClient.isBinanceCredentialRejection(orderErr) ||
-              DirectBinanceFuturesClient.isTimeoutError(orderErr)
+              DirectBinanceFuturesClient.isTimeoutError(orderErr) ||
+              OrderSafetyPolicy.isAmbiguousOrderOutcome(orderErr) ||
+              orderErr.message.orEmpty().contains("AMBIGUOUS") ||
+              orderErr.message.orEmpty().contains("EMERGENCY")
             ) {
               throw orderErr
             }

@@ -1,0 +1,341 @@
+package com.example
+
+import com.example.data.remote.DirectBinanceFuturesClient
+import com.example.data.remote.DirectTradingHalt
+import com.example.data.remote.OrderSafetyPolicy
+import kotlinx.coroutines.CancellationException
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.IOException
+import java.net.SocketTimeoutException
+
+/**
+ * C2/C3/C4/C6 Android safety policy: pure logic, no network, no Binance.
+ */
+class OrderSafetyPolicyUnitTest {
+
+  // --- C2: clientOrderId resolution / reuse ---
+
+  @Test
+  fun clientOrderId_suppliedIsReusedVerbatimForSameIntent() {
+    val id = OrderSafetyPolicy.resolveClientOrderId("NMQO_abc123", null, "NMFO")
+    assertEquals("NMQO_abc123", id)
+    // Resolving again for a retry of the same intent yields the same id.
+    assertEquals(id, OrderSafetyPolicy.resolveClientOrderId(id, null, "NMFO"))
+  }
+
+  @Test
+  fun clientOrderId_intentSeedIsDeterministicAndDistinctPerIntent() {
+    val a1 = OrderSafetyPolicy.resolveClientOrderId(null, "close-pos-1", "NMCLS")
+    val a2 = OrderSafetyPolicy.resolveClientOrderId(null, "close-pos-1", "NMCLS")
+    val b = OrderSafetyPolicy.resolveClientOrderId(null, "close-pos-2", "NMCLS")
+    assertEquals(a1, a2)
+    assertNotEquals(a1, b)
+    assertTrue(a1.length <= OrderSafetyPolicy.MAX_CLIENT_ORDER_ID_LENGTH)
+  }
+
+  @Test
+  fun clientOrderId_generatedIdsAreUniqueAndWithinLimits() {
+    val ids = (1..50).map { OrderSafetyPolicy.resolveClientOrderId(null, null, "NMFO") }
+    assertEquals(ids.size, ids.toSet().size)
+    assertTrue(ids.all { it.length <= 32 && it.matches(Regex("[A-Za-z0-9_-]+")) })
+  }
+
+  @Test
+  fun clientOrderId_sanitizesAndHashesOverlongIdsWithoutCollision() {
+    assertEquals("abc-def", OrderSafetyPolicy.sanitizeClientOrderId(" abc/def "))
+    assertNull(OrderSafetyPolicy.sanitizeClientOrderId("   "))
+    assertNull(OrderSafetyPolicy.sanitizeClientOrderId(null))
+    val long1 = OrderSafetyPolicy.sanitizeClientOrderId("A".repeat(40) + "1")!!
+    val long2 = OrderSafetyPolicy.sanitizeClientOrderId("A".repeat(40) + "2")!!
+    assertTrue(long1.length <= 32)
+    assertNotEquals(long1, long2)
+  }
+
+  @Test
+  fun clientOrderId_childIdsAreDeterministicAndDistinct() {
+    val parent = OrderSafetyPolicy.resolveClientOrderId(null, "intent-9", "NMFO")
+    val sl = OrderSafetyPolicy.deriveChildClientOrderId(parent, "SL")
+    val tp = OrderSafetyPolicy.deriveChildClientOrderId(parent, "TP")
+    val emg = OrderSafetyPolicy.deriveChildClientOrderId(parent, "EMG")
+    assertEquals(sl, OrderSafetyPolicy.deriveChildClientOrderId(parent, "SL"))
+    assertNotEquals(sl, tp)
+    assertNotEquals(sl, emg)
+    assertTrue(listOf(sl, tp, emg).all { it.length <= 32 })
+  }
+
+  // --- C2: cross-host retry safety ---
+
+  @Test
+  fun crossHostRetry_orderPostWithoutClientIdIsNeverRetried() {
+    assertFalse(
+      OrderSafetyPolicy.isSafeToRetryAcrossHosts(
+        "POST", "/fapi/v1/order", mapOf("symbol" to "BTCUSDT", "side" to "BUY")
+      )
+    )
+    assertFalse(
+      OrderSafetyPolicy.isSafeToRetryAcrossHosts(
+        "POST", "/api/v3/order", mapOf("symbol" to "BTCUSDT")
+      )
+    )
+    assertFalse(
+      OrderSafetyPolicy.isSafeToRetryAcrossHosts(
+        "POST", "/fapi/v1/algoOrder", mapOf("symbol" to "BTCUSDT")
+      )
+    )
+  }
+
+  @Test
+  fun crossHostRetry_orderPostWithClientIdMayRetry() {
+    assertTrue(
+      OrderSafetyPolicy.isSafeToRetryAcrossHosts(
+        "POST", "/fapi/v1/order", mapOf("newClientOrderId" to "NMFO-1")
+      )
+    )
+    assertTrue(
+      OrderSafetyPolicy.isSafeToRetryAcrossHosts(
+        "POST", "/fapi/v1/algoOrder", mapOf("clientAlgoId" to "NMFO-1-SL")
+      )
+    )
+    assertTrue(
+      OrderSafetyPolicy.isSafeToRetryAcrossHosts(
+        "POST", "/api/v3/orderList/oco", mapOf("listClientOrderId" to "NMMG-1-OCO")
+      )
+    )
+    // Blank id does not count.
+    assertFalse(
+      OrderSafetyPolicy.isSafeToRetryAcrossHosts(
+        "POST", "/fapi/v1/order", mapOf("newClientOrderId" to " ")
+      )
+    )
+  }
+
+  @Test
+  fun crossHostRetry_readsDeletesAndStateSettingPostsMayRetry() {
+    assertTrue(OrderSafetyPolicy.isSafeToRetryAcrossHosts("GET", "/fapi/v2/account", emptyMap()))
+    assertTrue(OrderSafetyPolicy.isSafeToRetryAcrossHosts("DELETE", "/fapi/v1/order", mapOf("orderId" to "1")))
+    assertTrue(OrderSafetyPolicy.isSafeToRetryAcrossHosts("POST", "/fapi/v1/leverage", mapOf("leverage" to "5")))
+    assertTrue(OrderSafetyPolicy.isSafeToRetryAcrossHosts("POST", "/fapi/v1/marginType", mapOf("marginType" to "ISOLATED")))
+  }
+
+  @Test
+  fun bracketParams_carryClientIdOnStandardAndAlgoEndpoints() {
+    val std = DirectBinanceFuturesClient.buildBracketOrderParams(
+      symbol = "BTCUSDT", side = "SELL", type = "STOP_MARKET", formattedTrigger = "90000",
+      dualSidePosition = false, positionSide = "LONG", useAlgoEndpoint = false,
+      clientOrderId = "NMFO-1-SL"
+    )
+    assertEquals("NMFO-1-SL", std["newClientOrderId"])
+    assertFalse(std.containsKey("clientAlgoId"))
+
+    val algo = DirectBinanceFuturesClient.buildBracketOrderParams(
+      symbol = "BTCUSDT", side = "SELL", type = "STOP_MARKET", formattedTrigger = "90000",
+      dualSidePosition = false, positionSide = "LONG", useAlgoEndpoint = true,
+      clientOrderId = "NMFO-1-SL"
+    )
+    assertEquals("NMFO-1-SL", algo["clientAlgoId"])
+    assertFalse(algo.containsKey("newClientOrderId"))
+
+    val condAlgo = DirectBinanceFuturesClient.buildConditionalOrderAlgoParams(
+      mapOf("symbol" to "BTCUSDT", "newClientOrderId" to "NMFO-1", "stopPrice" to "90000")
+    )
+    assertEquals("NMFO-1", condAlgo["clientAlgoId"])
+  }
+
+  // --- C6: fallback decision + environment matching ---
+
+  private fun httpError(code: Int, body: String): retrofit2.HttpException =
+    retrofit2.HttpException(retrofit2.Response.error<String>(code, body.toResponseBody(null)))
+
+  @Test
+  fun fallback_definitiveEdgeBlockWithMatchingEnvIsAllowed() {
+    val waf = httpError(
+      502,
+      """{"error":"Binance Futures API error (403): Edge WAF HTTP 403","wafBlocked":true}"""
+    )
+    assertTrue(OrderSafetyPolicy.canFallbackOrderToDirect(waf, "LIVE", "MAINNET").allowed)
+    assertTrue(OrderSafetyPolicy.canFallbackOrderToDirect(waf, "TESTNET", "TESTNET").allowed)
+
+    val geo = httpError(451, """{"error":"restricted location (451)","geoRestricted":true}""")
+    assertTrue(OrderSafetyPolicy.canFallbackOrderToDirect(geo, "LIVE", "MAINNET").allowed)
+  }
+
+  @Test
+  fun fallback_environmentMismatchIsRefusedFailClosed() {
+    val waf = httpError(
+      502,
+      """{"error":"Binance Futures API error (403): Edge WAF HTTP 403","wafBlocked":true}"""
+    )
+    // The critical case: a TESTNET request must never become MAINNET.
+    assertFalse(OrderSafetyPolicy.canFallbackOrderToDirect(waf, "TESTNET", "MAINNET").allowed)
+    assertFalse(OrderSafetyPolicy.canFallbackOrderToDirect(waf, "LIVE", "TESTNET").allowed)
+    assertFalse(OrderSafetyPolicy.canFallbackOrderToDirect(waf, "PAPER", "MAINNET").allowed)
+    assertFalse(OrderSafetyPolicy.canFallbackOrderToDirect(waf, "LIVE", null).allowed)
+    assertFalse(OrderSafetyPolicy.canFallbackOrderToDirect(waf, null, "MAINNET").allowed)
+  }
+
+  @Test
+  fun fallback_ambiguousOutcomesNeverFallBack() {
+    val ambiguous = listOf(
+      SocketTimeoutException("timeout"),
+      IOException("connection reset"),
+      httpError(502, """{"error":"Bad Gateway"}"""),
+      httpError(503, """{"error":"Service Unavailable"}"""),
+      httpError(504, """{"error":"Gateway Timeout"}"""),
+      httpError(429, """{"error":"Too Many Requests"}"""),
+      IllegalStateException("Worker request timed out"),
+      CancellationException("cancelled")
+    )
+    for (err in ambiguous) {
+      val decision = OrderSafetyPolicy.canFallbackOrderToDirect(err, "LIVE", "MAINNET")
+      assertFalse("expected no fallback for $err", decision.allowed)
+      assertTrue(OrderSafetyPolicy.isAmbiguousOrderOutcome(err))
+    }
+  }
+
+  @Test
+  fun fallback_credentialRejectionAndPlainRejectionNeverFallBack() {
+    val cred = IllegalStateException("Binance API error (-2015): Invalid API-key")
+    assertFalse(OrderSafetyPolicy.canFallbackOrderToDirect(cred, "LIVE", "MAINNET").allowed)
+    val rejected = httpError(400, """{"error":"INSUFFICIENT BALANCE"}""")
+    assertFalse(OrderSafetyPolicy.canFallbackOrderToDirect(rejected, "LIVE", "MAINNET").allowed)
+    assertFalse(OrderSafetyPolicy.isAmbiguousOrderOutcome(rejected))
+  }
+
+  @Test
+  fun environmentMatching_isStrict() {
+    assertTrue(OrderSafetyPolicy.environmentMatches("TESTNET", "TESTNET"))
+    assertTrue(OrderSafetyPolicy.environmentMatches("LIVE", "MAINNET"))
+    assertTrue(OrderSafetyPolicy.environmentMatches("MAINNET", "MAINNET"))
+    assertFalse(OrderSafetyPolicy.environmentMatches("TESTNET", "MAINNET"))
+    assertFalse(OrderSafetyPolicy.environmentMatches("LIVE", "TESTNET"))
+    assertFalse(OrderSafetyPolicy.environmentMatches("PAPER", "TESTNET"))
+    assertFalse(OrderSafetyPolicy.environmentMatches("PAPER", "MAINNET"))
+    assertFalse(OrderSafetyPolicy.environmentMatches("", "MAINNET"))
+    assertFalse(OrderSafetyPolicy.environmentMatches("LIVE", ""))
+  }
+
+  @Test
+  fun workerEdgeBlocked_bare502Or503IsNotProofOfNonExecution() {
+    assertFalse(DirectBinanceFuturesClient.isWorkerEdgeBlocked(httpError(502, """{"error":"Bad Gateway"}""")))
+    assertFalse(DirectBinanceFuturesClient.isWorkerEdgeBlocked(httpError(503, """{"error":"Unavailable"}""")))
+    assertTrue(
+      DirectBinanceFuturesClient.isWorkerEdgeBlocked(
+        httpError(502, """{"error":"Edge WAF HTTP 403","wafBlocked":true}""")
+      )
+    )
+  }
+
+  // --- C3: bracket policy ---
+
+  @Test
+  fun bracket_missingStopLossMeansEmergencyClose() {
+    assertEquals(
+      OrderSafetyPolicy.BracketAction.EMERGENCY_CLOSE,
+      OrderSafetyPolicy.bracketAction(
+        stopLossRequested = true, stopLossPlaced = false,
+        takeProfitRequested = true, takeProfitPlaced = true
+      )
+    )
+    assertEquals(
+      OrderSafetyPolicy.BracketAction.EMERGENCY_CLOSE,
+      OrderSafetyPolicy.bracketAction(
+        stopLossRequested = true, stopLossPlaced = false,
+        takeProfitRequested = false, takeProfitPlaced = false
+      )
+    )
+  }
+
+  @Test
+  fun bracket_missingTakeProfitWithStopLossIsWarningOnly() {
+    assertEquals(
+      OrderSafetyPolicy.BracketAction.WARN_TAKE_PROFIT_MISSING,
+      OrderSafetyPolicy.bracketAction(
+        stopLossRequested = true, stopLossPlaced = true,
+        takeProfitRequested = true, takeProfitPlaced = false
+      )
+    )
+    assertEquals(
+      OrderSafetyPolicy.BracketAction.OK,
+      OrderSafetyPolicy.bracketAction(
+        stopLossRequested = true, stopLossPlaced = true,
+        takeProfitRequested = true, takeProfitPlaced = true
+      )
+    )
+    assertEquals(
+      OrderSafetyPolicy.BracketAction.OK,
+      OrderSafetyPolicy.bracketAction(
+        stopLossRequested = false, stopLossPlaced = false,
+        takeProfitRequested = false, takeProfitPlaced = false
+      )
+    )
+  }
+
+  @Test
+  fun bracketDirection_validatesLongAndShortBeforeEntry() {
+    assertNull(OrderSafetyPolicy.validateBracketDirection("BUY", 100.0, 95.0, 110.0))
+    assertNull(OrderSafetyPolicy.validateBracketDirection("SELL", 100.0, 105.0, 90.0))
+    assertNotNull(OrderSafetyPolicy.validateBracketDirection("BUY", 100.0, 105.0, 110.0))
+    assertNotNull(OrderSafetyPolicy.validateBracketDirection("BUY", 100.0, 95.0, 90.0))
+    assertNotNull(OrderSafetyPolicy.validateBracketDirection("SELL", 100.0, 95.0, 90.0))
+    assertNotNull(OrderSafetyPolicy.validateBracketDirection("SELL", 100.0, 105.0, 110.0))
+    assertNotNull(OrderSafetyPolicy.validateBracketDirection("BUY", 100.0, Double.NaN, null))
+    assertNotNull(OrderSafetyPolicy.validateBracketDirection("BUY", 100.0, -1.0, null))
+    assertNull(OrderSafetyPolicy.validateBracketDirection("BUY", 100.0, null, null))
+  }
+
+  @Test
+  fun directTradingHalt_blocksEntriesOnHaltedEnvOnly() {
+    DirectTradingHalt.clear()
+    try {
+      DirectTradingHalt.checkEntryAllowed("MAINNET")
+      DirectTradingHalt.trip("MAINNET", "unprotected BTCUSDT")
+      try {
+        DirectTradingHalt.checkEntryAllowed("MAINNET")
+        fail("expected halt to block MAINNET entries")
+      } catch (expected: IllegalStateException) {
+        assertTrue(expected.message.orEmpty().contains("EMERGENCY HALT"))
+      }
+      // Other environment is unaffected.
+      DirectTradingHalt.checkEntryAllowed("TESTNET")
+    } finally {
+      DirectTradingHalt.clear()
+    }
+    DirectTradingHalt.checkEntryAllowed("MAINNET")
+  }
+
+  // --- C4: local exposure cap ---
+
+  @Test
+  fun exposure_withinLimitsIsAllowed() {
+    assertNull(OrderSafetyPolicy.exposureRejection(emptyList(), 100.0))
+    assertNull(OrderSafetyPolicy.exposureRejection(listOf(1_000.0, 2_000.0), 500.0))
+  }
+
+  @Test
+  fun exposure_singleOrderCapFailsClosed() {
+    assertNotNull(OrderSafetyPolicy.exposureRejection(emptyList(), 10_000.01))
+    assertNotNull(OrderSafetyPolicy.exposureRejection(emptyList(), Double.NaN))
+    assertNotNull(OrderSafetyPolicy.exposureRejection(emptyList(), Double.POSITIVE_INFINITY))
+    assertNotNull(OrderSafetyPolicy.exposureRejection(emptyList(), 0.0))
+    assertNotNull(OrderSafetyPolicy.exposureRejection(emptyList(), -5.0))
+  }
+
+  @Test
+  fun exposure_totalAndPositionCountCapsFailClosed() {
+    // 24_500 existing + 1_000 new > 25_000 total cap.
+    assertNotNull(OrderSafetyPolicy.exposureRejection(listOf(12_000.0, 12_500.0), 1_000.0))
+    // 10 existing positions = cap, even for a tiny order.
+    assertNotNull(OrderSafetyPolicy.exposureRejection(List(10) { 10.0 }, 10.0))
+    assertNull(OrderSafetyPolicy.exposureRejection(List(9) { 10.0 }, 10.0))
+    // Non-finite existing exposure fails closed.
+    assertNotNull(OrderSafetyPolicy.exposureRejection(listOf(Double.NaN), 10.0))
+  }
+}

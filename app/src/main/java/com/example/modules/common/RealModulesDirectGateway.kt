@@ -7,6 +7,7 @@ import com.example.data.remote.BinanceAccountTradeDto
 import com.example.data.remote.BinanceFuturesAccountResponse
 import com.example.data.remote.BinanceSpotOrderRequest
 import com.example.data.remote.DirectBinanceFuturesClient
+import com.example.data.remote.OrderSafetyPolicy
 import com.example.domain.formatCryptoPrice
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -26,12 +27,14 @@ import kotlin.math.max
 object RealModulesDirectMath {
   private const val ESTIMATED_TAKER_RATE = 0.0005
 
-  fun shouldFallbackToDirect(err: Throwable): Boolean {
-    if (DirectBinanceFuturesClient.isBinanceCredentialRejection(err)) return false
-    if (DirectBinanceFuturesClient.isWorkerEdgeBlocked(err)) return true
-    val msg = err.message.orEmpty()
-    return isEdgeBlockedMessage(msg)
-  }
+  /**
+   * C6: direct fallback is allowed ONLY for a definitive pre-execution edge
+   * block (WAF 403 / geo 451 reported by the Worker). Timeout, 5xx (incl.
+   * bare 502/503), 429, I/O errors and cancellation are ambiguous — the
+   * Worker may already have executed — and never fall back.
+   */
+  fun shouldFallbackToDirect(err: Throwable): Boolean =
+    OrderSafetyPolicy.isDefinitiveEdgeBlock(err)
 
   fun isEdgeBlockedMessage(message: String?): Boolean {
     if (message.isNullOrBlank()) return false
@@ -41,9 +44,8 @@ object RealModulesDirectMath {
       message.contains("(403)", ignoreCase = true) ||
       message.contains("(451)", ignoreCase = true) ||
       message.contains("HTTP 451", ignoreCase = true) ||
-      message.contains("restricted location", ignoreCase = true) ||
-      message.contains("HTTP 502", ignoreCase = true) ||
-      message.contains("HTTP 503", ignoreCase = true)
+      message.contains("restricted location", ignoreCase = true)
+    // NOTE: bare HTTP 502/503 are deliberately NOT edge-block proof (C6).
   }
 
   fun utcDayKey(timestampMs: Long): String {
@@ -295,6 +297,53 @@ class RealModulesDirectGateway(
     workerBlockedUntilMs = 0L
   }
 
+  /** Cancellation is never converted into a fallback or a Result failure. */
+  private fun throwIfCancellation(err: Throwable) {
+    if (OrderSafetyPolicy.isCancellation(err)) throw err
+  }
+
+  private fun <T> Result<T>.rethrowCancellation(): Result<T> {
+    exceptionOrNull()?.let { throwIfCancellation(it) }
+    return this
+  }
+
+  /**
+   * C6 gate for Worker ORDER failures (open/close): returns a failure Result
+   * when direct execution is forbidden, or null when fallback may proceed
+   * (definitive edge block + MAINNET device key for these LIVE modules).
+   */
+  private fun <T> orderFallbackGate(err: Throwable): Result<T>? {
+    throwIfCancellation(err)
+    val deviceEnv = secureBinanceVault.getCredentials(userId)?.environment
+    val decision = OrderSafetyPolicy.canFallbackOrderToDirect(err, "LIVE", deviceEnv)
+    if (decision.allowed) {
+      markWorkerEdgeBlocked()
+      return null
+    }
+    return Result.failure(
+      IllegalStateException("${decision.reason} Worker error: ${err.message}", err)
+    )
+  }
+
+  /**
+   * Reconciliation before a direct OPEN (C6): if Binance already shows a
+   * position on this symbol, the Worker (or another module) may have opened
+   * it; refusing prevents a duplicate/stacked entry.
+   */
+  private suspend fun assertNoExistingDirectPosition(creds: LocalBinanceCredentials, symbol: String) {
+    val account = directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, "MAINNET")
+    val existing = account.positions.firstOrNull {
+      it.symbol.equals(symbol, ignoreCase = true) && kotlin.math.abs(it.positionAmt) > 0.0
+    }
+    if (existing != null) {
+      throw IllegalStateException(
+        "Direct entry refused: Binance already shows an open ${existing.symbol} ${existing.positionSide} " +
+          "position (qty=${existing.positionAmt}). Reconcile it before opening another; " +
+          "this prevents duplicating an order the Worker may already have executed."
+      )
+    }
+  }
+
   private fun requireMainnetDirectCreds(workerReason: String): LocalBinanceCredentials {
     val creds = secureBinanceVault.getCredentials(userId)
       ?: throw IllegalStateException(
@@ -403,6 +452,7 @@ class RealModulesDirectGateway(
         markWorkerEdgeBlocked()
       } else {
         val err = workerRes.exceptionOrNull()!!
+        throwIfCancellation(err)
         workerErrMsg = err.message.orEmpty()
         if (!RealModulesDirectMath.shouldFallbackToDirect(err)) {
           return Result.failure(err)
@@ -425,6 +475,7 @@ class RealModulesDirectGateway(
         return workerRes
       }
       val err = workerRes.exceptionOrNull()
+      if (err != null) throwIfCancellation(err)
       if (err != null && RealModulesDirectMath.shouldFallbackToDirect(err)) {
         markWorkerEdgeBlocked()
       }
@@ -452,6 +503,7 @@ class RealModulesDirectGateway(
         return workerRes
       }
       val err = workerRes.exceptionOrNull()!!
+      throwIfCancellation(err)
       if (!RealModulesDirectMath.shouldFallbackToDirect(err)) {
         return Result.failure(err)
       }
@@ -631,14 +683,12 @@ class RealModulesDirectGateway(
         return workerRes
       }
       val err = workerRes.exceptionOrNull()!!
-      if (!RealModulesDirectMath.shouldFallbackToDirect(err)) {
-        return Result.failure(err)
-      }
-      markWorkerEdgeBlocked()
+      orderFallbackGate<ModuleOpenResponseDto>(err)?.let { return it }
     }
 
     return runCatching {
       val creds = requireMainnetDirectCreds("Worker Edge WAF HTTP 403")
+      assertNoExistingDirectPosition(creds, req.symbol.uppercase())
       val account = fetchDirectAccountSummary(creds)
       account.blockerReason?.let { throw IllegalStateException(it) }
 
@@ -674,7 +724,8 @@ class RealModulesDirectGateway(
           leverage = lev,
           noLeverageMode = lev == 1,
           marginType = "ISOLATED",
-          reduceOnly = false
+          reduceOnly = false,
+          clientOrderId = req.clientOrderId
         )
       )
       val ord = placed.order
@@ -739,7 +790,7 @@ class RealModulesDirectGateway(
         st
       }
       ModuleOpenResponseDto(position = position, state = nextState)
-    }
+    }.rethrowCancellation()
   }
 
   suspend fun closeQuick(positionId: String?, reason: String): Result<ModuleCloseResponseDto> {
@@ -750,15 +801,12 @@ class RealModulesDirectGateway(
         return workerRes
       }
       val err = workerRes.exceptionOrNull()!!
-      if (!RealModulesDirectMath.shouldFallbackToDirect(err)) {
-        return Result.failure(err)
-      }
-      markWorkerEdgeBlocked()
+      orderFallbackGate<ModuleCloseResponseDto>(err)?.let { return it }
     }
     return runCatching {
       val creds = requireMainnetDirectCreds("Worker Edge WAF HTTP 403")
       closeDirectPosition(creds, "QUICK", positionId, reason).getOrThrow()
-    }
+    }.rethrowCancellation()
   }
 
   suspend fun openSignal(req: OpenSignalModuleRequest): Result<ModuleOpenResponseDto> {
@@ -769,14 +817,16 @@ class RealModulesDirectGateway(
         return workerRes
       }
       val err = workerRes.exceptionOrNull()!!
-      if (!RealModulesDirectMath.shouldFallbackToDirect(err)) {
-        return Result.failure(err)
-      }
-      markWorkerEdgeBlocked()
+      orderFallbackGate<ModuleOpenResponseDto>(err)?.let { return it }
     }
 
     return runCatching {
+      // C3: autonomous Signal entries require a valid stop-loss up front.
+      if (!req.stopLoss.isFinite() || req.stopLoss <= 0.0) {
+        throw IllegalStateException("Signal entry refused: a valid Stop Loss is required (got ${req.stopLoss}).")
+      }
       val creds = requireMainnetDirectCreds("Worker Edge WAF HTTP 403")
+      assertNoExistingDirectPosition(creds, req.symbol.uppercase())
       val account = fetchDirectAccountSummary(creds)
       account.blockerReason?.let { throw IllegalStateException(it) }
 
@@ -818,8 +868,10 @@ class RealModulesDirectGateway(
           leverage = lev,
           noLeverageMode = lev == 1,
           marginType = "ISOLATED",
-          reduceOnly = false
-        )
+          reduceOnly = false,
+          clientOrderId = req.clientOrderId
+        ),
+        requireStopLoss = true
       )
       val ord = placed.order
       val now = System.currentTimeMillis()
@@ -890,7 +942,7 @@ class RealModulesDirectGateway(
         st
       }
       ModuleOpenResponseDto(position = position, state = nextState)
-    }
+    }.rethrowCancellation()
   }
 
   suspend fun closeSignal(positionId: String, reason: String): Result<ModuleCloseResponseDto> {
@@ -901,15 +953,12 @@ class RealModulesDirectGateway(
         return workerRes
       }
       val err = workerRes.exceptionOrNull()!!
-      if (!RealModulesDirectMath.shouldFallbackToDirect(err)) {
-        return Result.failure(err)
-      }
-      markWorkerEdgeBlocked()
+      orderFallbackGate<ModuleCloseResponseDto>(err)?.let { return it }
     }
     return runCatching {
       val creds = requireMainnetDirectCreds("Worker Edge WAF HTTP 403")
       closeDirectPosition(creds, "SIGNAL", positionId, reason).getOrThrow()
-    }
+    }.rethrowCancellation()
   }
 
   private suspend fun closeDirectPosition(
@@ -947,7 +996,8 @@ class RealModulesDirectGateway(
         leverage = target.leverage,
         noLeverageMode = target.leverage == 1,
         marginType = target.marginType,
-        reduceOnly = true
+        reduceOnly = true,
+        clientOrderId = OrderSafetyPolicy.resolveClientOrderId(null, "close-${target.id}", "NMCLS")
       )
     )
     val ord = closeResp.order
@@ -1047,7 +1097,7 @@ class RealModulesDirectGateway(
       st
     }
     ModuleCloseResponseDto(closedTrade = closedTrade, state = nextState)
-  }
+  }.rethrowCancellation()
 
   suspend fun updateQuickConfig(req: UpdateModuleConfigRequest): Result<ModuleStateDto> =
     updateConfigInternal("QUICK", req)
@@ -1075,6 +1125,7 @@ class RealModulesDirectGateway(
       val workerRes = if (module == "SIGNAL") backendClient.updateSignalConfig(req) else backendClient.updateQuickConfig(req)
       if (workerRes.isSuccess) return workerRes
       val err = workerRes.exceptionOrNull()
+      if (err != null) throwIfCancellation(err)
       if (err != null && RealModulesDirectMath.shouldFallbackToDirect(err)) {
         markWorkerEdgeBlocked()
       }

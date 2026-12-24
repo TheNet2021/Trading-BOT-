@@ -633,8 +633,36 @@ export async function openMicroGrowthSpotPosition(
       slOrderId = slOnly.orderId;
       const openOrders = await client.getSpotOpenOrders(creds.apiKey, creds.apiSecret, "MAINNET", symbol).catch(() => []);
       slVerified = openOrders.some((o) => o.orderId === slOnly.orderId || o.type.includes("STOP_LOSS"));
-    } catch {
-      // Both failed — explicitly mark UNPROTECTED_ALERT
+    } catch (slErr) {
+      protectionError = `${protectionError} | SL fallback failed: ${slErr instanceof Error ? slErr.message : "error"}`;
+      // Fail-safe (C3): never sit on an unprotected Spot position with only
+      // an alert — emergency market-sell the filled quantity immediately.
+      try {
+        const emergencySell = await client.placeSpotOrder(creds.apiKey, creds.apiSecret, "MAINNET", {
+          symbol,
+          side: "SELL",
+          type: "MARKET",
+          quantity: Number(formatToStep(sellableQty, filters.stepSize)),
+          newClientOrderId: `NMMG_EMG_${now.toString(36)}`,
+        });
+        const emergencyState = appendAudit(
+          { ...state, activePosition: null },
+          "PROTECTION_FAILED_EMERGENCY_CLOSED",
+          symbol,
+          "CLOSED",
+          `OCO and SL protection failed; position emergency-sold (order ${emergencySell.orderId}). ${protectionError}`,
+          emergencySell.orderId
+        );
+        await vault.saveMicroGrowthState(uid, emergencyState);
+        throw new Error(
+          `CRITICAL: Micro Growth protection failed for ${symbol}; position emergency-closed via MARKET SELL (order ${emergencySell.orderId}).`
+        );
+      } catch (emergencyErr) {
+        if (emergencyErr instanceof Error && emergencyErr.message.startsWith("CRITICAL: Micro Growth protection failed")) {
+          throw emergencyErr;
+        }
+        protectionError = `${protectionError} | EMERGENCY SELL FAILED: ${emergencyErr instanceof Error ? emergencyErr.message : "error"} — UNPROTECTED, manual intervention required.`;
+      }
     }
   }
 

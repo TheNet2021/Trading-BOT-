@@ -26,6 +26,7 @@ import {
   GeminiUpstreamError,
   StrategyRulePromptDto,
 } from "./geminiAgent";
+import { isUidAllowedWhenAllowlistConfigured, resolveClientOrderId } from "./criticalSafety";
 import { IsolateRateLimiter, linkAbortSignals, mapWithConcurrency } from "./rateLimit";
 import { DeterministicRiskEngine } from "./riskEngine";
 import { FreePlanStorageVault } from "./storageVault";
@@ -206,6 +207,9 @@ async function authenticateRequest(request: Request, env: WorkerEnv): Promise<{ 
 
   const projectId = (env.FIREBASE_PROJECT_ID || "gen-lang-client-0530048392").trim();
   const verified = await verifyFirebaseIdToken(bearerToken, projectId);
+  if (!isUidAllowedWhenAllowlistConfigured(verified.uid, env)) {
+    throw new Error("This Firebase account is not on the worker owner allowlist (OWNER_UID/ALLOWED_UIDS).");
+  }
 
   if (env.ENFORCE_APP_CHECK === "true") {
     const appCheckToken = (request.headers.get("X-Firebase-AppCheck") || "").trim();
@@ -609,6 +613,17 @@ export async function runScheduledUserCycle(
   const creds = await vault.getCredentials(uid);
   const now = Date.now();
   const mode = config.tradingMode || runtime.activeMode || "PAPER";
+  // Daily loss gate must use actually-closed trades, not a stale counter (C7).
+  runtime.dailyPnlUsdt = await vault.getDailyPnlUsdt(uid, now);
+  // Autonomous LIVE requires durable state; ephemeral memory can lose
+  // position/engine state on isolate recycle while real positions are open.
+  if (mode === "LIVE" && runtime.status === "RUNNING" && !env.NEMOTRADE_KV) {
+    runtime.lastActionSummary =
+      "Autonomous LIVE refused: bind NEMOTRADE_KV for durable engine state before live trading.";
+    runtime.lastCycleTimestampMs = now;
+    await vault.saveEngineRuntime(runtime);
+    return;
+  }
 
   // --- PASS 1: KEEP TRACKING (Real TESTNET/LIVE positions + closure detection + SL/TP guard) ---
   if (config.keepTrackingEnabled && creds && mode !== "PAPER" && creds.environment === (mode === "LIVE" ? "MAINNET" : "TESTNET")) {
@@ -1289,6 +1304,21 @@ export async function runScheduledUserCycle(
       const orderSide: "BUY" | "SELL" = posSide === "SHORT" ? "SELL" : "BUY";
 
       if (mode !== "PAPER" && creds) {
+        const cronClientOrderId = resolveClientOrderId(
+          undefined,
+          `cron:${uid}:${cand.symbol}:${posSide}:${Math.floor(now / 60_000)}`,
+          "NMCR"
+        );
+        const reservation = await vault.acquireExposureReservation(
+          uid,
+          cronClientOrderId,
+          candValidation.computedOrderNotionalUsdt
+        );
+        if (!reservation.approved) {
+          cand.status = "REJECTED_RISK";
+          cand.rejectionReason = reservation.reason;
+          continue;
+        }
         try {
           const placed = await binanceClient.placeFuturesOrder(creds.apiKey, creds.apiSecret, creds.environment, {
             symbol: cand.symbol,
@@ -1301,7 +1331,10 @@ export async function runScheduledUserCycle(
             noLeverageMode: cronNoLeverage,
             marginType: config.futuresMarginType,
             positionSide: posSide,
+            newClientOrderId: cronClientOrderId,
+            requireStopLoss: true,
           });
+          await vault.releaseExposureReservation(uid, cronClientOrderId);
           await vault.saveDiagnosticExecutionState({
             userId: uid,
             orderExecutionReady: placed.executedQty > 0,
@@ -1357,6 +1390,7 @@ export async function runScheduledUserCycle(
           executedCandidate = cand;
           break;
         } catch (execErr) {
+          await vault.releaseExposureReservation(uid, cronClientOrderId).catch(() => undefined);
           const info = extractBinanceErrorDetails(execErr);
           if (info.wafBlocked || info.geoRestricted || info.binanceCode === -2015 || info.responseStatus === 401 || info.responseStatus === 403) {
             throw execErr;
@@ -1420,6 +1454,7 @@ export async function runScheduledUserCycle(
 
 export default {
   async fetch(request: Request, env: WorkerEnv, _ctx: ExecutionContextLike): Promise<Response> {
+    binanceClient.setGlobalExposureLimitsFromEnv(env);
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const method = request.method.toUpperCase();
@@ -2322,6 +2357,7 @@ export default {
             marginType,
             reduceOnly,
             positionSide,
+            newClientOrderId: typeof body.clientOrderId === "string" ? body.clientOrderId : undefined,
           });
 
           const resolvedPosSide: "LONG" | "SHORT" =
@@ -2484,6 +2520,7 @@ export default {
             price,
             stopPrice,
             timeInForce,
+            newClientOrderId: typeof body.clientOrderId === "string" ? body.clientOrderId : undefined,
           });
           await vault.saveDiagnosticExecutionState({
             userId: uid,
@@ -4504,6 +4541,7 @@ export default {
   async scheduled(_event: ScheduledEventLike, env: WorkerEnv, ctx: ExecutionContextLike): Promise<void> {
     const vault = new FreePlanStorageVault(env);
     const binanceClient = new BinanceFuturesClient();
+    binanceClient.setGlobalExposureLimitsFromEnv(env);
     ctx.waitUntil(
       (async () => {
         const users = await vault.listRegisteredUsers();

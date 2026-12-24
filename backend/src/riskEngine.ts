@@ -52,6 +52,25 @@ export class DeterministicRiskEngine {
     if (runtime.status !== "RUNNING") {
       return this.reject("Trading engine is STOPPED; start engine before automated Futures execution.");
     }
+    const finiteInputs = [
+      config.allocatedCapitalUsdt,
+      config.maxRiskPerTradePct,
+      config.maxDailyLossPct,
+      config.maxOpenPositions,
+      config.maxExposurePct,
+      config.minRiskRewardRatio,
+      runtime.allocatedUsedUsdt,
+      runtime.dailyPnlUsdt,
+      runtime.openPositionsCount,
+      decision.entryPrice,
+      decision.stopLoss,
+      decision.takeProfit,
+      decision.confidence,
+      decision.positionFraction,
+    ];
+    if (finiteInputs.some((v) => !Number.isFinite(v))) {
+      return this.reject("Risk engine refused non-finite config/runtime/decision input (fail-closed).");
+    }
     if (config.tradingMode === "LIVE" && !config.liveModeUnlocked) {
       return this.reject("Live Autonomous mode is locked until explicitly unlocked by the user.");
     }

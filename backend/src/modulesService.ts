@@ -716,6 +716,7 @@ export async function openSignalLivePosition(
       marginType: state.riskConfig.marginType || "ISOLATED",
       noLeverageMode: leverage === 1,
       newClientOrderId: clientOrderId,
+      requireStopLoss: true,
     });
 
     const verifiedStatus = classifyOrderStatus(order.status, order.executedQty, order.origQty);

@@ -1,7 +1,17 @@
+import {
+  DEFAULT_GLOBAL_EXPOSURE_LIMITS,
+  deriveChildClientOrderId,
+  evaluateGlobalExposure,
+  globalExposureLimitsFromEnv,
+  globalInFlightExposure,
+  GlobalExposureLimits,
+  isSafeToRetryAmbiguousRequest,
+  resolveClientOrderId,
+} from "./criticalSafety";
 import { maskApiKey, signBinanceQuery } from "./cryptoWeb";
 import { fetchWithTimeout } from "./rateLimit";
 import { OHLCVCandle } from "./technicalAnalysis";
-import { BinanceEnvironment, BinanceSpotAccount, BinanceSpotOrderResult } from "./types";
+import { BinanceEnvironment, BinanceSpotAccount, BinanceSpotOrderResult, WorkerEnv } from "./types";
 
 export interface BinanceBalance {
   asset: string;
@@ -34,6 +44,7 @@ export interface BinanceOrderResult {
   dualSidePosition?: boolean;
   effectiveMarginType?: string;
   bracketWarning?: string;
+  clientOrderId?: string;
 }
 
 export interface BinanceOpenOrderDto {
@@ -240,6 +251,12 @@ export interface RequestBudgetOptions {
 
 export class BinanceFuturesClient {
   private usedWeight1m = 0;
+  private exposureLimits: GlobalExposureLimits = { ...DEFAULT_GLOBAL_EXPOSURE_LIMITS };
+
+  /** Apply owner-configured global exposure caps (env) to this client. */
+  setGlobalExposureLimitsFromEnv(env: WorkerEnv): void {
+    this.exposureLimits = globalExposureLimitsFromEnv(env);
+  }
   private serverOffsetMs: Record<BinanceEnvironment, number> = {
     MAINNET: 0,
     TESTNET: 0,
@@ -277,6 +294,11 @@ export class BinanceFuturesClient {
     this.klinesCache.clear();
     this.exchangeInfoCache.clear();
     this.preferredHostByEnv.clear();
+  }
+
+  private static isDuplicateClientOrderIdError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err || "");
+    return /duplicate|not unique|client order id/i.test(msg) || msg.includes("-2010");
   }
 
   private static isAlgoOrderEndpointRequired(err: unknown): boolean {
@@ -371,22 +393,39 @@ export class BinanceFuturesClient {
         const isTimeoutErr =
           (err instanceof Error && err.name === "TimeoutError") ||
           msg.toLowerCase().includes("timed out");
-        if (
-          isTimeoutErr ||
-          (err instanceof BinanceApiError && (err.wafBlocked || err.httpStatus >= 500 || err.httpStatus === 429 || err.httpStatus === 418)) ||
+        // Definite pre-execution rejections (edge WAF / rate limit) are safe
+        // to retry on another host. Ambiguous failures (timeout, 5xx,
+        // connection drop) may mean Binance already executed the order:
+        // only re-send when the request is idempotent or carries a client
+        // order id Binance deduplicates (C2). Otherwise fail explicitly
+        // instead of risking a duplicate trade.
+        const definiteRejection =
+          (err instanceof BinanceApiError && (err.wafBlocked || err.httpStatus === 429 || err.httpStatus === 418)) ||
           msg.includes("Edge WAF HTTP 403") ||
           msg.includes("Binance HTTP 403") ||
+          msg.includes("(429)");
+        const ambiguousFailure =
+          isTimeoutErr ||
+          (err instanceof BinanceApiError && err.httpStatus >= 500) ||
           msg.includes("fetch failed") ||
           msg.includes("(503)") ||
           msg.includes("(502)") ||
           msg.includes("(500)") ||
-          msg.includes("(429)") ||
-          msg.includes("AbortError")
-        ) {
+          msg.includes("AbortError");
+        if (definiteRejection || (ambiguousFailure && isSafeToRetryAmbiguousRequest(init.method || "GET", pathAndQuery, init.body))) {
           if (envForPref && this.preferredHostByEnv.get(envForPref) === base) {
             this.preferredHostByEnv.delete(envForPref);
           }
           continue;
+        }
+        if (ambiguousFailure) {
+          throw new BinanceApiError({
+            message: `AMBIGUOUS ORDER OUTCOME on ${pathAndQuery.split("?")[0]}: request may have executed; not re-sent to another host. Reconcile by client order id / open orders before retrying. (${msg})`,
+            component: this.classifyComponentFromPath(pathAndQuery),
+            httpStatus: 504,
+            host: base,
+            recommendedAction: "Query the order by clientOrderId and check positions before any new order.",
+          });
         }
         throw lastError;
       }
@@ -441,7 +480,15 @@ export class BinanceFuturesClient {
       this.usedWeight1m = Number(weightHeader) || 0;
     }
 
-    if ((res.status === 429 || res.status === 418 || res.status >= 502) && attempt < maxRetries && !budget.signal?.aborted) {
+    // 429/418 are explicit rejections (safe to retry). 5xx is ambiguous for
+    // order POSTs: retry only idempotent / client-order-id requests (C2).
+    if (
+      (res.status === 429 ||
+        res.status === 418 ||
+        (res.status >= 502 && isSafeToRetryAmbiguousRequest(init.method || "GET", pathAndQuery || url, init.body))) &&
+      attempt < maxRetries &&
+      !budget.signal?.aborted
+    ) {
       const retryAfterSec = Math.min(2, Math.max(1, Number(res.headers.get("retry-after") || "1")));
       await new Promise((r) => setTimeout(r, retryAfterSec * 300 * (attempt + 1)));
       return this.requestWithBackoff(url, init, attempt + 1, host, pathAndQuery, budget);
@@ -1762,9 +1809,11 @@ export class BinanceFuturesClient {
     stopPrice: number,
     tickSize: number,
     dualSidePosition: boolean,
-    positionSide: "LONG" | "SHORT"
+    positionSide: "LONG" | "SHORT",
+    bracketClientOrderId?: string
   ): Promise<string> {
     const hosts = this.getFuturesHosts(env);
+    const clientOrderId = resolveClientOrderId(bracketClientOrderId, undefined, "NMBR");
     let currentStopPrice = stopPrice;
     let useAlgoEndpoint = this.algoOrderEndpointPreferred.get(env) === true;
 
@@ -1795,6 +1844,9 @@ export class BinanceFuturesClient {
       if (dualSidePosition) {
         params.positionSide = positionSide;
       }
+      // Same id across every retry/host/endpoint switch of this bracket.
+      if (useAlgoEndpoint) params.clientAlgoId = clientOrderId;
+      else params.newClientOrderId = clientOrderId;
       try {
         const res = (await this.signedRequestAcrossHosts(
           hosts,
@@ -1857,9 +1909,22 @@ export class BinanceFuturesClient {
       positionSide?: "LONG" | "SHORT";
       skipBalanceCheck?: boolean;
       newClientOrderId?: string;
+      /** Seed for a deterministic client order id for this order intent. */
+      clientOrderSeed?: string;
+      /** Autonomous entries: refuse to enter without a valid stop-loss. */
+      requireStopLoss?: boolean;
     }
   ): Promise<BinanceOrderResult> {
     const cleanSym = opts.symbol.toUpperCase();
+    // One id per order intent, reused across hosts/retries/endpoints (C2).
+    const entryClientOrderId = resolveClientOrderId(opts.newClientOrderId, opts.clientOrderSeed, "NMFO");
+    if (opts.requireStopLoss && !opts.reduceOnly && !(opts.stopLoss !== undefined && Number.isFinite(opts.stopLoss) && opts.stopLoss > 0)) {
+      throw new BinanceApiError({
+        message: `Autonomous Futures entry for ${cleanSym} refused: a valid stop-loss is required before entry.`,
+        component: "BINANCE_BRACKET_SL",
+        httpStatus: 400,
+      });
+    }
     const hosts = this.getFuturesHosts(env);
     const dualSidePosition = await this.getPositionMode(apiKey, apiSecret, env);
 
@@ -1922,6 +1987,7 @@ export class BinanceFuturesClient {
       });
     }
 
+    let gateAccount: BinanceFuturesAccountSummary | null = null;
     if (!opts.reduceOnly && refPrice > 0) {
       const notional = roundedQty * refPrice;
       if (notional < filters.minNotional) {
@@ -1934,6 +2000,7 @@ export class BinanceFuturesClient {
       }
       if (!opts.skipBalanceCheck) {
         const acct = await this.getFuturesAccount(apiKey, apiSecret, env);
+        gateAccount = acct;
         const requiredMargin = notional / effectiveLev;
         if (acct.availableBalance + 1e-6 < requiredMargin) {
           throw new BinanceApiError({
@@ -1944,6 +2011,46 @@ export class BinanceFuturesClient {
           });
         }
       }
+    }
+
+    // Global exposure gate (C4): every Futures entry from any engine passes
+    // here. Current exposure comes from live account positions (cross-engine
+    // truth) plus in-flight reservations from parallel submissions.
+    let reservedNotionalUsdt = 0;
+    if (!opts.reduceOnly) {
+      const gateRefPrice =
+        refPrice > 0
+          ? refPrice
+          : Math.max(opts.price || 0, opts.stopLoss || 0, opts.takeProfit || 0) * 1.1;
+      const proposedNotional = gateRefPrice > 0 ? roundedQty * gateRefPrice : Number.NaN;
+      if (!gateAccount) {
+        gateAccount = await this.getFuturesAccount(apiKey, apiSecret, env).catch((err) => {
+          throw new BinanceApiError({
+            message: `Global exposure gate: could not read live Futures positions, entry refused (fail-closed). (${err instanceof Error ? err.message : "error"})`,
+            component: "BINANCE_FUTURES_ACCOUNT",
+            httpStatus: 502,
+          });
+        });
+      }
+      const livePositions = gateAccount.positions.filter((pos) => Math.abs(pos.positionAmt) > 0);
+      const currentNotional = livePositions.reduce((sum, pos) => sum + Math.abs(pos.notional || 0), 0);
+      const gate = evaluateGlobalExposure({
+        proposedNotionalUsdt: proposedNotional,
+        currentNotionalUsdt: currentNotional,
+        reservedNotionalUsdt: globalInFlightExposure.totalReservedUsdt(entryClientOrderId),
+        openPositionsCount: livePositions.length,
+        isNewPosition: !livePositions.some((pos) => pos.symbol.toUpperCase() === cleanSym),
+        limits: this.exposureLimits,
+      });
+      if (!gate.approved) {
+        throw new BinanceApiError({
+          message: gate.reason,
+          component: "GLOBAL_EXPOSURE_GATE",
+          httpStatus: 403,
+        });
+      }
+      reservedNotionalUsdt = proposedNotional;
+      globalInFlightExposure.reserve(entryClientOrderId, reservedNotionalUsdt);
     }
 
     // Validate SL/TP orientation against live markPrice before submitting entry
@@ -2039,11 +2146,10 @@ export class BinanceFuturesClient {
       if (params.price) algoParams.price = params.price;
       if (params.timeInForce) algoParams.timeInForce = params.timeInForce;
       if (params.stopPrice) algoParams.triggerPrice = params.stopPrice;
+      algoParams.clientAlgoId = entryClientOrderId;
       return algoParams;
     };
-    if (opts.newClientOrderId && /^[A-Za-z0-9_-]{1,36}$/.test(opts.newClientOrderId)) {
-      params.newClientOrderId = opts.newClientOrderId;
-    }
+    params.newClientOrderId = entryClientOrderId;
 
     let res: {
       symbol?: string;
@@ -2085,10 +2191,40 @@ export class BinanceFuturesClient {
           env,
           buildSubmissionParams(true)
         )) as typeof res;
+      } else if (!submittedViaAlgo && BinanceFuturesClient.isDuplicateClientOrderIdError(err)) {
+        // Same intent already reached Binance: adopt the existing order
+        // instead of treating the duplicate rejection as a new failure.
+        const existing = await this.getFuturesOrderByClientId(
+          apiKey,
+          apiSecret,
+          env,
+          cleanSym,
+          entryClientOrderId
+        );
+        res = {
+          symbol: existing.symbol,
+          orderId: existing.orderId,
+          status: existing.status,
+          type: existing.type,
+          side: existing.side,
+          positionSide: existing.positionSide,
+          price: String(existing.price),
+          avgPrice: String(existing.avgPrice),
+          origQty: String(existing.origQty),
+          executedQty: String(existing.executedQty),
+          cumQuote: String(existing.cumQuote),
+        };
       } else {
+        // Definitive 4xx rejection: release the reservation. Ambiguous
+        // outcomes keep it until TTL so parallel engines stay conservative.
+        if (err instanceof BinanceApiError && err.httpStatus >= 400 && err.httpStatus < 500) {
+          globalInFlightExposure.release(entryClientOrderId);
+        }
         throw err;
       }
     }
+    // Position is now visible via live account gate; reservation no longer needed.
+    globalInFlightExposure.release(entryClientOrderId);
 
     const orderIdStr = String(submittedViaAlgo ? res.algoId ?? res.orderId ?? "" : res.orderId ?? res.algoId ?? "");
     if (!orderIdStr) {
@@ -2195,7 +2331,8 @@ export class BinanceFuturesClient {
             safeSl,
             filters.tickSize,
             dualSidePosition,
-            resolvedPositionSide
+            resolvedPositionSide,
+            deriveChildClientOrderId(entryClientOrderId, "SL")
           );
         } catch (err) {
           warnings.push(`SL bracket: ${err instanceof Error ? err.message : "rejected"}`);
@@ -2220,7 +2357,8 @@ export class BinanceFuturesClient {
             safeTp,
             filters.tickSize,
             dualSidePosition,
-            resolvedPositionSide
+            resolvedPositionSide,
+            deriveChildClientOrderId(entryClientOrderId, "TP")
           );
         } catch (err) {
           warnings.push(`TP bracket: ${err instanceof Error ? err.message : "rejected"}`);
@@ -2259,9 +2397,44 @@ export class BinanceFuturesClient {
       }
     }
 
+    // Fail-safe bracket policy (C3): if a stop-loss was supplied/required
+    // but could not be placed, never leave the position unprotected with
+    // only a warning — close it reduce-only immediately and surface a
+    // hard error. TP-only failure with SL in place stays a warning.
+    if (!opts.reduceOnly && executedQty > 0 && opts.stopLoss && opts.stopLoss > 0 && !stopLossOrderId) {
+      const closeSide: "BUY" | "SELL" = opts.side === "BUY" ? "SELL" : "BUY";
+      try {
+        const emergency = await this.placeFuturesOrder(apiKey, apiSecret, env, {
+          symbol: cleanSym,
+          side: closeSide,
+          type: "MARKET",
+          quantity: executedQty,
+          reduceOnly: true,
+          positionSide: resolvedPositionSide,
+          skipBalanceCheck: true,
+          newClientOrderId: deriveChildClientOrderId(entryClientOrderId, "EMG"),
+        });
+        throw new BinanceApiError({
+          message: `CRITICAL: stop-loss bracket failed after ${cleanSym} entry (${warnings.join("; ") || "SL not placed"}); position emergency-closed reduce-only (order ${emergency.orderId}).`,
+          component: "BINANCE_BRACKET_SL",
+          httpStatus: 502,
+        });
+      } catch (emergencyErr) {
+        if (emergencyErr instanceof BinanceApiError && emergencyErr.message.startsWith("CRITICAL: stop-loss bracket failed")) {
+          throw emergencyErr;
+        }
+        throw new BinanceApiError({
+          message: `CRITICAL UNPROTECTED POSITION: stop-loss bracket failed after ${cleanSym} entry AND emergency reduce-only close failed (${emergencyErr instanceof Error ? emergencyErr.message : "error"}). Manual intervention required immediately; do not open new trades.`,
+          component: "BINANCE_BRACKET_SL",
+          httpStatus: 502,
+        });
+      }
+    }
+
     return {
       symbol: res.symbol || cleanSym,
       orderId: orderIdStr,
+      clientOrderId: entryClientOrderId,
       status: verifiedStatus,
       type: res.type || mappedType,
       side: res.side || opts.side,
@@ -2399,23 +2572,21 @@ export class BinanceFuturesClient {
     const canceledOrderIds: string[] = [];
     const warnings: string[] = [];
 
-    for (const ord of existingOrders) {
-      const t = ord.type.toUpperCase();
-      const isSlOrder = t === "STOP_MARKET" || t === "STOP";
-      const isTpOrder = t === "TAKE_PROFIT_MARKET" || t === "TAKE_PROFIT";
-      const sameSide = dualSidePosition
-        ? !ord.positionSide || ord.positionSide === "BOTH" || ord.positionSide.toUpperCase() === opts.positionSide
-        : ord.side.toUpperCase() === closeSide;
-      if (sameSide && ((updateSl && isSlOrder) || (updateTp && isTpOrder))) {
-        try {
-          await this.cancelFuturesOrder(apiKey, apiSecret, env, cleanSym, ord.orderId);
-          canceledOrderIds.push(ord.orderId);
-        } catch (err) {
-          warnings.push(`Cancel ${ord.orderId}: ${err instanceof Error ? err.message : "failed"}`);
-        }
-      }
-    }
+    const oldProtectionIds = existingOrders
+      .filter((ord) => {
+        const t = ord.type.toUpperCase();
+        const isSlOrder = t === "STOP_MARKET" || t === "STOP";
+        const isTpOrder = t === "TAKE_PROFIT_MARKET" || t === "TAKE_PROFIT";
+        const sameSide = dualSidePosition
+          ? !ord.positionSide || ord.positionSide === "BOTH" || ord.positionSide.toUpperCase() === opts.positionSide
+          : ord.side.toUpperCase() === closeSide;
+        return sameSide && ((updateSl && isSlOrder) || (updateTp && isTpOrder));
+      })
+      .map((ord) => ord.orderId);
 
+    // Place NEW protection first and verify it before canceling the old
+    // (C3/H11): the position is never left unprotected by an update. If the
+    // new bracket fails or cannot be verified, the old one stays in place.
     let stopLossOrderId: string | undefined;
     let takeProfitOrderId: string | undefined;
     let roundedSl: number | undefined;
@@ -2437,7 +2608,7 @@ export class BinanceFuturesClient {
           opts.positionSide
         );
       } catch (err) {
-        warnings.push(`SL replace: ${err instanceof Error ? err.message : "rejected"}`);
+        warnings.push(`SL replace failed, previous protection retained: ${err instanceof Error ? err.message : "rejected"}`);
       }
     }
 
@@ -2457,7 +2628,7 @@ export class BinanceFuturesClient {
           opts.positionSide
         );
       } catch (err) {
-        warnings.push(`TP replace: ${err instanceof Error ? err.message : "rejected"}`);
+        warnings.push(`TP replace failed, previous protection retained: ${err instanceof Error ? err.message : "rejected"}`);
       }
     }
 
@@ -2473,8 +2644,30 @@ export class BinanceFuturesClient {
           takeProfitVerified = refreshed.some((o) => o.orderId === takeProfitOrderId);
         }
       } catch {
-        // leave unverified
+        // leave unverified; old protection is retained below
       }
+    }
+
+    // A returned orderId means Binance accepted the new bracket; openOrders
+    // visibility can lag, so acceptance (not poll visibility) gates canceling
+    // the old orders. A failed placement retains the old protection.
+    const newProtectionConfirmed =
+      (!updateSl || Boolean(stopLossOrderId)) && (!updateTp || Boolean(takeProfitOrderId));
+    if (newProtectionConfirmed && ((updateSl && !stopLossVerified) || (updateTp && !takeProfitVerified))) {
+      warnings.push("New protection accepted by Binance but not yet visible in openOrders.");
+    }
+    if (newProtectionConfirmed) {
+      for (const oldId of oldProtectionIds) {
+        if (oldId === stopLossOrderId || oldId === takeProfitOrderId) continue;
+        try {
+          await this.cancelFuturesOrder(apiKey, apiSecret, env, cleanSym, oldId);
+          canceledOrderIds.push(oldId);
+        } catch (err) {
+          warnings.push(`Cancel superseded ${oldId}: ${err instanceof Error ? err.message : "failed"}`);
+        }
+      }
+    } else if (oldProtectionIds.length > 0) {
+      warnings.push("New protection placement failed; previous SL/TP orders retained (not canceled).");
     }
 
     return {
@@ -2632,10 +2825,12 @@ export class BinanceFuturesClient {
       stopPrice?: number;
       timeInForce?: "GTC" | "IOC" | "FOK";
       newClientOrderId?: string;
+      clientOrderSeed?: string;
     }
   ): Promise<BinanceSpotOrderResult> {
     const cleanSym = opts.symbol.toUpperCase();
     const hosts = this.getSpotHosts(env);
+    const spotClientOrderId = resolveClientOrderId(opts.newClientOrderId, opts.clientOrderSeed, "NMSO");
 
     const params: Record<string, string | number> = {
       symbol: cleanSym,
@@ -2656,11 +2851,54 @@ export class BinanceFuturesClient {
     if (opts.quoteOrderQty !== undefined && opts.quoteOrderQty > 0) {
       params.quoteOrderQty = opts.quoteOrderQty;
     }
-    if (opts.newClientOrderId) {
-      params.newClientOrderId = opts.newClientOrderId;
+    params.newClientOrderId = spotClientOrderId;
+
+    // Global exposure gate for Spot BUY entries (C4). SELL/protective orders
+    // reduce exposure and are never blocked by the gate.
+    let spotReservedNotional = 0;
+    if (opts.side === "BUY" && opts.type === "MARKET") {
+      let proposedNotional = opts.quoteOrderQty && opts.quoteOrderQty > 0 ? opts.quoteOrderQty : Number.NaN;
+      if (!Number.isFinite(proposedNotional) && opts.quantity && opts.quantity > 0) {
+        const ticker = await this.getSpotTicker(cleanSym, env).catch(() => null);
+        if (ticker && ticker.price > 0) proposedNotional = opts.quantity * ticker.price;
+      }
+      const gate = evaluateGlobalExposure({
+        proposedNotionalUsdt: proposedNotional,
+        currentNotionalUsdt: 0,
+        reservedNotionalUsdt: globalInFlightExposure.totalReservedUsdt(spotClientOrderId),
+        openPositionsCount: 0,
+        isNewPosition: false,
+        limits: this.exposureLimits,
+      });
+      if (!gate.approved) {
+        throw new BinanceApiError({ message: gate.reason, component: "GLOBAL_EXPOSURE_GATE", httpStatus: 403 });
+      }
+      spotReservedNotional = proposedNotional;
+      globalInFlightExposure.reserve(spotClientOrderId, spotReservedNotional);
     }
 
-    const raw = (await this.spotSignedRequestAcrossHosts(
+    let raw: {
+      symbol?: string;
+      orderId?: number | string;
+      orderListId?: number;
+      clientOrderId?: string;
+      price?: string | number;
+      origQty?: string | number;
+      executedQty?: string | number;
+      cummulativeQuoteQty?: string | number;
+      status?: string;
+      timeInForce?: string;
+      type?: string;
+      side?: string;
+      stopPrice?: string | number;
+      icebergQty?: string | number;
+      time?: number;
+      updateTime?: number;
+      isWorking?: boolean;
+      origQuoteOrderQty?: string | number;
+    };
+    try {
+      raw = (await this.spotSignedRequestAcrossHosts(
       hosts,
       "/api/v3/order",
       "POST",
@@ -2668,7 +2906,7 @@ export class BinanceFuturesClient {
       apiSecret,
       env,
       params,
-      { timeoutMs: 6_000, maxRetries: 0, maxHosts: 2 }
+      { timeoutMs: 6_000, maxRetries: 1, maxHosts: 2 }
     )) as {
       symbol?: string;
       orderId?: number | string;
@@ -2689,6 +2927,19 @@ export class BinanceFuturesClient {
       isWorking?: boolean;
       origQuoteOrderQty?: string | number;
     };
+    } catch (err) {
+      if (BinanceFuturesClient.isDuplicateClientOrderIdError(err)) {
+        globalInFlightExposure.release(spotClientOrderId);
+        return this.getSpotOrderById(apiKey, apiSecret, env, cleanSym, {
+          origClientOrderId: spotClientOrderId,
+        });
+      }
+      if (err instanceof BinanceApiError && err.httpStatus >= 400 && err.httpStatus < 500) {
+        globalInFlightExposure.release(spotClientOrderId);
+      }
+      throw err;
+    }
+    globalInFlightExposure.release(spotClientOrderId);
 
     return {
       symbol: String(raw.symbol || cleanSym),
@@ -3135,7 +3386,7 @@ export class BinanceFuturesClient {
       belowPrice: opts.stopLimitPrice,
       belowTimeInForce: "GTC",
     };
-    if (opts.listClientOrderId) params.listClientOrderId = opts.listClientOrderId;
+    params.listClientOrderId = resolveClientOrderId(opts.listClientOrderId, undefined, "NMOCO");
     const raw = (await this.spotSignedRequestAcrossHosts(
       hosts,
       "/api/v3/orderList/oco",

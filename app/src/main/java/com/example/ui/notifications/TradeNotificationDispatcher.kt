@@ -255,8 +255,11 @@ object TradeNotificationText {
    */
   fun notificationIdFor(keys: List<String>, kind: TradeNotificationKind): Int {
     val clean = keys.map { it.trim() }.filter { it.isNotBlank() }.distinct()
-    val basis = clean.firstOrNull { it.contains("|fp|") || it.startsWith("fp|") }
+    val rawBasis = clean.firstOrNull { it.contains("|fp|") || it.startsWith("fp|") }
       ?: clean.minOrNull() ?: kind.name
+    // Normalize env-scoped aliases (env|MAINNET|fp|...) to the bare fingerprint
+    // so direct and sync deliveries share one Android notification id.
+    val basis = rawBasis.replace(Regex("^env\\|[^|]+\\|"), "")
     val base = when (kind) {
       TradeNotificationKind.OPEN -> 100_000
       TradeNotificationKind.CLOSE -> 200_000

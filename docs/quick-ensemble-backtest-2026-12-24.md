@@ -172,3 +172,18 @@ ML/LLM sentiment, funding-fade and long/short-ratio contrarian signals,
 grid/DCA/martingale, higher leverage. Funding/OI/taker-flow remain
 candidates as crowding vetoes only, pending purged walk-forward proof
 on untouched data. Auto stays Testnet-only.
+
+### Hummingbot evaluation (user-suggested)
+Sources: https://github.com/hummingbot/hummingbot (Apache-2.0,
+Python/Cython), https://hummingbot.org/strategies/v2-strategies/executors/
+Taken as original Kotlin concepts (no code copied): Controller/Executor
+separation (ensemble decides, gateway owns order lifecycle — already our
+shape, now explicit), position-executor triple barrier (TP/SL/time limit
+— Quick already has protective stop/target + timer), pre-trade
+spread/fees review (implemented as the spread veto above), executor
+ownership tagging to avoid cross-module interference (documented gap).
+Rejected for a $4.55 account on a phone: embedding the Python engine,
+market making / Avellaneda-Stoikov quoting, XEMM/arbitrage, grid and
+DCA ladders, TWAP splitting (order is already minimum size; splitting
+multiplies fees), LP executors. Real MM/arbitrage need capital, queue
+position and latency this setup does not have; Demo fills would mislead.

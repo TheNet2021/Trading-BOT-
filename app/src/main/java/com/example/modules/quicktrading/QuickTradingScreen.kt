@@ -493,7 +493,7 @@ fun QuickTradingScreen(
 
         // Active timed position (max 1)
         state.activePosition?.let { pos ->
-          item {
+          item(key = "active-quick-${pos.id}") {
             ActiveRealQuickPositionCard(
               strings = strings,
               isTestnet = isTestnet,
@@ -901,15 +901,30 @@ private fun ActiveRealQuickPositionCard(
 
   TerminalCard(containerColor = ObsidianSurface, borderColor = accent.copy(alpha = 0.65f), padding = 14.dp) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.weight(1f)
+      ) {
         if (isTestnet) {
           StatusPill(strings.quickTestnetLabel, WarningAmber)
         }
         StatusPill("${position.side} ${position.leverage}x", if (position.side == "LONG") ProfitEmerald else LossCrimson)
         StatusPill(position.orderStatus, CyanGlow)
-        Text(position.symbol, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+        // Symbol never wraps mid-token (INITUS/DT): one line, shrink/ellipsize.
+        LtrContent {
+          Text(
+            position.symbol,
+            style = MaterialTheme.typography.titleMedium,
+            color = TextPrimary,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+          )
+        }
       }
-      Text(formatQuickTimer(remSec), style = MaterialTheme.typography.titleLarge, color = CyanGlow, fontWeight = FontWeight.ExtraBold)
+      Text(formatQuickTimer(remSec), style = MaterialTheme.typography.titleLarge, color = CyanGlow, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
     }
     LinearProgressIndicator(
       progress = { progress },
@@ -926,7 +941,7 @@ private fun ActiveRealQuickPositionCard(
       isLoading = isClosing,
       accentColor = LossCrimson,
       leadingIcon = Icons.Default.Close,
-      modifier = Modifier.fillMaxWidth().testTag("quick_close_active_btn")
+      modifier = Modifier.fillMaxWidth().height(52.dp).testTag("quick_close_active_btn")
     )
   }
 }

@@ -566,8 +566,10 @@ fun PremiumOutlinedButton(
     colors = ButtonDefaults.outlinedButtonColors(
       containerColor = CardWhite,
       contentColor = accentColor,
-      disabledContainerColor = Color.Transparent,
-      disabledContentColor = TextMuted
+      // Stable surface while loading/disabled: transparent<->white toggling
+      // on every close retry made the Close button visibly flicker.
+      disabledContainerColor = CardWhite,
+      disabledContentColor = accentColor.copy(alpha = 0.75f)
     )
   ) {
     if (isLoading) {

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
@@ -58,6 +59,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -562,6 +566,72 @@ fun QuickTradingScreen(
                 Text(strings.aiDirectionTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2, modifier = Modifier.weight(1f))
               }
               StatusChip(sig?.let { "$dirText ${ltrIsolate(it.confidence.toString() + "%")}" } ?: strings.analyzingLabel, dirColor)
+            }
+            // Big direction arrow: green up / red down for the LEAN, amber
+            // horizontal when abstaining with no lean. A lean while
+            // abstaining still shows its arrow plus an explicit No-entry
+            // label — never a profit promise. Gentle pulse per analysis.
+            sig?.ensemble?.let { ens ->
+              val leanUp = ens.score > 0
+              val leanDown = ens.score < 0
+              val arrowColor = when {
+                leanUp -> ProfitEmerald
+                leanDown -> LossCrimson
+                else -> WarningAmber
+              }
+              val pulse = remember { Animatable(1f) }
+              LaunchedEffect(state.lastAnalysisAtMs) {
+                if (state.lastAnalysisAtMs > 0L) {
+                  pulse.snapTo(1.18f)
+                  pulse.animateTo(1f, animationSpec = tween(durationMillis = 450))
+                }
+              }
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Icon(
+                  imageVector = when {
+                    leanUp -> Icons.Default.ArrowUpward
+                    leanDown -> Icons.Default.ArrowDownward
+                    else -> Icons.Default.Remove
+                  },
+                  contentDescription = when {
+                    leanUp -> strings.quickLeanUpLabel
+                    leanDown -> strings.quickLeanDownLabel
+                    else -> strings.quickNoEntryLabel
+                  },
+                  tint = arrowColor,
+                  modifier = Modifier
+                    .size(56.dp)
+                    .graphicsLayer(scaleX = pulse.value, scaleY = pulse.value)
+                    .testTag("quick_direction_arrow")
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
+                  Text(
+                    when {
+                      leanUp -> strings.quickLeanUpLabel
+                      leanDown -> strings.quickLeanDownLabel
+                      else -> strings.quickNoEntryLabel
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = arrowColor,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 2
+                  )
+                  if (ens.abstainReasons.isNotEmpty() || !ens.tradable) {
+                    Text(
+                      strings.quickNoEntryLabel,
+                      style = MaterialTheme.typography.labelLarge,
+                      color = WarningAmber,
+                      fontWeight = FontWeight.ExtraBold,
+                      maxLines = 1
+                    )
+                  }
+                }
+              }
             }
             if (sig != null) {
               Row(

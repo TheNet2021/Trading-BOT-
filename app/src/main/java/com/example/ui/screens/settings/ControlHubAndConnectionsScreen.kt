@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -161,13 +162,14 @@ fun BinanceConnectionScreen(
   backendUrl: String,
   hasWorkerAuth: Boolean = true,
   hasLocalFallback: Boolean = false,
+  savedKeyMasks: Map<String, String?> = emptyMap(),
   workerHealthSummary: String? = null,
   binanceBalances: List<BinanceBalanceDto>,
   diagnostics: BinanceDiagnosticsResponse? = null,
   isBusy: Boolean,
   strings: AppStrings,
   onConnectBinance: (apiKey: String, apiSecret: String, env: String) -> Unit,
-  onDisconnectBinance: () -> Unit,
+  onDisconnectBinance: (String) -> Unit,
   onSyncBalances: () -> Unit,
   onRunDiagnostics: (env: String) -> Unit = {},
   onAutoVerifyDiagnostics: () -> Unit = {},
@@ -175,6 +177,7 @@ fun BinanceConnectionScreen(
 ) {
   var apiKey by remember { mutableStateOf("") }
   var apiSecret by remember { mutableStateOf("") }
+  var showRevokeConfirm by remember { mutableStateOf(false) }
   var env by remember {
     mutableStateOf(
       if (binanceStatus.connected && binanceStatus.environment == "TESTNET" && hasLocalFallback) "TESTNET" else "MAINNET"
@@ -422,56 +425,108 @@ fun BinanceConnectionScreen(
       TerminalCard {
         Text("Link API Key (Device Keystore + Cloud Vault)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          FilterChip(selected = env == "MAINNET", onClick = { env = "MAINNET" }, label = { Text("Futures Mainnet") })
-          FilterChip(selected = env == "TESTNET", onClick = { env = "TESTNET" }, label = { Text("Futures Testnet/Demo") })
+          FilterChip(
+            selected = env == "MAINNET",
+            onClick = { env = "MAINNET"; apiKey = ""; apiSecret = "" },
+            label = { Text("Futures Mainnet") }
+          )
+          FilterChip(
+            selected = env == "TESTNET",
+            onClick = { env = "TESTNET"; apiKey = ""; apiSecret = "" },
+            label = { Text("Futures Testnet/Demo") }
+          )
         }
-        Text(
-          if (env == "MAINNET") {
-            "Use Futures Mainnet for your real Binance USD-M Futures wallet (e.g. $1.80 USDT). Saved encrypted on your phone to bypass Cloudflare 403."
-          } else {
-            "Use Futures Testnet/Demo only with Demo keys created at demo.binance.com/en/futures under API Management (Mainnet keys will fail with -2015 on Demo)."
-          },
-          style = MaterialTheme.typography.labelMedium,
-          color = TextSecondary
-        )
-        PremiumTextField(
-          label = "Binance USD-M Futures API Key ($env)",
-          value = apiKey,
-          onValueChange = { apiKey = it },
-          leadingIcon = Icons.Default.Key,
-          modifier = Modifier.fillMaxWidth().testTag("binance_api_key_input")
-        )
-        PremiumTextField(
-          label = "Binance API Secret (Encrypted Keystore)",
-          value = apiSecret,
-          onValueChange = { apiSecret = it },
-          leadingIcon = Icons.Default.Lock,
-          visualTransformation = PasswordVisualTransformation(),
-          modifier = Modifier.fillMaxWidth().testTag("binance_api_secret_input")
-        )
-        PremiumButton(
-          text = if (isBusy) "Connecting $env..." else "${strings.connectBinance} ($env)",
-          onClick = {
-            onConnectBinance(apiKey.trim(), apiSecret.trim(), env)
-            apiSecret = ""
-          },
-          enabled = !isBusy && apiKey.length >= 16 && apiSecret.length >= 16,
-          modifier = Modifier.fillMaxWidth().height(50.dp).testTag("connect_binance_button"),
-          leadingIcon = Icons.Default.VerifiedUser,
-          accentColor = ElectricBlue,
-          isLoading = isBusy
-        )
-        if (binanceStatus.connected) {
+        val savedMasked = savedKeyMasks[env]
+        if (savedMasked != null) {
+          // Saved state for this environment: entry fields disappear; only
+          // a masked status line and a single Revoke button remain.
+          Text(
+            text = strings.quickSavedKeyLabel.replace("{masked}", savedMasked),
+            style = MaterialTheme.typography.labelMedium,
+            color = ProfitEmerald,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.testTag("binance_saved_key_status")
+          )
           PremiumOutlinedButton(
-            text = strings.disconnectBinance,
-            onClick = onDisconnectBinance,
+            text = strings.revokeKeysLabel,
+            onClick = { showRevokeConfirm = true },
             enabled = !isBusy,
-            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("disconnect_binance_button"),
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_revoke_keys_button"),
             accentColor = LossCrimson
+          )
+        } else {
+          Text(
+            if (env == "MAINNET") {
+              "Use Futures Mainnet for your real Binance USD-M Futures wallet. Saved encrypted on your phone to bypass Cloudflare 403."
+            } else {
+              "Use Futures Testnet/Demo only with Demo keys created at demo.binance.com/en/futures under API Management (Mainnet keys will fail with -2015 on Demo)."
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = TextSecondary
+          )
+          PremiumTextField(
+            label = "Binance USD-M Futures API Key ($env)",
+            value = apiKey,
+            onValueChange = { apiKey = it },
+            leadingIcon = Icons.Default.Key,
+            modifier = Modifier.fillMaxWidth().testTag("binance_api_key_input")
+          )
+          PremiumTextField(
+            label = "Binance API Secret (Encrypted Keystore)",
+            value = apiSecret,
+            onValueChange = { apiSecret = it },
+            leadingIcon = Icons.Default.Lock,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth().testTag("binance_api_secret_input")
+          )
+          PremiumButton(
+            text = if (isBusy) "Connecting $env..." else "${strings.connectBinance} ($env)",
+            onClick = {
+              onConnectBinance(apiKey.trim(), apiSecret.trim(), env)
+              apiKey = ""
+              apiSecret = ""
+            },
+            enabled = !isBusy && apiKey.length >= 16 && apiSecret.length >= 16,
+            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("connect_binance_button"),
+            leadingIcon = Icons.Default.VerifiedUser,
+            accentColor = ElectricBlue,
+            isLoading = isBusy
           )
         }
       }
     }
+  }
+
+  if (showRevokeConfirm) {
+    AlertDialog(
+      onDismissRequest = { showRevokeConfirm = false },
+      title = {
+        Text(
+          if (env == "TESTNET") strings.quickDeleteTestnetConfirmTitle
+          else strings.revokeMainnetKeysConfirmTitle
+        )
+      },
+      text = {
+        Text(
+          if (env == "TESTNET") strings.quickDeleteTestnetConfirmBody
+          else strings.revokeMainnetKeysConfirmBody
+        )
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showRevokeConfirm = false
+            onDisconnectBinance(env)
+          },
+          modifier = Modifier.testTag("binance_revoke_confirm_button")
+        ) { Text(strings.quickConfirmLabel) }
+      },
+      dismissButton = {
+        TextButton(onClick = { showRevokeConfirm = false }) {
+          Text(strings.cancelLabel)
+        }
+      }
+    )
   }
 }
 

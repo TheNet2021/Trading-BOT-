@@ -1,5 +1,8 @@
 package com.example
 
+import com.example.domain.stringsFor
+import com.example.ui.notifications.NotificationDeliveryPolicy
+import com.example.ui.notifications.OsNotificationPermission
 import com.example.ui.notifications.SeenEventStore
 import com.example.ui.notifications.TradeCloseSummary
 import com.example.ui.notifications.TradeNotificationKind
@@ -194,6 +197,57 @@ class TradeNotificationUnitTest {
     }
     val lines = blob.lineSequence().filter { it.isNotBlank() }.count()
     assertTrue(lines <= SeenEventStore.MAX_ENTRIES)
+  }
+
+  @Test
+  fun `os permission decision gates phone notifications`() {
+    // Android 13+ without runtime permission: blocked even if the
+    // in-app toggle is on (the reported Demo-trade failure mode).
+    assertEquals(
+      OsNotificationPermission.DENIED,
+      NotificationDeliveryPolicy.resolve(33, runtimePermissionGranted = false, systemNotificationsEnabled = true)
+    )
+    assertFalse(NotificationDeliveryPolicy.canPost(OsNotificationPermission.DENIED, appNotificationsEnabled = true))
+    // Granted runtime permission but notifications off in system settings.
+    assertEquals(
+      OsNotificationPermission.DISABLED_IN_SETTINGS,
+      NotificationDeliveryPolicy.resolve(34, runtimePermissionGranted = true, systemNotificationsEnabled = false)
+    )
+    // Pre-13 devices have no runtime permission to deny.
+    assertEquals(
+      OsNotificationPermission.GRANTED,
+      NotificationDeliveryPolicy.resolve(32, runtimePermissionGranted = false, systemNotificationsEnabled = true)
+    )
+    assertTrue(NotificationDeliveryPolicy.canPost(OsNotificationPermission.GRANTED, appNotificationsEnabled = true))
+    assertFalse(NotificationDeliveryPolicy.canPost(OsNotificationPermission.GRANTED, appNotificationsEnabled = false))
+  }
+
+  @Test
+  fun `unmark rolls back dedupe so a blocked event can notify later`() {
+    var blob = ""
+    val store = SeenEventStore(load = { blob }, save = { blob = it })
+    val now = 1_700_000_000_000L
+    val keys = TradeNotificationText.openEventKeys(open)
+    assertTrue(store.tryMark(keys, now))
+    store.unmark(keys, now + 1000L)
+    assertFalse(store.isSeen(keys, now + 2000L))
+    // First real delivery after permission is granted still posts once.
+    assertTrue(store.tryMark(keys, now + 3000L))
+    assertFalse(store.tryMark(keys, now + 4000L))
+  }
+
+  @Test
+  fun `revoke and test notification strings exist in both languages`() {
+    val ar = stringsFor("ar")
+    val en = stringsFor("en")
+    assertTrue(ar.revokeKeysLabel.contains("Revoke"))
+    assertEquals("Revoke keys", en.revokeKeysLabel)
+    assertTrue(ar.sendTestNotificationLabel.isNotBlank())
+    assertTrue(en.sendTestNotificationLabel.isNotBlank())
+    assertTrue(ar.notificationPermissionDeniedLabel.isNotBlank())
+    assertTrue(en.notificationPermissionDeniedLabel.isNotBlank())
+    assertTrue(ar.testNotificationTitle.isNotBlank())
+    assertTrue(en.testNotificationTitle.isNotBlank())
   }
 
   @Test

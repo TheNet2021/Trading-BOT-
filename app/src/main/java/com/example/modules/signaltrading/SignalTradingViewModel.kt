@@ -163,12 +163,12 @@ class SignalTradingViewModel(
   private fun processBackendNotifications(state: ModuleStateDto) {
     // Oldest first so an open is never announced after its close.
     val fresh = state.notifications
-      .filter { !it.acknowledged && dispatchedNotifIds.add(it.id) }
+      .filter { !it.acknowledged && it.id !in dispatchedNotifIds }
       .sortedBy { it.createdAtMs }
     if (fresh.isEmpty()) return
     val enabled = _uiState.value.riskConfig.notificationsEnabled
     val ackIds = fresh.filter { n ->
-      postModuleNotification(
+      val settled = postModuleNotification(
         dispatcher = notificationDispatcher,
         notification = n,
         state = state,
@@ -177,6 +177,10 @@ class SignalTradingViewModel(
         source = "SIGNAL",
         destination = TradeNotificationDispatcher.DEST_SIGNAL
       )
+      // Consume the id only once posting settled; a missing OS permission
+      // must leave the event retryable on the next sync.
+      if (settled) dispatchedNotifIds.add(n.id)
+      settled
     }.map { it.id }
     if (ackIds.isNotEmpty()) {
       viewModelScope.launch(Dispatchers.IO) {

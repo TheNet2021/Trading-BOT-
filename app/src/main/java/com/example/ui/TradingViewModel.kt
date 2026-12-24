@@ -352,6 +352,26 @@ class TradingViewModel(
   private val _hasLocalBinanceCreds = MutableStateFlow(secureBinanceVault?.hasCredentials(currentUserId) == true)
   val hasLocalBinanceCredsState = _hasLocalBinanceCreds.asStateFlow()
 
+  /** Masked saved key per environment ("MAINNET"/"TESTNET"), null if none. */
+  private fun savedBinanceKeyMasks(): Map<String, String?> = mapOf(
+    com.example.data.remote.BinanceEnvironment.MAINNET.name to
+      secureBinanceVault?.getCredentials(
+        currentUserId, com.example.data.remote.BinanceEnvironment.MAINNET
+      )?.maskedApiKey,
+    com.example.data.remote.BinanceEnvironment.TESTNET.name to
+      secureBinanceVault?.getCredentials(
+        currentUserId, com.example.data.remote.BinanceEnvironment.TESTNET
+      )?.maskedApiKey
+  )
+
+  private val _savedBinanceKeyMasks = MutableStateFlow(savedBinanceKeyMasks())
+  val savedBinanceKeyMasksState = _savedBinanceKeyMasks.asStateFlow()
+
+  private fun refreshSavedBinanceKeyMasks() {
+    _savedBinanceKeyMasks.value = savedBinanceKeyMasks()
+    _hasLocalBinanceCreds.value = _savedBinanceKeyMasks.value.values.any { it != null }
+  }
+
   private fun localCredsOrNull(): LocalBinanceCredentials? = secureBinanceVault?.getCredentials(currentUserId)
 
   /**
@@ -3325,7 +3345,7 @@ class TradingViewModel(
 
       val resolvedEnv = res.environment.ifBlank { normEnv }
       if (secureBinanceVault?.saveCredentials(currentUserId, cleanKey, cleanSecret, resolvedEnv) == true) {
-        _hasLocalBinanceCreds.value = true
+        refreshSavedBinanceKeyMasks()
       }
 
       _binanceBalances.value = res.balances
@@ -3748,35 +3768,38 @@ class TradingViewModel(
     persistLivePositionSnapshot()
   }
 
-  fun disconnectBinance() = viewModelScope.launch {
+  /**
+   * Revokes the locally saved keys of exactly [env] ("MAINNET"/"TESTNET").
+   * The other environment's encrypted slot is never touched.
+   */
+  fun disconnectBinance(env: String) = viewModelScope.launch {
     _isBusy.value = true
     try {
-      secureBinanceVault?.clearCredentials(currentUserId)
-      _hasLocalBinanceCreds.value = false
-      val api = NetworkFactory.createBackendApi(currentBackendUrl())
-      if (api != null) {
-        runCatching {
-          val (b, ac) = authTokens()
-          api.disconnectBinance(b, ac)
+      val parsed = com.example.data.remote.BinanceEnvironment.requireStrict(env)
+      secureBinanceVault?.clearCredentials(currentUserId, parsed)
+      refreshSavedBinanceKeyMasks()
+      val cur = _workerBinanceStatus.value
+        ?: (binanceStatusState.value as? UiState.Success)?.data
+      if (cur != null && cur.environment.equals(parsed.name, ignoreCase = true)) {
+        _binanceBalances.value = emptyList()
+        _futuresAccount.value = null
+        val st = BinanceStatus(
+          userId = currentUserId,
+          connected = false,
+          environment = parsed.name,
+          maskedApiKey = "",
+          spotPermissionVerified = false,
+          futuresPermissionVerified = false,
+          withdrawalsDisabledVerified = true,
+          lastSyncMessage = "${parsed.name} keys revoked from this device."
+        )
+        _workerBinanceStatus.value = st
+        if (LocalPinSession.isLocalUser(currentUserId)) {
+          LocalPinTradingStore.updateBinanceStatus(st)
         }
       }
-      _binanceBalances.value = emptyList()
-      _futuresAccount.value = null
-      val st = BinanceStatus(
-        userId = currentUserId,
-        connected = false,
-        environment = "TESTNET",
-        maskedApiKey = "",
-        spotPermissionVerified = false,
-        futuresPermissionVerified = false,
-        withdrawalsDisabledVerified = true,
-        lastSyncMessage = "Binance keys wiped from vault."
-      )
-      _workerBinanceStatus.value = st
-      if (LocalPinSession.isLocalUser(currentUserId)) {
-        LocalPinTradingStore.updateBinanceStatus(st)
-      }
-      _actionBanner.value = "Binance keys wiped from vault."
+      _actionBanner.value = "${parsed.name} keys revoked from this device. " +
+        "The other environment was not touched."
     } catch (e: Exception) { _actionBanner.value = formatNetworkThrowable(e) } finally { _isBusy.value = false }
   }
 

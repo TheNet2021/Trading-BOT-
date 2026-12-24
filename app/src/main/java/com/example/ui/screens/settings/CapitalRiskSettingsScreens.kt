@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.FilterChip
@@ -466,6 +467,9 @@ fun SettingsScreen(
   onAccentChanged: (String) -> Unit,
   onCurrencyChanged: (String) -> Unit,
   onNotificationsChanged: (Boolean) -> Unit,
+  notificationPermissionGranted: Boolean = true,
+  onSendTestNotification: () -> Boolean = { false },
+  onOpenNotificationSettings: () -> Unit = {},
   onSaveBackendUrl: (String) -> Unit,
   onSaveWorkerToken: (String) -> Unit = {},
   onTestWorkerHealth: () -> Unit = {},
@@ -474,6 +478,7 @@ fun SettingsScreen(
 ) {
   var urlInput by remember(backendUrl) { mutableStateOf(backendUrl) }
   var tokenInput by remember(workerToken) { mutableStateOf(workerToken) }
+  var testNotificationResult by remember { mutableStateOf<String?>(null) }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -543,6 +548,49 @@ fun SettingsScreen(
         Row(modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Text(strings.tradeNotificationsLabel, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 2, modifier = Modifier.weight(1f))
           Switch(checked = notificationsEnabled, onCheckedChange = onNotificationsChanged)
+        }
+        Text(
+          text = if (notificationPermissionGranted) {
+            strings.notificationPermissionGrantedLabel
+          } else {
+            strings.notificationPermissionDeniedLabel
+          },
+          style = MaterialTheme.typography.labelMedium,
+          color = if (notificationPermissionGranted) ProfitEmerald else WarningAmber,
+          fontWeight = FontWeight.SemiBold,
+          modifier = Modifier.testTag("notification_permission_status")
+        )
+        if (!notificationPermissionGranted) {
+          Text(strings.notificationPermissionHintLabel, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        }
+        PremiumOutlinedButton(
+          text = strings.sendTestNotificationLabel,
+          onClick = {
+            testNotificationResult = if (onSendTestNotification()) {
+              strings.testNotificationSentLabel
+            } else {
+              strings.testNotificationBlockedLabel
+            }
+          },
+          leadingIcon = Icons.Default.Notifications,
+          accentColor = ElectricBlue,
+          modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("send_test_notification_button")
+        )
+        if (!notificationPermissionGranted) {
+          PremiumOutlinedButton(
+            text = strings.openNotificationSettingsLabel,
+            onClick = onOpenNotificationSettings,
+            accentColor = WarningAmber,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("open_notification_settings_button")
+          )
+        }
+        testNotificationResult?.let { result ->
+          Text(
+            result,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (result == strings.testNotificationSentLabel) ProfitEmerald else WarningAmber,
+            modifier = Modifier.testTag("test_notification_result")
+          )
         }
       }
     }

@@ -1124,71 +1124,90 @@ private fun TestnetKeysCard(
   var apiSecretInput by remember { mutableStateOf("") }
   var showDeleteConfirm by remember { mutableStateOf(false) }
 
-  TerminalCard(
-    containerColor = WarningAmberBg,
-    borderColor = WarningAmber.copy(alpha = 0.7f),
-    padding = 14.dp
-  ) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      Icon(Icons.Default.Shield, contentDescription = null, tint = WarningAmber, modifier = Modifier.size(20.dp))
-      Text(
-        strings.quickTestnetKeysTitle,
-        style = MaterialTheme.typography.titleMedium,
-        color = TextPrimary,
-        fontWeight = FontWeight.Bold,
-        maxLines = 2,
-        modifier = Modifier.weight(1f)
-      )
-      StatusPill(strings.quickTestnetLabel, WarningAmber)
-    }
-    Text(strings.quickWhereGetKeysLabel, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-    Text(strings.quickTestnetKeysHint, style = MaterialTheme.typography.labelSmall, color = TextMuted)
-    Text(
-      text = if (savedKeyMasked != null) {
-        strings.quickSavedKeyLabel.replace("{masked}", savedKeyMasked)
-      } else {
-        strings.quickNoTestnetKeyLabel
-      },
-      style = MaterialTheme.typography.labelMedium,
-      color = if (savedKeyMasked != null) ProfitEmerald else TextSecondary,
-      fontWeight = FontWeight.SemiBold
-    )
-    PremiumTextField(
-      label = strings.quickApiKeyLabel,
-      value = apiKeyInput,
-      onValueChange = { apiKeyInput = it },
-      modifier = Modifier.fillMaxWidth().testTag("quick_testnet_api_key_input"),
-      accentColor = WarningAmber
-    )
-    PremiumTextField(
-      label = strings.quickApiSecretLabel,
-      value = apiSecretInput,
-      onValueChange = { apiSecretInput = it },
-      visualTransformation = PasswordVisualTransformation(),
-      modifier = Modifier.fillMaxWidth().testTag("quick_testnet_api_secret_input"),
-      accentColor = WarningAmber
-    )
-    PremiumButton(
-      text = strings.quickTestAndSaveLabel,
-      onClick = {
-        val key = apiKeyInput
-        val secret = apiSecretInput
-        // Clear the fields immediately; secrets never linger in UI state.
-        apiKeyInput = ""
-        apiSecretInput = ""
-        onSave(key, secret)
-      },
-      isLoading = isSaving,
-      accentColor = WarningAmber,
-      modifier = Modifier.fillMaxWidth().testTag("quick_testnet_save_btn")
-    )
-    if (savedKeyMasked != null) {
+  if (savedKeyMasked != null) {
+    // Saved state: the entry card disappears entirely. Only a small masked
+    // status line and a single Revoke button remain, per user request.
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Icon(Icons.Default.Shield, contentDescription = null, tint = ProfitEmerald, modifier = Modifier.size(18.dp))
+        LtrContent {
+          Text(
+            text = strings.quickSavedKeyLabel.replace("{masked}", savedKeyMasked),
+            style = MaterialTheme.typography.labelMedium,
+            color = ProfitEmerald,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
+        }
+        StatusPill(strings.quickTestnetLabel, WarningAmber)
+      }
       PremiumOutlinedButton(
-        text = strings.quickDeleteTestnetKeyLabel,
+        text = strings.revokeKeysLabel,
         onClick = { showDeleteConfirm = true },
         accentColor = LossCrimson,
         leadingIcon = Icons.Default.Close,
-        modifier = Modifier.fillMaxWidth().testTag("quick_testnet_delete_btn")
+        modifier = Modifier.fillMaxWidth().testTag("quick_testnet_revoke_btn")
+      )
+    }
+  } else {
+    TerminalCard(
+      containerColor = WarningAmberBg,
+      borderColor = WarningAmber.copy(alpha = 0.7f),
+      padding = 14.dp
+    ) {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(Icons.Default.Shield, contentDescription = null, tint = WarningAmber, modifier = Modifier.size(20.dp))
+        Text(
+          strings.quickTestnetKeysTitle,
+          style = MaterialTheme.typography.titleMedium,
+          color = TextPrimary,
+          fontWeight = FontWeight.Bold,
+          maxLines = 2,
+          modifier = Modifier.weight(1f)
+        )
+        StatusPill(strings.quickTestnetLabel, WarningAmber)
+      }
+      Text(strings.quickWhereGetKeysLabel, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+      Text(strings.quickTestnetKeysHint, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+      Text(
+        text = strings.quickNoTestnetKeyLabel,
+        style = MaterialTheme.typography.labelMedium,
+        color = TextSecondary,
+        fontWeight = FontWeight.SemiBold
+      )
+      PremiumTextField(
+        label = strings.quickApiKeyLabel,
+        value = apiKeyInput,
+        onValueChange = { apiKeyInput = it },
+        modifier = Modifier.fillMaxWidth().testTag("quick_testnet_api_key_input"),
+        accentColor = WarningAmber
+      )
+      PremiumTextField(
+        label = strings.quickApiSecretLabel,
+        value = apiSecretInput,
+        onValueChange = { apiSecretInput = it },
+        visualTransformation = PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth().testTag("quick_testnet_api_secret_input"),
+        accentColor = WarningAmber
+      )
+      PremiumButton(
+        text = strings.quickTestAndSaveLabel,
+        onClick = {
+          val key = apiKeyInput
+          val secret = apiSecretInput
+          // Clear the fields immediately; secrets never linger in UI state.
+          apiKeyInput = ""
+          apiSecretInput = ""
+          onSave(key, secret)
+        },
+        isLoading = isSaving,
+        accentColor = WarningAmber,
+        modifier = Modifier.fillMaxWidth().testTag("quick_testnet_save_btn")
       )
     }
   }

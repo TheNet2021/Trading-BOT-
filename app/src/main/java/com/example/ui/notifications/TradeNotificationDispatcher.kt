@@ -48,6 +48,28 @@ import kotlin.math.abs
 
 enum class TradeNotificationKind { OPEN, CLOSE, PROTECTION, GENERAL }
 
+enum class OsNotificationPermission { GRANTED, DENIED, DISABLED_IN_SETTINGS }
+
+/**
+ * Pure delivery decision, separated from Android calls for unit tests.
+ * Android 13+ requires the runtime permission; older versions rely on the
+ * system-wide enabled flag. The in-app toggle is an additional gate.
+ */
+object NotificationDeliveryPolicy {
+  fun resolve(
+    sdkInt: Int,
+    runtimePermissionGranted: Boolean,
+    systemNotificationsEnabled: Boolean
+  ): OsNotificationPermission = when {
+    sdkInt >= 33 && !runtimePermissionGranted -> OsNotificationPermission.DENIED
+    !systemNotificationsEnabled -> OsNotificationPermission.DISABLED_IN_SETTINGS
+    else -> OsNotificationPermission.GRANTED
+  }
+
+  fun canPost(permission: OsNotificationPermission, appNotificationsEnabled: Boolean): Boolean =
+    appNotificationsEnabled && permission == OsNotificationPermission.GRANTED
+}
+
 data class TradeCloseSummary(
   val symbol: String,
   val positionSide: String,
@@ -607,6 +629,16 @@ class SeenEventStore(
     return true
   }
 
+  /** Rolls back a mark when the OS rejected the actual post. */
+  @Synchronized
+  fun unmark(keys: List<String>, nowMs: Long) {
+    val clean = keys.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+    if (clean.isEmpty()) return
+    val entries = readPruned(nowMs)
+    clean.forEach { entries.remove(it) }
+    write(entries)
+  }
+
   private fun readPruned(nowMs: Long): LinkedHashMap<String, Long> {
     val out = LinkedHashMap<String, Long>()
     val raw = runCatching { load() }.getOrDefault("")
@@ -640,7 +672,11 @@ class TradeNotificationDispatcher(private val context: Context) {
     const val CHANNEL_OPEN_ID = "nemotrade_trade_opened"
     const val CHANNEL_CLOSE_ID = "nemotrade_trade_closed"
     const val CHANNEL_PROTECTION_ID = "nemotrade_trade_protection"
-    const val CHANNEL_TESTNET_ID = "nemotrade_trade_testnet"
+    // New id: the previous Testnet channel was created at IMPORTANCE_DEFAULT,
+    // and Android never raises an existing channel's importance. A fresh
+    // high-importance channel makes Demo open/close alerts heads-up like
+    // Mainnet instead of landing silently in the shade.
+    const val CHANNEL_TESTNET_ID = "nemotrade_trade_testnet_high_v2"
 
     const val UI_PREFS_NAME = "nemotrade_ui_prefs"
     const val UI_PREFS_LANGUAGE_KEY = "language"
@@ -738,23 +774,55 @@ class TradeNotificationDispatcher(private val context: Context) {
     val testnetChannel = NotificationChannel(
       CHANNEL_TESTNET_ID,
       TradeNotificationText.testnetChannelName(lang),
-      NotificationManager.IMPORTANCE_DEFAULT
+      NotificationManager.IMPORTANCE_HIGH
     ).apply {
       description = TradeNotificationText.testnetChannelDescription(lang)
-      enableVibration(false)
+      enableVibration(true)
     }
     runCatching { mgr.createNotificationChannel(testnetChannel) }
   }
 
-  private fun canPostOsNotification(): Boolean {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val granted = ContextCompat.checkSelfPermission(
+  fun osNotificationPermission(): OsNotificationPermission {
+    val runtimeGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+      ContextCompat.checkSelfPermission(
         appContext,
         Manifest.permission.POST_NOTIFICATIONS
       ) == PackageManager.PERMISSION_GRANTED
-      if (!granted) return false
+    return NotificationDeliveryPolicy.resolve(
+      sdkInt = Build.VERSION.SDK_INT,
+      runtimePermissionGranted = runtimeGranted,
+      systemNotificationsEnabled = NotificationManagerCompat.from(appContext).areNotificationsEnabled()
+    )
+  }
+
+  private fun canPostOsNotification(): Boolean =
+    osNotificationPermission() == OsNotificationPermission.GRANTED
+
+  /**
+   * User-triggered diagnostic: posts a real system notification now,
+   * bypassing dedupe and the in-app trade toggle so the result reflects
+   * only the OS permission/channel state. Returns false when blocked.
+   */
+  fun postTestNotification(title: String, body: String): Boolean {
+    if (!canPostOsNotification()) return false
+    ensureChannels()
+    val id = 900_001
+    val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
+      .setSmallIcon(R.drawable.ic_stat_trade)
+      .setContentTitle(title)
+      .setContentText(body)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setCategory(NotificationCompat.CATEGORY_STATUS)
+      .setAutoCancel(true)
+    contentIntent(id, TradeNotificationKind.GENERAL, DEST_HOME, null)
+      ?.let { builder.setContentIntent(it) }
+    return try {
+      NotificationManagerCompat.from(appContext).notify(id, builder.build())
+      true
+    } catch (_: SecurityException) {
+      false
     }
-    return NotificationManagerCompat.from(appContext).areNotificationsEnabled()
   }
 
   private fun defaultDestination(kind: TradeNotificationKind): String = when (kind) {
@@ -837,6 +905,9 @@ class TradeNotificationDispatcher(private val context: Context) {
       NotificationManagerCompat.from(appContext).notify(id, builder.build())
       true
     } catch (_: SecurityException) {
+      // The OS rejected the post after dedupe marking; roll back so the
+      // event can notify once permission is granted instead of being lost.
+      seenStore.unmark(eventKeys, System.currentTimeMillis())
       false
     }
   }

@@ -1,6 +1,8 @@
 package com.example.ui.navigation
 
 import android.Manifest
+import android.content.Intent
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -90,6 +92,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -119,6 +124,7 @@ import com.example.ui.TradingViewModel
 import com.example.ui.UiState
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
+import com.example.ui.notifications.OsNotificationPermission
 import com.example.ui.notifications.TradeNotificationDispatcher
 import com.example.ui.screens.ai.AiCenterScreen
 import com.example.ui.screens.home.HomeDashboardScreen
@@ -430,6 +436,7 @@ private fun AuthenticatedAppShell(
   val workerLatencyMs by vm.workerLatencyMs.collectAsStateWithLifecycle()
   val binanceDiagnostics by vm.binanceDiagnostics.collectAsStateWithLifecycle()
   val hasLocalBinanceCreds by vm.hasLocalBinanceCredsState.collectAsStateWithLifecycle()
+  val savedBinanceKeyMasks by vm.savedBinanceKeyMasksState.collectAsStateWithLifecycle()
   val accentPresetId by vm.accentPresetState.collectAsStateWithLifecycle()
   val themeModeId by vm.themeModeState.collectAsStateWithLifecycle()
   val currencyDisplay by vm.currencyDisplayState.collectAsStateWithLifecycle()
@@ -454,11 +461,20 @@ private fun AuthenticatedAppShell(
   val widgetOrder by vm.widgetOrderState.collectAsStateWithLifecycle()
   val hiddenWidgets by vm.hiddenWidgetsState.collectAsStateWithLifecycle()
 
+  val tradeNotificationDispatcher = remember(context) {
+    TradeNotificationDispatcher(context.applicationContext)
+  }
+  var osNotificationPermission by remember(tradeNotificationDispatcher) {
+    mutableStateOf(tradeNotificationDispatcher.osNotificationPermission())
+  }
   val notificationPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission()
-  ) { /* Continue regardless; in-app notifications always persist in Room */ }
+  ) {
+    osNotificationPermission = tradeNotificationDispatcher.osNotificationPermission()
+  }
 
   fun ensureNotificationPermissionIfNeeded() {
+    osNotificationPermission = tradeNotificationDispatcher.osNotificationPermission()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && notificationsEnabled) {
       val granted = ContextCompat.checkSelfPermission(
         context,
@@ -468,6 +484,25 @@ private fun AuthenticatedAppShell(
         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
       }
     }
+  }
+
+  // Ask as soon as the signed-in shell appears (notifications default on).
+  // Previously permission was only requested from Start-AI / toggling the
+  // settings switch, so a Quick/Demo trade could open with no OS permission
+  // and only the in-app banner showed.
+  LaunchedEffect(notificationsEnabled) {
+    if (notificationsEnabled) ensureNotificationPermissionIfNeeded()
+  }
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, tradeNotificationDispatcher) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        osNotificationPermission = tradeNotificationDispatcher.osNotificationPermission()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
   val profileState by vm.profileState.collectAsStateWithLifecycle()
@@ -1098,13 +1133,14 @@ private fun AuthenticatedAppShell(
                           backendUrl = backendUrl.ifBlank { profile.backendBaseUrl },
                           hasWorkerAuth = hasWorkerAuth,
                           hasLocalFallback = hasLocalBinanceCreds,
+                          savedKeyMasks = savedBinanceKeyMasks,
                           workerHealthSummary = workerHealthSummary,
                           binanceBalances = binanceBalances,
                           diagnostics = binanceDiagnostics,
                           isBusy = isBusy,
                           strings = strings,
                           onConnectBinance = { key, sec, env -> vm.connectBinanceFutures(key, sec, env) },
-                          onDisconnectBinance = { vm.disconnectBinance() },
+                          onDisconnectBinance = { env -> vm.disconnectBinance(env) },
                           onSyncBalances = { vm.syncBinanceBalances() },
                           onRunDiagnostics = { diagEnv -> vm.runBinanceDiagnostics(diagEnv) },
                           onAutoVerifyDiagnostics = { vm.autoVerifyCloudflareIfNeeded(force = false) },
@@ -1184,6 +1220,25 @@ private fun AuthenticatedAppShell(
                           onNotificationsChanged = { enabled ->
                             vm.setNotificationsEnabled(enabled)
                             if (enabled) ensureNotificationPermissionIfNeeded()
+                          },
+                          notificationPermissionGranted =
+                            osNotificationPermission == OsNotificationPermission.GRANTED,
+                          onSendTestNotification = {
+                            if (osNotificationPermission != OsNotificationPermission.GRANTED) {
+                              ensureNotificationPermissionIfNeeded()
+                              false
+                            } else {
+                              tradeNotificationDispatcher.postTestNotification(
+                                title = strings.testNotificationTitle,
+                                body = strings.testNotificationBody
+                              )
+                            }
+                          },
+                          onOpenNotificationSettings = {
+                            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                              putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            }
+                            runCatching { context.startActivity(intent) }
                           },
                           onSaveBackendUrl = { url -> vm.saveBackendUrl(url) },
                           onSaveWorkerToken = { token -> vm.saveWorkerToken(token) },
@@ -1393,58 +1448,62 @@ private fun PremiumBottomNav(
   currentRoute: String,
   navigateSingleTop: (String) -> Unit
 ) {
-  // Floating white pill bar: detached from the screen edges, soft shadow,
-  // gold hairline. Labels are single-line and ellipsize before they can
-  // squeeze neighbouring tabs in either language.
+  // Floating pill bar with five equal flexible columns. A custom row (not
+  // NavigationBarItem) keeps labels fully visible on narrow phones: the
+  // Material item's internal padding clipped "AI Center"/"Portfolio".
   Box(
     modifier = Modifier
       .fillMaxWidth()
       .background(CreamBackground)
-      .padding(horizontal = 16.dp, vertical = 10.dp)
+      .padding(horizontal = 8.dp, vertical = 8.dp)
   ) {
-    NavigationBar(
-      containerColor = CardWhite,
-      contentColor = TextPrimary,
-      tonalElevation = 0.dp,
+    Row(
       modifier = Modifier
         .fillMaxWidth()
         .shadow(elevation = 10.dp, shape = RoundedCornerShape(28.dp), clip = false)
         .clip(RoundedCornerShape(28.dp))
+        .background(CardWhite)
         .border(1.dp, GoldAccent.copy(alpha = 0.35f), RoundedCornerShape(28.dp))
+        .padding(horizontal = 4.dp, vertical = 6.dp),
+      verticalAlignment = Alignment.CenterVertically
     ) {
       navItems.forEach { (route, label, icon) ->
         val selected = currentRoute == route
-        NavigationBarItem(
-          selected = selected,
-          onClick = { navigateSingleTop(route) },
-          icon = {
-            Icon(
-              icon,
-              contentDescription = label,
-              tint = if (selected) EmeraldPrimary else TextMuted,
-              modifier = Modifier.size(24.dp)
+        Column(
+          modifier = Modifier
+            .weight(1f)
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(
+              if (selected) EmeraldPrimary.copy(alpha = 0.14f)
+              else androidx.compose.ui.graphics.Color.Transparent
             )
-          },
-          label = {
-            Text(
-              text = label,
-              style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-              fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-              color = if (selected) EmeraldPrimary else TextMuted,
-              maxLines = 1,
-              softWrap = false,
-              overflow = TextOverflow.Ellipsis
-            )
-          },
-          modifier = Modifier.testTag("nav_tab_$route"),
-          colors = NavigationBarItemDefaults.colors(
-            selectedIconColor = EmeraldPrimary,
-            selectedTextColor = EmeraldPrimary,
-            unselectedIconColor = TextMuted,
-            unselectedTextColor = TextMuted,
-            indicatorColor = EmeraldPrimary.copy(alpha = 0.14f)
+            .clickable { navigateSingleTop(route) }
+            .padding(horizontal = 1.dp, vertical = 6.dp)
+            .testTag("nav_tab_$route"),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center
+        ) {
+          Icon(
+            icon,
+            contentDescription = label,
+            tint = if (selected) EmeraldPrimary else TextMuted,
+            modifier = Modifier.size(22.dp)
           )
-        )
+          Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontSize = 10.sp,
+              lineHeight = 12.sp,
+              letterSpacing = 0.sp
+            ),
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) EmeraldPrimary else TextMuted,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Visible
+          )
+        }
       }
     }
   }

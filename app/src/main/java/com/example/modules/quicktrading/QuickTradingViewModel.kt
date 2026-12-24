@@ -11,7 +11,9 @@ import com.example.modules.common.OpenQuickModuleRequest
 import com.example.modules.common.RealModulesDirectGateway
 import com.example.modules.common.postModuleNotification
 import com.example.modules.common.UpdateModuleConfigRequest
+import com.example.ui.notifications.TradeCloseSummary
 import com.example.ui.notifications.TradeNotificationDispatcher
+import com.example.ui.notifications.TradeOpenSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -391,12 +393,17 @@ class QuickTradingViewModel(
   private fun processBackendNotifications(state: ModuleStateDto) {
     // Oldest first so an open is never announced after its close.
     val fresh = state.notifications
-      .filter { !it.acknowledged && dispatchedNotifIds.add(it.id) }
+      .filter { !it.acknowledged && it.id !in dispatchedNotifIds }
       .sortedBy { it.createdAtMs }
     if (fresh.isEmpty()) return
     val enabled = _uiState.value.config.notificationsEnabled
     val ackIds = fresh.filter { n ->
-      postModuleNotification(
+      // Only remember the id once posting is settled (posted, duplicate, or
+      // intentionally off). If the OS permission is still missing, leave it
+      // un-dispatched so the next sync retries after the user grants it;
+      // previously the id was consumed before posting and the phone
+      // notification was silently lost for this ViewModel's lifetime.
+      val settled = postModuleNotification(
         dispatcher = notificationDispatcher,
         notification = n,
         state = state,
@@ -405,6 +412,8 @@ class QuickTradingViewModel(
         source = "QUICK",
         destination = TradeNotificationDispatcher.DEST_QUICK
       )
+      if (settled) dispatchedNotifIds.add(n.id)
+      settled
     }.map { it.id }
     if (ackIds.isNotEmpty()) {
       val env = environment
@@ -600,6 +609,29 @@ class QuickTradingViewModel(
         closeAttemptedForPosId = null
         applyBackendState(opened.state)
         val pos = opened.position
+        // Guarantee a real OS notification for this execution even if the
+        // returned state carries no module notification. Dedupe keys
+        // (order id + fingerprint, environment-scoped) suppress a second
+        // post when applyBackendState already notified the same event.
+        notificationDispatcher.postOrderOpenedNotification(
+          TradeOpenSummary(
+            symbol = pos.symbol,
+            positionSide = pos.side,
+            leverage = pos.leverage.coerceAtLeast(1),
+            mode = pos.environment.ifBlank { env.name },
+            source = "QUICK",
+            entryPrice = pos.entryPrice,
+            quantity = pos.quantity,
+            stopLoss = pos.stopLoss.takeIf { it > 0.0 },
+            takeProfit = pos.takeProfit.takeIf { it > 0.0 },
+            orderId = pos.openOrderId.takeIf { it.isNotBlank() },
+            stopLossVerified = pos.stopLossVerified,
+            takeProfitVerified = pos.takeProfitVerified,
+            openedAtMs = pos.openedAtMs,
+            destination = TradeNotificationDispatcher.DEST_QUICK
+          ),
+          notificationsEnabled = config.notificationsEnabled
+        )
         _uiState.update {
           it.copy(
             isSubmittingOrder = false,
@@ -646,6 +678,27 @@ class QuickTradingViewModel(
         closeAttemptedForPosId = null
         applyBackendState(closed.state)
         val t = closed.closedTrade
+        notificationDispatcher.postTradeClosedNotification(
+          TradeCloseSummary(
+            symbol = t.symbol,
+            positionSide = t.side,
+            leverage = t.leverage.coerceAtLeast(1),
+            mode = t.environment.ifBlank { env.name },
+            entryPrice = t.entryPrice,
+            exitPrice = t.exitPrice,
+            quantity = t.quantity,
+            netPnlUsdt = t.netRealizedPnlUsdt,
+            roePct = t.pnlPct,
+            totalFeesUsdt = t.tradingFeesUsdt,
+            durationMs = t.durationMs,
+            closingReason = t.exitReason.ifBlank { reason },
+            orderId = t.closeOrderId.takeIf { it.isNotBlank() },
+            openedAtMs = t.openedAtMs,
+            closedAtMs = t.closedAtMs,
+            destination = TradeNotificationDispatcher.DEST_QUICK
+          ),
+          notificationsEnabled = _uiState.value.config.notificationsEnabled
+        )
         val sign = if (t.netRealizedPnlUsdt >= 0) "+" else ""
         _uiState.update {
           it.copy(

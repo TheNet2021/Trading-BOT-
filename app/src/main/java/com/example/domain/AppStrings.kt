@@ -273,6 +273,15 @@ class AppStrings(val isArabic: Boolean) {
   var appearanceAccentTitle: String = ""
   var quoteCurrencyTitle: String = ""
   var tradeNotificationsLabel: String = ""
+  var notificationPermissionGrantedLabel: String = ""
+  var notificationPermissionDeniedLabel: String = ""
+  var notificationPermissionHintLabel: String = ""
+  var sendTestNotificationLabel: String = ""
+  var openNotificationSettingsLabel: String = ""
+  var testNotificationTitle: String = ""
+  var testNotificationBody: String = ""
+  var testNotificationSentLabel: String = ""
+  var testNotificationBlockedLabel: String = ""
   var backendEndpointLabel: String = ""
   var workerTokenLabel: String = ""
   var testWorkerHealthLabel: String = ""
@@ -526,6 +535,9 @@ class AppStrings(val isArabic: Boolean) {
   var quickFavoriteLabel: String = ""
   var quickAddFavoriteLabel: String = ""
   var quickRemoveFavoriteLabel: String = ""
+  var revokeKeysLabel: String = ""
+  var revokeMainnetKeysConfirmTitle: String = ""
+  var revokeMainnetKeysConfirmBody: String = ""
 }
 
 // One cached instance per language: rebuilding ~500 strings on every
@@ -810,6 +822,15 @@ private fun buildStrings(lang: String): AppStrings {
       appearanceAccentTitle = "المظهر ولون التمييز"
       quoteCurrencyTitle = "عملة عرض الأسعار"
       tradeNotificationsLabel = "إشعارات الصفقات وتنبيهات الأسعار"
+      notificationPermissionGrantedLabel = "إشعارات الهاتف مفعّلة"
+      notificationPermissionDeniedLabel = "إشعارات الهاتف غير مسموحة"
+      notificationPermissionHintLabel = "اسمح بالإشعارات لتصلك تنبيهات فتح وإغلاق الصفقات على هاتفك، حتى أثناء استخدام التطبيق."
+      sendTestNotificationLabel = "إرسال إشعار تجريبي"
+      openNotificationSettingsLabel = "فتح إعدادات إشعارات النظام"
+      testNotificationTitle = "إشعار تجريبي من NEMOTRADE AI"
+      testNotificationBody = "إشعارات الهاتف تعمل. ستصلك تنبيهات فتح وإغلاق الصفقات هنا."
+      testNotificationSentLabel = "أُرسل الإشعار التجريبي. تحقق من درج إشعارات الهاتف."
+      testNotificationBlockedLabel = "تعذر إرسال الإشعار. فعّل إذن الإشعارات من إعدادات النظام ثم حاول مجدداً."
       backendEndpointLabel = "رابط الخادم HTTPS"
       workerTokenLabel = "رمز وصول Worker"
       testWorkerHealthLabel = "اختبار صحة Worker والمصادقة"
@@ -1063,6 +1084,9 @@ private fun buildStrings(lang: String): AppStrings {
       quickFavoriteLabel = "المفضلة"
       quickAddFavoriteLabel = "إضافة للمفضلة"
       quickRemoveFavoriteLabel = "إزالة من المفضلة"
+      revokeKeysLabel = "إلغاء المفاتيح (Revoke)"
+      revokeMainnetKeysConfirmTitle = "إلغاء مفاتيح Mainnet؟"
+      revokeMainnetKeysConfirmBody = "ستُحذف مفاتيح Mainnet من هذا الجهاز فقط. مفاتيح Testnet/Demo لن تتأثر."
     }
   } else {
     AppStrings(isArabic = false).apply {
@@ -1326,6 +1350,15 @@ private fun buildStrings(lang: String): AppStrings {
       appearanceAccentTitle = "Appearance & theme accent"
       quoteCurrencyTitle = "Quote display currency"
       tradeNotificationsLabel = "Trade & price alert notifications"
+      notificationPermissionGrantedLabel = "Phone notifications are on"
+      notificationPermissionDeniedLabel = "Phone notifications are not allowed"
+      notificationPermissionHintLabel = "Allow notifications so trade open and close alerts reach your phone, even while using the app."
+      sendTestNotificationLabel = "Send test notification"
+      openNotificationSettingsLabel = "Open system notification settings"
+      testNotificationTitle = "NEMOTRADE AI test notification"
+      testNotificationBody = "Phone notifications are working. Trade open and close alerts will arrive here."
+      testNotificationSentLabel = "Test notification sent. Check your phone notification shade."
+      testNotificationBlockedLabel = "Could not send the notification. Enable notification permission in system settings, then try again."
       backendEndpointLabel = "HTTPS backend endpoint"
       workerTokenLabel = "Worker access token"
       testWorkerHealthLabel = "Test Cloudflare Worker health & auth"
@@ -1579,6 +1612,9 @@ private fun buildStrings(lang: String): AppStrings {
       quickFavoriteLabel = "Favorites"
       quickAddFavoriteLabel = "Add to favorites"
       quickRemoveFavoriteLabel = "Remove from favorites"
+      revokeKeysLabel = "Revoke keys"
+      revokeMainnetKeysConfirmTitle = "Revoke Mainnet keys?"
+      revokeMainnetKeysConfirmBody = "Your Mainnet keys will be removed from this device only. Testnet/Demo keys are not affected."
     }
   }
 }

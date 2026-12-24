@@ -112,8 +112,12 @@ class MicroGrowthViewModel(
 
     val ackIds = mutableListOf<String>()
     for (n in unacked.take(10)) {
-      dispatchedNotifIds += n.id
-      if (postMicroNotification(n, state, enabled)) ackIds += n.id
+      // Consume the id only once posting settled; a missing OS permission
+      // must leave the event retryable on the next sync.
+      if (postMicroNotification(n, state, enabled)) {
+        dispatchedNotifIds += n.id
+        ackIds += n.id
+      }
     }
     if (ackIds.isNotEmpty()) {
       viewModelScope.launch {

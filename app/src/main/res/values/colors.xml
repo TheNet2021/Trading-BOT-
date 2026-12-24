@@ -2,6 +2,7 @@
 <resources>
     <!-- NEMOTRADE AI light identity: cream / deep emerald / gold -->
     <color name="cream_background">#FFF7F5EE</color>
+    <color name="dark_background">#FF07120E</color>
     <color name="cream_inset">#FFF0EBDC</color>
     <color name="card_white">#FFFFFFFF</color>
     <color name="ink_green">#FF12271E</color>

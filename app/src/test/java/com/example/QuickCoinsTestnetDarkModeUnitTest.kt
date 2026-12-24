@@ -222,11 +222,11 @@ class QuickCoinsTestnetDarkModeUnitTest {
   @Test
   fun lightPalette_unchangedIdentityAndContrast() {
     val c = LightNemotradeColors
-    assertEquals(0xFFF7F5EE.toInt(), c.background.value.toInt().let {
-      // Color.value packs differently; compare via argb-ish channels instead.
-      (0xFF shl 24) or ((c.background.red * 255).toInt() shl 16) or
-        ((c.background.green * 255).toInt() shl 8) or (c.background.blue * 255).toInt()
-    })
+    val argb = (0xFF shl 24) or
+      (kotlin.math.round(c.background.red * 255).toInt() shl 16) or
+      (kotlin.math.round(c.background.green * 255).toInt() shl 8) or
+      kotlin.math.round(c.background.blue * 255).toInt()
+    assertEquals(0xFFF7F5EE.toInt(), argb)
     assertTrue(contrast(c.textPrimary, c.background) >= 4.5)
     assertTrue(contrast(c.textSecondary, c.card) >= 4.5)
   }

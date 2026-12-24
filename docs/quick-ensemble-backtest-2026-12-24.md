@@ -145,3 +145,30 @@ longer durations stay available for Testnet experimentation, and auto
 remains Testnet-only. Next highest-impact step: collect 50+ live
 Testnet auto trades with recorded factors, then recalibrate probability
 and re-run walk-forward before any Mainnet auto consideration.
+
+## Research round 2 (2026-12-24 evening)
+
+Sources: Binance USD-M docs (premiumIndex/fundingRate, GTX post-only,
+positioning endpoints), Freqtrade protections (GPL-3.0 — concepts only,
+no code copied), NautilusTrader/Hummingbot/Jesse (server engines, not
+phone-embeddable), microstructure/funding research (funding/OI measure
+crowding, weak directional prediction), purged walk-forward methodology.
+
+Measured on BTC/ETH (same archive/split/costs, ensemble B):
+H=15 valid PF 0.47 avg net -0.127%; H=30 PF 0.65 avg -0.092%;
+H=60 PF 0.81 avg -0.066%. Longer horizons bleed less but stay negative.
+Maker-cost scenario (0.04% RT) H=15: PF 0.75 avg -0.047% — still
+negative, and kline backtests overstate maker fills. No tested feature
+proves a positive edge after fees; none was promoted as alpha.
+
+Added (risk/fee reduction only): liquidity spread veto — ensemble now
+receives the real order-book spread for the selected symbol (it was
+never wired before) and abstains when spread > 0.05%, the thin-book
+condition behind the INITUSDT -4131 exit failure.
+
+Rejected: order-book imbalance scalping (seconds-scale, phone latency),
+market making, embedding Freqtrade/Jesse/Nautilus in Android, hyperopt/
+ML/LLM sentiment, funding-fade and long/short-ratio contrarian signals,
+grid/DCA/martingale, higher leverage. Funding/OI/taker-flow remain
+candidates as crowding vetoes only, pending purged walk-forward proof
+on untouched data. Auto stays Testnet-only.

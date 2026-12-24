@@ -26,7 +26,8 @@ class QuickEnsembleEngineUnitTest {
     drift: Double,
     duration: Int = 15,
     btcDrift: Double = drift,
-    nowOffsetMs: Long = 0L
+    nowOffsetMs: Long = 0L,
+    spreadPct: Double = 0.0
   ): QuickEnsembleEngine.Input {
     val c1 = candles(120, 100.0, drift)
     return QuickEnsembleEngine.Input(
@@ -37,6 +38,7 @@ class QuickEnsembleEngineUnitTest {
       candles1h = candles(90, 100.0, drift * 30, stepMs = 3_600_000L),
       btcCandles15m = candles(90, 50_000.0, btcDrift * 10, stepMs = 900_000L),
       durationMinutes = duration,
+      spreadPct = spreadPct,
       nowMs = c1.last().openTime + 30_000L + nowOffsetMs
     )
   }
@@ -71,6 +73,13 @@ class QuickEnsembleEngineUnitTest {
       QuickAbstainReason.COSTS_TOO_HIGH in r.abstainReasons ||
         r.expectedMovePct >= r.roundTripCostPct * QuickEnsembleEngine.MIN_COST_COVERAGE
     )
+  }
+
+  @Test
+  fun wideSpreadLiquidityVetoAbstains() {
+    val r = QuickEnsembleEngine.analyze(input(drift = 0.05, spreadPct = 0.20))
+    assertEquals(QuickDirection.NEUTRAL, r.direction)
+    assertTrue(QuickAbstainReason.COSTS_TOO_HIGH in r.abstainReasons)
   }
 
   @Test

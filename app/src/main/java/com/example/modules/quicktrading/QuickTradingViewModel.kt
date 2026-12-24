@@ -898,6 +898,10 @@ class QuickTradingViewModel(
               candles1h = fetched[3],
               btcCandles15m = fetched[4],
               snapshot1m = snapshot,
+              // Real spread from the live order book when it matches this
+              // symbol; 0 = unknown (no veto) for scanned candidates.
+              spreadPct = marketRepo.orderBook.value
+                ?.takeIf { it.symbol.equals(symbol, true) }?.spreadPct ?: 0.0,
               durationMinutes = _uiState.value.config.defaultDuration.minutes
             )
           )

@@ -44,6 +44,9 @@ object QuickEnsembleEngine {
   const val AUTO_MIN_PROBABILITY = 55
   const val AUTO_MAX_LEVERAGE = 5
   const val AUTO_MIN_DURATION_MINUTES = 5
+  /** Liquidity veto: wider spreads than this (%) make taker exits unreliable
+   *  (the INITUSDT -4131 thin-book case); abstain instead of paying it. */
+  const val MAX_SPREAD_PCT = 0.05
 
   data class Input(
     val symbol: String,
@@ -228,6 +231,7 @@ object QuickEnsembleEngine {
     val expectedMovePct = sigma * sqrt(max(1, input.durationMinutes).toDouble())
     val costPct = ROUND_TRIP_COST_PCT + max(0.0, input.spreadPct)
     if (expectedMovePct < costPct * MIN_COST_COVERAGE) abstain += QuickAbstainReason.COSTS_TOO_HIGH
+    if (input.spreadPct > MAX_SPREAD_PCT) abstain += QuickAbstainReason.COSTS_TOO_HIGH
     val targetPct = max(costPct * MIN_COST_COVERAGE, expectedMovePct * 0.9)
     val stopPct = targetPct / 1.6
     factors += QuickSignalFactor("COST_COVERAGE", expectedMovePct - costPct * MIN_COST_COVERAGE,

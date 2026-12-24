@@ -125,7 +125,10 @@ fun QuickTradingScreen(
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-              StatusPill("BINANCE MAINNET", if (isReady) ProfitEmerald else LossCrimson)
+              StatusPill(
+                text = if (acc.viaDirectBypass) "DIRECT MAINNET" else "BINANCE MAINNET",
+                color = if (isReady) (if (acc.viaDirectBypass) CyanGlow else ProfitEmerald) else LossCrimson
+              )
               StatusPill("TIMED FUTURES", CyanGlow)
             }
             Spacer(modifier = Modifier.height(6.dp))
@@ -136,7 +139,11 @@ fun QuickTradingScreen(
               fontWeight = FontWeight.Bold
             )
             Text(
-              text = "Real timed LONG/SHORT USD-M Futures positions • Auto-close on expiry • Zero simulation",
+              text = if (acc.viaDirectBypass) {
+                "Encrypted Device Keystore Direct Mainnet • Auto-close on expiry • Zero simulation"
+              } else {
+                "Real timed LONG/SHORT USD-M Futures positions • Auto-close on expiry • Zero simulation"
+              },
               style = MaterialTheme.typography.labelSmall,
               color = TextSecondary
             )
@@ -158,19 +165,27 @@ fun QuickTradingScreen(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.Bottom
         ) {
-          Column {
-            Text("Available USDT (Real)", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+          Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+              text = "Available USDT (Real)",
+              style = MaterialTheme.typography.labelSmall,
+              color = TextMuted,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
             Text(
               text = if (acc.connected) "$${"%.2f".format(acc.availableUsdt)}" else "—",
               style = MaterialTheme.typography.headlineMedium,
               color = if (acc.connected) TextPrimary else TextMuted,
-              fontWeight = FontWeight.ExtraBold
+              fontWeight = FontWeight.ExtraBold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
             )
           }
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!isReady) {
               PremiumOutlinedButton(
-                text = "Binance Keys",
+                text = "Keys",
                 onClick = onOpenBinanceConnection,
                 accentColor = WarningAmber,
                 modifier = Modifier.testTag("quick_connect_binance_btn")
@@ -192,7 +207,7 @@ fun QuickTradingScreen(
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           QuickStatChip("Win Rate", "${"%.1f".format(state.stats.winRatePct)}%", if (state.stats.winRatePct >= 50.0) ProfitEmerald else TextPrimary, Modifier.weight(1f))
-          QuickStatChip("Active (Max 1)", if (state.activePosition != null) "1/1 OPEN" else "0/1", if (state.activePosition != null) WarningAmber else CyanGlow, Modifier.weight(1f))
+          QuickStatChip("Active", if (state.activePosition != null) "1/1 OPEN" else "0/1", if (state.activePosition != null) WarningAmber else CyanGlow, Modifier.weight(1f))
           QuickStatChip(
             "Net Realized",
             "${if (state.stats.netProfitAfterFeesUsdt >= 0) "+" else ""}$${"%.2f".format(state.stats.netProfitAfterFeesUsdt)}",

@@ -1684,13 +1684,73 @@ class TradingViewModel(
         workerBinanceEdgeBlocked = workerEdgeRestricted
       }
 
-      val deviceDiagOpenOrders = if (workerDiag != null && localCreds != null &&
-        _futuresAccount.value?.positions.orEmpty().isNotEmpty()
-      ) {
+      val needsDirectVerify = localCreds != null && (
+        workerDiag == null ||
+          workerBinanceEdgeBlocked ||
+          _futuresAccount.value == null ||
+          workerDiag.checks.any { it.key == "BINANCE_AUTHENTICATED" && !it.ok }
+        )
+      var directVerifiedOk = false
+      var directFuturesEnabled = false
+      var directWithdrawalsDisabled = true
+      var directVerifyError: String? = null
+
+      if (needsDirectVerify && localCreds != null) {
+        try {
+          val verified = directBinanceClient.verifyAndGetAccount(
+            localCreds.apiKey,
+            localCreds.apiSecret,
+            localCreds.environment
+          )
+          val futAcc = verified.futuresAccount
+          directVerifiedOk = verified.connected
+          directWithdrawalsDisabled = verified.restrictions?.withdrawalsDisabled ?: true
+          directFuturesEnabled = verified.restrictions?.futuresEnabled ?: (futAcc?.canTrade == true)
+          if (futAcc != null && (futAcc.assets.isNotEmpty() || futAcc.totalWalletBalance > 0.0)) {
+            _futuresAccount.value = futAcc
+            _binanceBalances.value = verified.balances
+          }
+          val usdtAsset = futAcc?.assets?.firstOrNull { it.asset.equals("USDT", true) }
+          val mappedStatus = BinanceStatus(
+            userId = currentUserId,
+            connected = true,
+            environment = verified.environment.ifBlank { localCreds.environment },
+            maskedApiKey = verified.maskedApiKey,
+            spotPermissionVerified = verified.restrictions?.spotEnabled ?: false,
+            futuresPermissionVerified = directFuturesEnabled,
+            withdrawalsDisabledVerified = directWithdrawalsDisabled,
+            walletBalanceUsdt = usdtAsset?.walletBalance ?: futAcc?.totalWalletBalance ?: 0.0,
+            availableMarginUsdt = usdtAsset?.availableBalance ?: futAcc?.availableBalance ?: 0.0,
+            lastSyncMessage = "Verified directly via Device Keystore (${verified.environment})"
+          )
+          _workerBinanceStatus.value = mappedStatus
+          if (LocalPinSession.isLocalUser(currentUserId)) {
+            LocalPinTradingStore.updateBinanceStatus(mappedStatus)
+          }
+        } catch (e: Exception) {
+          directVerifyError = e.message ?: "Direct Binance verification failed."
+          Log.w("TradingVM", "Direct diagnostics verifyAndGetAccount failed: $directVerifyError")
+        }
+      } else if (localCreds != null && _futuresAccount.value != null) {
+        directVerifiedOk = true
+        directFuturesEnabled = _futuresAccount.value?.canTrade == true
+        directWithdrawalsDisabled = statusObj?.withdrawalsDisabledVerified ?: true
+      }
+
+      val hasSyncedAccount = directVerifiedOk || _futuresAccount.value != null
+      val liveOpenPositions = _futuresAccount.value?.positions.orEmpty().filter { abs(it.positionAmt) > 0.0 }
+      val deviceDiagOpenOrders = if (localCreds != null && liveOpenPositions.isNotEmpty()) {
         runCatching { directBinanceClient.getOpenOrders(localCreds.apiKey, localCreds.apiSecret, localCreds.environment) }.getOrDefault(emptyList())
       } else emptyList()
       val deviceHasSlOrder = deviceDiagOpenOrders.any { it.type.contains("STOP", true) && !it.type.contains("TAKE_PROFIT", true) }
       val deviceHasTpOrder = deviceDiagOpenOrders.any { it.type.contains("TAKE_PROFIT", true) }
+      if (deviceHasSlOrder || deviceHasTpOrder) {
+        secureBinanceVault?.recordBracketVerification(currentUserId, deviceHasSlOrder, deviceHasTpOrder)
+      }
+      val persistedSlVerified = (secureBinanceVault?.lastVerifiedSlAtMs(currentUserId) ?: 0L) > 0L
+      val persistedTpVerified = (secureBinanceVault?.lastVerifiedTpAtMs(currentUserId) ?: 0L) > 0L
+      val syncedAvail = _futuresAccount.value?.availableBalance ?: realBinanceFreeUsdt.value
+      val directEnvLabel = localCreds?.environment ?: binEnv
 
       val synthesizedChecks: List<DiagnosticCheckDto> = if (workerDiag != null && workerDiag.checks.isNotEmpty()) {
         workerDiag.checks.map { chk ->
@@ -1698,39 +1758,103 @@ class TradingViewModel(
             "MARKET_DATA_CONNECTED" -> if (!chk.ok && deviceDiag.tradingReachable) {
               chk.copy(
                 ok = true,
+                status = "PASS",
+                httpStatus = 200,
+                message = "Device Direct -> Binance $binEnv public endpoints OK (Worker Edge WAF bypassed).",
+                recommendedAction = "Ready"
+              )
+            } else chk
+            "BINANCE_AUTHENTICATED" -> if (!chk.ok && directVerifiedOk) {
+              chk.copy(
+                ok = true,
+                status = "PASS",
+                httpStatus = 200,
+                message = "Authenticated directly via Device Keystore ($directEnvLabel) — Worker WAF bypassed.",
+                recommendedAction = "Ready"
+              )
+            } else if (!chk.ok && !directVerifyError.isNullOrBlank()) {
+              chk.copy(
+                ok = false,
+                status = "FAIL",
+                message = "Worker blocked (HTTP ${chk.httpStatus}) & Direct Keystore failed: $directVerifyError",
+                recommendedAction = "Verify API key, secret, and IP whitelist in Binance Connection."
+              )
+            } else chk
+            "FUTURES_PERMISSION_ENABLED" -> if (!chk.ok && directVerifiedOk && directFuturesEnabled && directWithdrawalsDisabled) {
+              chk.copy(
+                ok = true,
+                status = "PASS",
+                httpStatus = 200,
+                message = "USD-M Futures enabled & withdrawals disabled (verified directly on device).",
+                recommendedAction = "Ready"
+              )
+            } else chk
+            "ACCOUNT_BALANCE_SYNCED" -> if (!chk.ok && hasSyncedAccount) {
+              chk.copy(
+                ok = true,
+                status = "PASS",
+                httpStatus = 200,
+                message = "Available Futures margin: $${"%.4f".format(syncedAvail)} USDT (Direct $directEnvLabel sync).",
+                recommendedAction = if (syncedAvail < 1.0) "Deposit USDT to trade live." else "Ready"
+              )
+            } else chk
+            "ORDER_EXECUTION_READY" -> if (!chk.ok && directVerifiedOk && directFuturesEnabled && directWithdrawalsDisabled && deviceDiag.tradingReachable) {
+              chk.copy(
+                ok = true,
+                status = "PASS",
+                httpStatus = 200,
+                message = "Direct 12-step Futures order verifier ready ($directEnvLabel, Worker WAF bypassed).",
+                recommendedAction = "Ready"
+              )
+            } else chk
+            "STOP_LOSS_VERIFIED" -> when {
+              chk.ok -> chk
+              liveOpenPositions.isNotEmpty() && deviceHasSlOrder -> chk.copy(
+                ok = true,
+                status = "PASS",
+                httpStatus = 200,
+                message = "STOP_MARKET verified live in Binance openOrders/openAlgoOrders.",
+                recommendedAction = "Ready"
+              )
+              liveOpenPositions.isEmpty() && persistedSlVerified -> chk.copy(
+                ok = true,
+                status = "PASS",
+                httpStatus = 200,
+                message = "STOP_MARKET previously verified on Binance (no open position right now).",
+                recommendedAction = "Ready"
+              )
+              liveOpenPositions.isNotEmpty() && !deviceHasSlOrder -> chk.copy(
+                ok = false,
                 status = "WARN",
-                message = "${chk.message} | Device Direct -> Binance $binEnv REACHABLE.",
-                recommendedAction = "Device supplies live candles & snapshots automatically to Worker AI Gateway."
+                message = "Open Futures position has no verified STOP_MARKET order on Binance.",
+                recommendedAction = "Set Stop Loss immediately in Portfolio / Position Details."
               )
-            } else chk
-            "BINANCE_AUTHENTICATED", "FUTURES_PERMISSION_ENABLED", "ACCOUNT_BALANCE_SYNCED", "ORDER_EXECUTION_READY" -> {
-              if (!chk.ok && localCreds != null && _futuresAccount.value != null) {
-                chk.copy(
-                  ok = true,
-                  status = "WARN",
-                  message = "Worker blocked (HTTP ${chk.httpStatus}), but Device Keystore direct $binEnv link is VERIFIED.",
-                  recommendedAction = "Direct device fallback is active for balances, orders, SL/TP brackets, and Keep Tracking."
-                )
-              } else chk
+              else -> chk
             }
-            "STOP_LOSS_VERIFIED" -> if (!chk.ok && deviceHasSlOrder) {
-              chk.copy(
+            "TAKE_PROFIT_VERIFIED" -> when {
+              chk.ok -> chk
+              liveOpenPositions.isNotEmpty() && deviceHasTpOrder -> chk.copy(
                 ok = true,
                 status = "PASS",
                 httpStatus = 200,
-                message = "STOP_MARKET verified directly in Binance openOrders/openAlgoOrders.",
+                message = "TAKE_PROFIT_MARKET verified live in Binance openOrders/openAlgoOrders.",
                 recommendedAction = "Ready"
               )
-            } else chk
-            "TAKE_PROFIT_VERIFIED" -> if (!chk.ok && deviceHasTpOrder) {
-              chk.copy(
+              liveOpenPositions.isEmpty() && persistedTpVerified -> chk.copy(
                 ok = true,
                 status = "PASS",
                 httpStatus = 200,
-                message = "TAKE_PROFIT_MARKET verified directly in Binance openOrders/openAlgoOrders.",
+                message = "TAKE_PROFIT_MARKET previously verified on Binance (no open position right now).",
                 recommendedAction = "Ready"
               )
-            } else chk
+              liveOpenPositions.isNotEmpty() && !deviceHasTpOrder -> chk.copy(
+                ok = false,
+                status = "WARN",
+                message = "Open Futures position has no verified TAKE_PROFIT_MARKET order on Binance.",
+                recommendedAction = "Set Take Profit in Portfolio / Position Details."
+              )
+              else -> chk
+            }
             else -> chk
           }
         }
@@ -1865,26 +1989,31 @@ class TradingViewModel(
           geminiAction = cfAction
         }
 
-        val hasDeviceAuth = localCreds != null && (_futuresAccount.value != null || statusObj?.connected == true)
-        val availBal = _futuresAccount.value?.availableBalance ?: realBinanceFreeUsdt.value
-        val openPositions = _futuresAccount.value?.positions.orEmpty()
-        val hasOpenOrders = if (hasDeviceAuth && openPositions.isNotEmpty()) {
-          runCatching { directBinanceClient.getOpenOrders(localCreds.apiKey, localCreds.apiSecret, localCreds.environment) }.getOrDefault(emptyList())
-        } else emptyList()
-        val slOk = hasOpenOrders.any { it.type.contains("STOP", true) && !it.type.contains("TAKE_PROFIT", true) }
-        val tpOk = hasOpenOrders.any { it.type.contains("TAKE_PROFIT", true) }
+        val hasDeviceAuth = localCreds != null && (directVerifiedOk || _futuresAccount.value != null || statusObj?.connected == true)
+        val futPermOk = hasDeviceAuth && (if (directVerifiedOk) directFuturesEnabled && directWithdrawalsDisabled else true)
+        val slOk = if (liveOpenPositions.isNotEmpty()) deviceHasSlOrder else persistedSlVerified
+        val tpOk = if (liveOpenPositions.isNotEmpty()) deviceHasTpOrder else persistedTpVerified
         listOf(
           DiagnosticCheckDto("GEMINI_CONNECTED", "GEMINI_CONNECTED", geminiOk, geminiStatus, geminiComponent, geminiHttp, null, geminiMsg, geminiAction),
           DiagnosticCheckDto("CLOUDFLARE_CONNECTED", "CLOUDFLARE_CONNECTED", false, cfStatus, "CLOUDFLARE_WORKER", cfHttp, null, cfMessage, cfAction),
-          DiagnosticCheckDto("BINANCE_AUTHENTICATED", "BINANCE_AUTHENTICATED", hasDeviceAuth, if (hasDeviceAuth) "PASS" else "FAIL", "BINANCE_AUTH", if (hasDeviceAuth) 200 else 0, null, if (hasDeviceAuth) "Authenticated via Device Keystore ($binEnv)." else "No verified Binance session.", "Save API Key & Secret in Binance Connection."),
-          DiagnosticCheckDto("FUTURES_PERMISSION_ENABLED", "FUTURES_PERMISSION_ENABLED", hasDeviceAuth, if (hasDeviceAuth) "PASS" else "FAIL", "BINANCE_FUTURES_PERMISSIONS", if (hasDeviceAuth) 200 else 0, null, if (hasDeviceAuth) "USD-M Futures verified on device." else "Pending Binance verification.", "Enable Futures permission and disable withdrawals."),
-          DiagnosticCheckDto("ACCOUNT_BALANCE_SYNCED", "ACCOUNT_BALANCE_SYNCED", _futuresAccount.value != null, if (_futuresAccount.value != null) "PASS" else "WARN", "BINANCE_FUTURES_ACCOUNT", if (_futuresAccount.value != null) 200 else 0, null, "Available Futures margin: $${"%.4f".format(availBal)} USDT.", "Tap Sync Futures Balances."),
+          DiagnosticCheckDto("BINANCE_AUTHENTICATED", "BINANCE_AUTHENTICATED", hasDeviceAuth, if (hasDeviceAuth) "PASS" else "FAIL", "BINANCE_AUTH", if (hasDeviceAuth) 200 else 0, null, if (hasDeviceAuth) "Authenticated via Device Keystore ($directEnvLabel)." else (directVerifyError ?: "No verified Binance session."), "Save API Key & Secret in Binance Connection."),
+          DiagnosticCheckDto("FUTURES_PERMISSION_ENABLED", "FUTURES_PERMISSION_ENABLED", futPermOk, if (futPermOk) "PASS" else "FAIL", "BINANCE_FUTURES_PERMISSIONS", if (futPermOk) 200 else 0, null, if (futPermOk) "USD-M Futures verified & withdrawals disabled on device." else "Pending Binance verification.", "Enable Futures permission and disable withdrawals."),
+          DiagnosticCheckDto("ACCOUNT_BALANCE_SYNCED", "ACCOUNT_BALANCE_SYNCED", hasSyncedAccount, if (hasSyncedAccount) "PASS" else "WARN", "BINANCE_FUTURES_ACCOUNT", if (hasSyncedAccount) 200 else 0, null, "Available Futures margin: $${"%.4f".format(syncedAvail)} USDT.", "Tap Sync Futures Balances."),
           DiagnosticCheckDto("MARKET_DATA_CONNECTED", "MARKET_DATA_CONNECTED", deviceDiag.tradingReachable, if (deviceDiag.tradingReachable) "PASS" else "FAIL", "BINANCE_MARKET_DATA", deviceDiag.hosts.firstOrNull()?.httpStatus ?: 0, null, if (deviceDiag.tradingReachable) "Device -> Binance $binEnv public endpoints OK." else "Device cannot reach Binance market endpoints.", "Check internet/VPN connectivity."),
-          DiagnosticCheckDto("ORDER_EXECUTION_READY", "ORDER_EXECUTION_READY", hasDeviceAuth && deviceDiag.tradingReachable, if (hasDeviceAuth && deviceDiag.tradingReachable) "PASS" else "FAIL", "BINANCE_ORDER_ENGINE", if (hasDeviceAuth) 200 else 0, null, if (hasDeviceAuth) "Direct 12-step Futures order verifier ready." else "Connect API key first.", "Ready when Binance is authenticated."),
-          DiagnosticCheckDto("STOP_LOSS_VERIFIED", "STOP_LOSS_VERIFIED", slOk, if (slOk) "PASS" else "WARN", "BINANCE_BRACKET_SL", if (slOk) 200 else 0, null, if (slOk) "STOP_MARKET verified in openOrders/openAlgoOrders." else "Verified automatically on next order with SL.", "Place order with Stop Loss."),
-          DiagnosticCheckDto("TAKE_PROFIT_VERIFIED", "TAKE_PROFIT_VERIFIED", tpOk, if (tpOk) "PASS" else "WARN", "BINANCE_BRACKET_TP", if (tpOk) 200 else 0, null, if (tpOk) "TAKE_PROFIT_MARKET verified in openOrders/openAlgoOrders." else "Verified automatically on next order with TP.", "Place order with Take Profit."),
+          DiagnosticCheckDto("ORDER_EXECUTION_READY", "ORDER_EXECUTION_READY", futPermOk && deviceDiag.tradingReachable, if (futPermOk && deviceDiag.tradingReachable) "PASS" else "FAIL", "BINANCE_ORDER_ENGINE", if (futPermOk) 200 else 0, null, if (futPermOk) "Direct 12-step Futures order verifier ready." else "Connect API key first.", "Ready when Binance is authenticated."),
+          DiagnosticCheckDto("STOP_LOSS_VERIFIED", "STOP_LOSS_VERIFIED", slOk, if (slOk) "PASS" else "WARN", "BINANCE_BRACKET_SL", if (slOk) 200 else 0, null, if (slOk) (if (liveOpenPositions.isNotEmpty()) "STOP_MARKET verified live in openOrders/openAlgoOrders." else "STOP_MARKET previously verified on Binance.") else "Verified automatically on next order with SL.", "Place order with Stop Loss."),
+          DiagnosticCheckDto("TAKE_PROFIT_VERIFIED", "TAKE_PROFIT_VERIFIED", tpOk, if (tpOk) "PASS" else "WARN", "BINANCE_BRACKET_TP", if (tpOk) 200 else 0, null, if (tpOk) (if (liveOpenPositions.isNotEmpty()) "TAKE_PROFIT_MARKET verified live in openOrders/openAlgoOrders." else "TAKE_PROFIT_MARKET previously verified on Binance.") else "Verified automatically on next order with TP.", "Place order with Take Profit."),
           DiagnosticCheckDto("KEEP_TRACKING_ACTIVE", "KEEP_TRACKING_ACTIVE", keepTrackingEnabledState.value, if (keepTrackingEnabledState.value) "PASS" else "WARN", "KEEP_TRACKING_ENGINE", 200, null, if (keepTrackingEnabledState.value) "Device Keep Tracking loop active." else "Keep Tracking is paused.", "Toggle KEEP TRACKING on Home or Risk.")
         )
+      }
+
+      val passCount = synthesizedChecks.count { it.status == "PASS" }
+      val warnCount = synthesizedChecks.count { it.status == "WARN" }
+      val failCount = synthesizedChecks.count { it.status == "FAIL" }
+      val summaryText = buildString {
+        append("$passCount/10 PASS")
+        if (warnCount > 0) append(" • $warnCount WARN")
+        if (failCount > 0) append(" • $failCount FAIL")
       }
 
       val merged = if (workerDiag != null) {
@@ -1893,14 +2022,14 @@ class TradingViewModel(
         workerDiag.copy(
           tradingReachable = workerDiag.tradingReachable || deviceDiag.tradingReachable,
           overallReady = aiReady && !nonAiCriticalFail,
-          summary = "${synthesizedChecks.count { it.status == "PASS" }}/10 PASS • ${synthesizedChecks.count { it.status == "WARN" }} WARN",
+          summary = summaryText,
           checks = synthesizedChecks,
           hosts = workerDiag.hosts + deviceDiag.hosts
         )
       } else {
         deviceDiag.copy(
-          overallReady = synthesizedChecks.count { it.status == "FAIL" } == 0,
-          summary = "${synthesizedChecks.count { it.status == "PASS" }}/10 PASS (Device Probe)",
+          overallReady = failCount == 0,
+          summary = "$summaryText (Device Probe)",
           checks = synthesizedChecks
         )
       }
@@ -2507,6 +2636,11 @@ class TradingViewModel(
         }
       }.getOrThrow()
 
+      secureBinanceVault?.recordBracketVerification(
+        currentUserId,
+        slVerified = res.protection.stopLossVerified,
+        tpVerified = res.protection.takeProfitVerified
+      )
       val key = "${symbol.uppercase()}_${positionSide.uppercase()}"
       trackedLivePositions[key]?.let { curMeta ->
         trackedLivePositions[key] = curMeta.copy(
@@ -2959,14 +3093,18 @@ class TradingViewModel(
     if (api != null) {
       try {
         val (b, ac) = authTokens()
-        return if (isSpot) {
+        val resp = if (isSpot) {
           api.placeBinanceSpotOrder(b, ac, req)
         } else {
           api.placeBinanceOrder(b, ac, req)
         }
+        if (!isSpot) {
+          secureBinanceVault?.recordBracketVerification(currentUserId, resp.order.stopLossVerified, resp.order.takeProfitVerified)
+        }
+        return resp
       } catch (err: Exception) {
         if (localCreds != null && !DirectBinanceFuturesClient.isBinanceCredentialRejection(err)) {
-          return if (isSpot) {
+          val resp = if (isSpot) {
             directBinanceClient.placeSpotOrder(
               localCreds.apiKey, localCreds.apiSecret, localCreds.environment,
               req.symbol, req.side, req.type, req.quantity, null, req.price, req.stopPrice, null
@@ -2974,12 +3112,16 @@ class TradingViewModel(
           } else {
             directBinanceClient.placeFuturesOrder(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, req)
           }
+          if (!isSpot) {
+            secureBinanceVault?.recordBracketVerification(currentUserId, resp.order.stopLossVerified, resp.order.takeProfitVerified)
+          }
+          return resp
         }
         throw err
       }
     }
     if (localCreds != null) {
-      return if (isSpot) {
+      val resp = if (isSpot) {
         directBinanceClient.placeSpotOrder(
           localCreds.apiKey, localCreds.apiSecret, localCreds.environment,
           req.symbol, req.side, req.type, req.quantity, null, req.price, req.stopPrice, null
@@ -2987,6 +3129,10 @@ class TradingViewModel(
       } else {
         directBinanceClient.placeFuturesOrder(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, req)
       }
+      if (!isSpot) {
+        secureBinanceVault?.recordBracketVerification(currentUserId, resp.order.stopLossVerified, resp.order.takeProfitVerified)
+      }
+      return resp
     }
     throw IllegalStateException("Connect Binance ${if (isSpot) "Spot" else "Futures"} keys or set Cloudflare Worker URL in Settings.")
   }

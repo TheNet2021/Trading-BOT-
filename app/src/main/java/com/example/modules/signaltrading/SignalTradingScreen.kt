@@ -114,7 +114,10 @@ fun SignalTradingScreen(
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-              StatusPill("BINANCE MAINNET", if (isReady) ProfitEmerald else LossCrimson)
+              StatusPill(
+                text = if (acc.viaDirectBypass) "DIRECT MAINNET" else "BINANCE MAINNET",
+                color = if (isReady) (if (acc.viaDirectBypass) CyanGlow else ProfitEmerald) else LossCrimson
+              )
               StatusPill(state.strategyConfig.timeframe.label.uppercase(), CyanGlow)
             }
             Spacer(modifier = Modifier.height(6.dp))
@@ -125,7 +128,11 @@ fun SignalTradingScreen(
               fontWeight = FontWeight.Bold
             )
             Text(
-              text = "Real-time BUY/SELL scanner • Live Binance SL/TP execution • Zero simulation",
+              text = if (acc.viaDirectBypass) {
+                "Encrypted Device Keystore Direct Mainnet • Live SL/TP execution • Zero simulation"
+              } else {
+                "Real-time BUY/SELL scanner • Live Binance SL/TP execution • Zero simulation"
+              },
               style = MaterialTheme.typography.labelSmall,
               color = TextSecondary
             )
@@ -147,19 +154,27 @@ fun SignalTradingScreen(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.Bottom
         ) {
-          Column {
-            Text("Available USDT (Real)", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+          Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+              text = "Available USDT (Real)",
+              style = MaterialTheme.typography.labelSmall,
+              color = TextMuted,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
             Text(
               text = if (acc.connected) "$${"%.2f".format(acc.availableUsdt)}" else "—",
               style = MaterialTheme.typography.headlineMedium,
               color = if (acc.connected) TextPrimary else TextMuted,
-              fontWeight = FontWeight.ExtraBold
+              fontWeight = FontWeight.ExtraBold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
             )
           }
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!isReady) {
               PremiumOutlinedButton(
-                text = "Binance Keys",
+                text = "Keys",
                 onClick = onOpenBinanceConnection,
                 accentColor = WarningAmber,
                 modifier = Modifier.testTag("signal_connect_binance_btn")

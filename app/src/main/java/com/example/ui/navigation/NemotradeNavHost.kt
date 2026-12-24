@@ -137,6 +137,7 @@ import com.example.ui.screens.strategies.AiDecisionLogsScreen
 import com.example.ui.screens.strategies.StrategiesScreen
 import com.example.ui.screens.strategies.TradingHistoryScreen
 import com.example.modules.common.RealModulesBackendClient
+import com.example.modules.common.RealModulesDirectGateway
 import com.example.modules.quicktrading.QuickTradingScreen
 import com.example.modules.quicktrading.QuickTradingStore
 import com.example.modules.quicktrading.QuickTradingViewModel
@@ -240,7 +241,12 @@ fun AppRoot() {
             QuickTradingViewModel(
               marketRepo = MarketDataRepository(db.tickerDao()),
               store = QuickTradingStore(app, activeUid),
-              backendClient = RealModulesBackendClient(AppPreferencesStore(app), activeUid),
+              backendClient = RealModulesDirectGateway(
+                context = app,
+                userId = activeUid,
+                backendClient = RealModulesBackendClient(AppPreferencesStore(app), activeUid),
+                secureBinanceVault = SecureBinanceVault(app)
+              ),
               notificationDispatcher = TradeNotificationDispatcher(app)
             )
           }
@@ -255,7 +261,12 @@ fun AppRoot() {
             SignalTradingViewModel(
               marketRepo = MarketDataRepository(db.tickerDao()),
               store = SignalTradingStore(app, activeUid),
-              backendClient = RealModulesBackendClient(AppPreferencesStore(app), activeUid),
+              backendClient = RealModulesDirectGateway(
+                context = app,
+                userId = activeUid,
+                backendClient = RealModulesBackendClient(AppPreferencesStore(app), activeUid),
+                secureBinanceVault = SecureBinanceVault(app)
+              ),
               notificationDispatcher = TradeNotificationDispatcher(app)
             )
           }

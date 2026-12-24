@@ -9,7 +9,7 @@ import com.example.modules.common.ModuleNotificationDto
 import com.example.modules.common.ModulePositionDto
 import com.example.modules.common.ModuleStateDto
 import com.example.modules.common.OpenSignalModuleRequest
-import com.example.modules.common.RealModulesBackendClient
+import com.example.modules.common.RealModulesDirectGateway
 import com.example.modules.common.UpdateModuleConfigRequest
 import com.example.ui.notifications.TradeNotificationDispatcher
 import kotlinx.coroutines.CancellationException
@@ -27,7 +27,7 @@ import java.util.UUID
 class SignalTradingViewModel(
   private val marketRepo: MarketDataRepository,
   private val store: SignalTradingStore,
-  private val backendClient: RealModulesBackendClient,
+  private val backendClient: RealModulesDirectGateway,
   private val notificationDispatcher: TradeNotificationDispatcher
 ) : ViewModel() {
 
@@ -51,7 +51,7 @@ class SignalTradingViewModel(
 
   private fun observeLiveStreamTicks() {
     viewModelScope.launch {
-      marketRepo.liveTickers.collect { entities ->
+      marketRepo.mainnetTickers.collect { entities ->
         if (entities.isEmpty()) return@collect
         val priceUpdates = mutableMapOf<String, Double>()
         entities.forEach { entity ->
@@ -405,9 +405,10 @@ class SignalTradingViewModel(
       }
       res.onSuccess {
         applyBackendState(it)
-        _uiState.update { st -> st.copy(bannerMessage = "Signal Trading risk settings synced to backend.") }
+        val target = if (_uiState.value.account.viaDirectBypass) "device direct ledger" else "backend"
+        _uiState.update { st -> st.copy(bannerMessage = "Signal Trading risk settings synced to $target.") }
       }.onFailure { err ->
-        _uiState.update { st -> st.copy(bannerMessage = "Saved locally; backend sync failed: ${err.message}") }
+        _uiState.update { st -> st.copy(bannerMessage = "Saved locally; sync failed: ${err.message}") }
       }
     }
   }

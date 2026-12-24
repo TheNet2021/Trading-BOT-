@@ -40,7 +40,8 @@ data class ModulesAccountSummaryDto(
   val spotUsdtAvailable: Double = 0.0,
   val openPositionsCount: Int = 0,
   val blockerReason: String? = null,
-  val syncedAtMs: Long = 0L
+  val syncedAtMs: Long = 0L,
+  val viaDirectBypass: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)

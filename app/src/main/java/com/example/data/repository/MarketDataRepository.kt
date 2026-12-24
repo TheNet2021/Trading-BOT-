@@ -171,6 +171,10 @@ class MarketDataRepository(
   private val _liveTickers = MutableStateFlow<List<CachedTickerEntity>>(emptyList())
   val liveTickers = _liveTickers.asStateFlow()
 
+  private val mainnetMemoryTickers = ConcurrentHashMap<String, CachedTickerEntity>()
+  private val _mainnetTickers = MutableStateFlow<List<CachedTickerEntity>>(emptyList())
+  val mainnetTickers = _mainnetTickers.asStateFlow()
+
   private val _explorerTickers = MutableStateFlow<List<CachedTickerEntity>>(emptyList())
   val explorerTickers = _explorerTickers.asStateFlow()
 
@@ -331,6 +335,10 @@ class MarketDataRepository(
             BinanceStreamParser.parseTickerStreamMessage(text)?.let { entity ->
               memoryTickers[entity.symbol] = entity
               _liveTickers.value = memoryTickers.values.sortedByDescending { it.quoteVolume }
+              if (!testnet) {
+                mainnetMemoryTickers[entity.symbol] = entity
+                _mainnetTickers.value = mainnetMemoryTickers.values.sortedByDescending { it.quoteVolume }
+              }
               if (_explorerTickers.value.isNotEmpty()) {
                 _explorerTickers.value = _explorerTickers.value.map { cur ->
                   if (cur.symbol == entity.symbol) entity else cur
@@ -412,6 +420,10 @@ class MarketDataRepository(
           }
         entities.forEach { memoryTickers[it.symbol] = it }
         _liveTickers.value = memoryTickers.values.sortedByDescending { it.quoteVolume }
+        if (!testnet) {
+          entities.forEach { mainnetMemoryTickers[it.symbol] = it }
+          _mainnetTickers.value = mainnetMemoryTickers.values.sortedByDescending { it.quoteVolume }
+        }
         val explorerAll = if (cachedExchangeSymbols.isNotEmpty()) {
           filterAndMergePerpetualMarkets(cachedExchangeSymbols, dtos, now)
         } else emptyList()
@@ -461,6 +473,10 @@ class MarketDataRepository(
         }
         entities.forEach { memoryTickers[it.symbol] = it }
         _liveTickers.value = memoryTickers.values.sortedByDescending { it.quoteVolume }
+        if (!testnet) {
+          entities.forEach { mainnetMemoryTickers[it.symbol] = it }
+          _mainnetTickers.value = mainnetMemoryTickers.values.sortedByDescending { it.quoteVolume }
+        }
         if (_explorerTickers.value.isNotEmpty()) {
           val updatedMap = entities.associateBy { it.symbol }
           _explorerTickers.value = _explorerTickers.value.map { cur -> updatedMap[cur.symbol] ?: cur }

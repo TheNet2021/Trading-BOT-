@@ -96,11 +96,33 @@ class SecureBinanceVault(context: Context) {
   fun hasCredentials(userId: String): Boolean = getCredentials(userId) != null
 
   fun clearCredentials(userId: String) {
-    prefs.edit().remove(entryKey(userId)).apply()
+    prefs.edit()
+      .remove(entryKey(userId))
+      .remove(slVerifiedKey(userId))
+      .remove(tpVerifiedKey(userId))
+      .apply()
   }
+
+  fun recordBracketVerification(userId: String, slVerified: Boolean, tpVerified: Boolean, nowMs: Long = System.currentTimeMillis()) {
+    if (!slVerified && !tpVerified) return
+    val editor = prefs.edit()
+    if (slVerified) editor.putLong(slVerifiedKey(userId), nowMs)
+    if (tpVerified) editor.putLong(tpVerifiedKey(userId), nowMs)
+    editor.apply()
+  }
+
+  fun lastVerifiedSlAtMs(userId: String): Long = prefs.getLong(slVerifiedKey(userId), 0L)
+
+  fun lastVerifiedTpAtMs(userId: String): Long = prefs.getLong(tpVerifiedKey(userId), 0L)
 
   private fun entryKey(userId: String): String =
     "enc_creds_${userId.ifBlank { "default" }.replace(Regex("[^a-zA-Z0-9_-]"), "_")}"
+
+  private fun slVerifiedKey(userId: String): String =
+    "diag_sl_verified_${userId.ifBlank { "default" }.replace(Regex("[^a-zA-Z0-9_-]"), "_")}"
+
+  private fun tpVerifiedKey(userId: String): String =
+    "diag_tp_verified_${userId.ifBlank { "default" }.replace(Regex("[^a-zA-Z0-9_-]"), "_")}"
 
   companion object {
     private const val PREFS_NAME = "nemotrade_secure_binance_vault"

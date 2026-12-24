@@ -2,9 +2,15 @@ package com.example
 
 import com.example.domain.CandleBar
 import com.example.domain.IndicatorSnapshot
+import com.example.data.remote.BinanceAccountTradeDto
+import com.example.data.remote.BinanceFuturesAccountResponse
+import com.example.data.remote.BinanceFuturesAssetDto
+import com.example.data.remote.BinanceFuturesPositionDto
+import com.example.modules.common.ModuleClosedTradeDto
 import com.example.modules.common.ModulePositionDto
 import com.example.modules.common.ModuleRealizedStatsDto
 import com.example.modules.common.ModulesAccountSummaryDto
+import com.example.modules.common.RealModulesDirectMath
 import com.example.modules.quicktrading.QuickDirection
 import com.example.modules.quicktrading.QuickTradingConfig
 import com.example.modules.quicktrading.QuickTradingEngine
@@ -295,5 +301,61 @@ class QuickAndSignalTradingUnitTest {
     )
     // Unrealized PnL check
     assertEquals(4.0, SignalScannerEngine.computeUnrealizedPnl(openPos, 104.0), 0.001)
+  }
+
+  @Test
+  fun directGatewayMath_detectsEdgeWaf403AndComputesExactFeesAndStats() {
+    assertTrue(RealModulesDirectMath.isEdgeBlockedMessage("Binance Futures API error (403): Edge WAF HTTP 403"))
+    assertTrue(RealModulesDirectMath.shouldFallbackToDirect(IllegalStateException("Binance Futures API error (403): Edge WAF HTTP 403")))
+    assertFalse(RealModulesDirectMath.shouldFallbackToDirect(IllegalStateException("Binance API error (-2015): Invalid API-key, IP, or permissions for action.")))
+
+    assertEquals(20.0, RealModulesDirectMath.computeGrossPnl("LONG", 100.0, 110.0, 2.0), 0.001)
+    assertEquals(20.0, RealModulesDirectMath.computeGrossPnl("SHORT", 110.0, 100.0, 2.0), 0.001)
+
+    val trades = listOf(
+      BinanceAccountTradeDto(id = "1", orderId = "ord_open", symbol = "BTCUSDT", price = 50000.0, qty = 0.01, commission = 0.25, commissionAsset = "USDT"),
+      BinanceAccountTradeDto(id = "2", orderId = "ord_close", symbol = "BTCUSDT", price = 51000.0, qty = 0.01, commission = 0.255, commissionAsset = "USDT"),
+      BinanceAccountTradeDto(id = "3", orderId = "other", symbol = "BTCUSDT", price = 50500.0, qty = 0.02, commission = 1.0, commissionAsset = "USDT")
+    )
+    assertEquals(0.505, RealModulesDirectMath.extractFeeUsdtForOrders(trades, setOf("ord_open", "ord_close"), 51000.0) ?: -1.0, 0.0001)
+    assertNull(RealModulesDirectMath.extractFeeUsdtForOrders(trades, setOf("missing"), 51000.0))
+
+    val now = 1_700_000_000_000L
+    val stats = RealModulesDirectMath.computeStats(
+      listOf(
+        ModuleClosedTradeDto(id = "t1", netRealizedPnlUsdt = 12.0, tradingFeesUsdt = 0.5, closedAtMs = now),
+        ModuleClosedTradeDto(id = "t2", netRealizedPnlUsdt = -4.0, tradingFeesUsdt = 0.4, closedAtMs = now)
+      ),
+      nowMs = now
+    )
+    assertEquals(2, stats.totalTrades)
+    assertEquals(1, stats.winningTrades)
+    assertEquals(1, stats.losingTrades)
+    assertEquals(50.0, stats.winRatePct, 0.01)
+    assertEquals(8.0, stats.netProfitAfterFeesUsdt, 0.01)
+    assertEquals(0.9, stats.totalFeesUsdt, 0.01)
+
+    val summary = RealModulesDirectMath.buildAccountSummary(
+      futuresAccount = BinanceFuturesAccountResponse(
+        environment = "MAINNET",
+        canTrade = true,
+        totalWalletBalance = 100.0,
+        totalMarginBalance = 105.0,
+        availableBalance = 80.0,
+        totalUnrealizedProfit = 5.0,
+        assets = listOf(BinanceFuturesAssetDto("USDT", walletBalance = 100.0, unrealizedProfit = 5.0, marginBalance = 105.0, availableBalance = 80.0)),
+        positions = listOf(BinanceFuturesPositionDto("BTCUSDT", "LONG", 0.002, 50000.0, 52500.0, 0.0, 5.0, 25.0, 5, "ISOLATED", isolatedMargin = 20.0, notional = 105.0))
+      ),
+      withdrawalsDisabled = true,
+      futuresEnabled = true,
+      viaDirectBypass = true
+    )
+    assertTrue(summary.connected)
+    assertTrue(summary.isMainnet)
+    assertTrue(summary.viaDirectBypass)
+    assertNull(summary.blockerReason)
+    assertEquals(80.0, summary.availableUsdt, 0.01)
+    assertEquals(20.0, summary.allocatedMarginUsdt, 0.01)
+    assertEquals(25.0, summary.lockedMarginUsdt, 0.01)
   }
 }

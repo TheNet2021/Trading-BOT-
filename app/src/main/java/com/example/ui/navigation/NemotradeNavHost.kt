@@ -914,7 +914,8 @@ private fun AuthenticatedAppShell(
                             strings = strings,
                             viewModel = quickVm,
                             onOpenTradingCenter = { navigateSingleTop("trading_center") },
-                            onOpenBinanceConnection = { navigateSingleTop("binance") }
+                            onOpenBinanceConnection = { navigateSingleTop("binance") },
+                            onEmergencyStopAll = { vm.stopAiEngine(true) }
                           )
                         }
                       }
@@ -1143,7 +1144,16 @@ private fun AuthenticatedAppShell(
                           isBusy = isBusy,
                           strings = strings,
                           onConnectBinance = { key, sec, env -> vm.connectBinanceFutures(key, sec, env) },
-                          onDisconnectBinance = { env -> vm.disconnectBinance(env) },
+                          onDisconnectBinance = { env ->
+                            // Revoke stops Quick Auto immediately (both envs'
+                            // stored configs), then deletes the keys.
+                            runCatching {
+                              quickVm.onKeysRevoked(
+                                com.example.data.remote.BinanceEnvironment.requireStrict(env)
+                              )
+                            }
+                            vm.disconnectBinance(env)
+                          },
                           onSyncBalances = { vm.syncBinanceBalances() },
                           onRunDiagnostics = { diagEnv -> vm.runBinanceDiagnostics(diagEnv) },
                           onAutoVerifyDiagnostics = { vm.autoVerifyCloudflareIfNeeded(force = false) },

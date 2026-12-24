@@ -132,7 +132,9 @@ fun QuickTradingScreen(
   strings: AppStrings = stringsFor("ar"),
   viewModel: QuickTradingViewModel,
   onOpenTradingCenter: () -> Unit = {},
-  onOpenBinanceConnection: () -> Unit = {}
+  onOpenBinanceConnection: () -> Unit = {},
+  /** Comprehensive emergency sweep (same path as Home); null = Quick fallback. */
+  onEmergencyStopAll: (() -> Unit)? = null
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   var selectedTab by remember { mutableStateOf("trade") }
@@ -322,7 +324,14 @@ fun QuickTradingScreen(
     item {
       PremiumOutlinedButton(
         text = strings.emergencyStop,
-        onClick = { viewModel.emergencyStop() },
+        onClick = {
+          if (onEmergencyStopAll != null) {
+            viewModel.emergencyStopAutoOnly()
+            onEmergencyStopAll()
+          } else {
+            viewModel.emergencyStop()
+          }
+        },
         accentColor = LossCrimson,
         leadingIcon = Icons.Default.Warning,
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("quick_emergency_stop_btn")
@@ -760,6 +769,8 @@ fun QuickTradingScreen(
                 Column(modifier = Modifier.weight(1f)) {
                   Text(strings.aiAutoTradingTitle, style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2)
                   Text(strings.autoEntryNote.replace("{conf}", state.config.minAutoConfidence.toString()), style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 2)
+                  // Testnet-only warning is always visible next to the switch.
+                  Text(strings.quickAutoMainnetRestricted, style = MaterialTheme.typography.labelSmall, color = WarningAmber, maxLines = 3)
                 }
                 Switch(
                   checked = state.config.autoTradeEnabled,

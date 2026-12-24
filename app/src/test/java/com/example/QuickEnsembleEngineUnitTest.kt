@@ -27,7 +27,8 @@ class QuickEnsembleEngineUnitTest {
     duration: Int = 15,
     btcDrift: Double = drift,
     nowOffsetMs: Long = 0L,
-    spreadPct: Double = 0.0
+    spreadPct: Double? = 0.0,
+    requireSpreadForAuto: Boolean = false
   ): QuickEnsembleEngine.Input {
     val c1 = candles(120, 100.0, drift)
     return QuickEnsembleEngine.Input(
@@ -39,6 +40,7 @@ class QuickEnsembleEngineUnitTest {
       btcCandles15m = candles(90, 50_000.0, btcDrift * 10, stepMs = 900_000L),
       durationMinutes = duration,
       spreadPct = spreadPct,
+      requireSpreadForAuto = requireSpreadForAuto,
       nowMs = c1.last().openTime + 30_000L + nowOffsetMs
     )
   }
@@ -80,6 +82,34 @@ class QuickEnsembleEngineUnitTest {
     val r = QuickEnsembleEngine.analyze(input(drift = 0.05, spreadPct = 0.20))
     assertEquals(QuickDirection.NEUTRAL, r.direction)
     assertTrue(QuickAbstainReason.COSTS_TOO_HIGH in r.abstainReasons)
+  }
+
+  @Test
+  fun unknownSpreadAbstainsInAutoPath() {
+    // Scan/auto candidates must not silently assume a 0 spread.
+    val r = QuickEnsembleEngine.analyze(
+      input(drift = 0.05, spreadPct = null, requireSpreadForAuto = true)
+    )
+    assertEquals(QuickDirection.NEUTRAL, r.direction)
+    assertTrue(QuickAbstainReason.SPREAD_UNKNOWN in r.abstainReasons)
+    assertTrue(!r.tradable)
+  }
+
+  @Test
+  fun wideSpreadAbstainsInAutoScanPath() {
+    val r = QuickEnsembleEngine.analyze(
+      input(drift = 0.05, spreadPct = 0.20, requireSpreadForAuto = true)
+    )
+    assertEquals(QuickDirection.NEUTRAL, r.direction)
+    assertTrue(QuickAbstainReason.COSTS_TOO_HIGH in r.abstainReasons)
+  }
+
+  @Test
+  fun tightKnownSpreadStaysTradableInAutoPath() {
+    val r = QuickEnsembleEngine.analyze(
+      input(drift = 0.05, spreadPct = 0.01, requireSpreadForAuto = true)
+    )
+    assertTrue("tradable ${r.abstainReasons}", r.tradable)
   }
 
   @Test

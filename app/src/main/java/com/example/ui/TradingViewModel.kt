@@ -2591,6 +2591,8 @@ class TradingViewModel(
           leverage = pos.leverage,
           marginType = pos.marginType,
           reduceOnly = true,
+          // Full-close intent: success only once positionRisk is flat.
+          verifyFlatAfterClose = true,
           clientOrderId = OrderSafetyPolicy.resolveClientOrderId(
             null, "manual-close-${pos.symbol}-${pos.positionSide}-${abs(pos.positionAmt)}", "NMMCLS"
           )
@@ -2655,8 +2657,27 @@ class TradingViewModel(
       fetchBalancesInternal(false)
       refreshPerformanceInternal()
       _actionBanner.value = "Closed Binance Futures ${pos.symbol} ${pos.positionSide} (${res.order.status})"
+    } catch (e: CancellationException) {
+      throw e
     } catch (e: Exception) {
-      _actionBanner.value = formatNetworkThrowable(e)
+      val raw = e.message.orEmpty()
+      val isLiquidity = e is ClosePendingException ||
+        OrderSafetyPolicy.isPercentPriceMarketRejectText(raw)
+      if (isLiquidity) {
+        // Localized liquidity message instead of the raw -4131 error; the
+        // position is pending/open, never reported closed.
+        val strings = stringsFor(languageState.value)
+        val code = Regex("-\\d{4}").find(raw)?.value ?: "-4131"
+        val isPending = e is ClosePendingException ||
+          raw.contains("CLOSE_PENDING", ignoreCase = true)
+        _actionBanner.value = strings.closeLiquidityTitle.replace("{symbol}", pos.symbol) + " " +
+          (if (isPending) strings.closeLiquidityPendingBody else strings.closeLiquidityFailedBody)
+            .replace("{code}", code)
+        refreshLiveOpenOrdersNow(pos.symbol)
+        fetchBalancesInternal(false)
+      } else {
+        _actionBanner.value = formatNetworkThrowable(e)
+      }
     } finally { _isBusy.value = false }
   }
 

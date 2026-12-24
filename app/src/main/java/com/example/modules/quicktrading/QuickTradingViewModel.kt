@@ -842,6 +842,39 @@ class QuickTradingViewModel(
     }
   }
 
+  /**
+   * Keys for [env] were revoked from the connection screen: stop Quick
+   * Auto for that environment immediately (persisted + UI), as the revoke
+   * warning promises, and refresh Quick key/account state. Stopping first
+   * is the safe direction even if key deletion itself then fails (that
+   * failure is surfaced by the connection screen, never silent).
+   */
+  fun onKeysRevoked(env: BinanceEnvironment) {
+    val persisted = store.loadConfig(env).copy(autoTradeEnabled = false)
+    store.saveConfig(persisted, env)
+    _uiState.update { cur ->
+      cur.copy(
+        config = if (environment == env) persisted else cur.config.copy(autoTradeEnabled = false),
+        testnetKeyMasked = if (env == BinanceEnvironment.TESTNET) null
+          else backendClient.savedTestnetKeyMasked(),
+        account = if (environment == env) {
+          com.example.modules.common.ModulesAccountSummaryDto(
+            environment = env.name,
+            blockerReason = "Keys revoked on this device. Re-add keys to trade."
+          )
+        } else cur.account,
+        accountError = if (environment == env) {
+          "Keys revoked on this device. Re-add keys to trade."
+        } else cur.accountError
+      )
+    }
+    // Also persist Auto-off for the other environment's stored config so a
+    // later environment switch can never resurrect Auto after a revoke.
+    val other = if (env == BinanceEnvironment.TESTNET) BinanceEnvironment.MAINNET
+      else BinanceEnvironment.TESTNET
+    store.saveConfig(store.loadConfig(other).copy(autoTradeEnabled = false), other)
+  }
+
   /** Stops Quick Auto immediately (used by Home EMERGENCY STOP sweep). */
   fun emergencyStopAutoOnly() {
     val cfg = _uiState.value.config.copy(autoTradeEnabled = false)
@@ -849,16 +882,42 @@ class QuickTradingViewModel(
     _uiState.update { it.copy(config = cfg) }
   }
 
-  /** Quick-screen EMERGENCY STOP: Auto off now + close active position. */
+  /**
+   * Quick-screen EMERGENCY STOP fallback (when the comprehensive Home
+   * sweep is not wired): Auto off now, then verify against the exchange
+   * via sync even when no local position is known — never claim
+   * "closed 0" without that check. The wired path in NavHost calls the
+   * same comprehensive sweep as Home (both environments, pending-order
+   * cancellation, verified closes).
+   */
   fun emergencyStop() {
     emergencyStopAutoOnly()
     val strings = stringsFor(notificationDispatcher.currentLanguage())
+    val env = environment
+    _uiState.update { it.copy(bannerMessage = strings.emergencyProgressLabel) }
     if (_uiState.value.activePosition != null) {
-      _uiState.update { it.copy(bannerMessage = strings.emergencyProgressLabel) }
       closeActivePosition(reason = "Emergency Stop", automatic = false)
-    } else {
-      _uiState.update {
-        it.copy(bannerMessage = strings.emergencyAllClosedLabel.replace("{closed}", "0"))
+      return
+    }
+    viewModelScope.launch {
+      val res = withContext(Dispatchers.IO) { backendClient.syncQuick(env) }
+      res.onSuccess { state ->
+        applyBackendState(state)
+        if (_uiState.value.activePosition != null) {
+          closeActivePosition(reason = "Emergency Stop", automatic = false)
+        } else {
+          _uiState.update {
+            it.copy(bannerMessage = strings.emergencyAllClosedLabel.replace("{closed}", "0"))
+          }
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            bannerMessage = strings.emergencyStillOpenLabel
+              .replace("{failed}", "?")
+              .replace("{symbols}", err.message ?: "exchange check failed")
+          )
+        }
       }
     }
   }
@@ -872,7 +931,7 @@ class QuickTradingViewModel(
     val env = environment
     if (showSpinner) _uiState.update { it.copy(isLoadingChart = true) }
     try {
-      val fetched = coroutineScope {
+      val (fetched, spreadPct) = coroutineScope {
         val c1 = async(Dispatchers.IO) { marketRepo.fetchKlines(symbol, "1m", 120, env.isTestnet).getOrNull().orEmpty() }
         val c5 = async(Dispatchers.IO) { marketRepo.fetchKlines(symbol, "5m", 90, env.isTestnet).getOrNull().orEmpty() }
         val c15 = async(Dispatchers.IO) { marketRepo.fetchKlines(symbol, "15m", 90, env.isTestnet).getOrNull().orEmpty() }
@@ -881,7 +940,8 @@ class QuickTradingViewModel(
           if (symbol.equals("BTCUSDT", true)) emptyList()
           else marketRepo.fetchKlines("BTCUSDT", "15m", 90, env.isTestnet).getOrNull().orEmpty()
         }
-        listOf(c1.await(), c5.await(), c15.await(), c1h.await(), btc.await())
+        val spread = async(Dispatchers.IO) { marketRepo.fetchSpreadPct(symbol, env.isTestnet) }
+        listOf(c1.await(), c5.await(), c15.await(), c1h.await(), btc.await()) to spread.await()
       }
       // Guard against symbol/environment races while fetching.
       if (_uiState.value.config.selectedSymbol != symbol || environment != env) return
@@ -898,10 +958,10 @@ class QuickTradingViewModel(
               candles1h = fetched[3],
               btcCandles15m = fetched[4],
               snapshot1m = snapshot,
-              // Real spread from the live order book when it matches this
-              // symbol; 0 = unknown (no veto) for scanned candidates.
-              spreadPct = marketRepo.orderBook.value
-                ?.takeIf { it.symbol.equals(symbol, true) }?.spreadPct ?: 0.0,
+              // Real spread from the depth endpoint for this symbol/env;
+              // null = unknown and Auto abstains (never assume 0).
+              spreadPct = spreadPct,
+              requireSpreadForAuto = true,
               durationMinutes = _uiState.value.config.defaultDuration.minutes
             )
           )
@@ -992,12 +1052,15 @@ class QuickTradingViewModel(
     val candidates = mutableListOf<QuickScanCandidate>()
     for (option in shortlist) {
       if (environment != env) return
-      val fetched = coroutineScope {
+      val (fetched, spreadPct) = coroutineScope {
         val c1 = async(Dispatchers.IO) { marketRepo.fetchKlines(option.symbol, "1m", 120, env.isTestnet).getOrNull().orEmpty() }
         val c5 = async(Dispatchers.IO) { marketRepo.fetchKlines(option.symbol, "5m", 90, env.isTestnet).getOrNull().orEmpty() }
         val c15 = async(Dispatchers.IO) { marketRepo.fetchKlines(option.symbol, "15m", 90, env.isTestnet).getOrNull().orEmpty() }
         val c1h = async(Dispatchers.IO) { marketRepo.fetchKlines(option.symbol, "1h", 90, env.isTestnet).getOrNull().orEmpty() }
-        listOf(c1.await(), c5.await(), c15.await(), c1h.await())
+        // Liquidity veto input: real best bid/ask spread for this
+        // candidate in this environment; null abstains in Auto.
+        val spread = async(Dispatchers.IO) { marketRepo.fetchSpreadPct(option.symbol, env.isTestnet) }
+        listOf(c1.await(), c5.await(), c15.await(), c1h.await()) to spread.await()
       }
       if (fetched[0].isEmpty()) continue
       val result = withContext(Dispatchers.Default) {
@@ -1007,6 +1070,8 @@ class QuickTradingViewModel(
             candles1m = fetched[0], candles5m = fetched[1],
             candles15m = fetched[2], candles1h = fetched[3],
             btcCandles15m = btc15,
+            spreadPct = spreadPct,
+            requireSpreadForAuto = true,
             durationMinutes = maxOf(cfg.defaultDuration.minutes, QuickEnsembleEngine.AUTO_MIN_DURATION_MINUTES)
           )
         )

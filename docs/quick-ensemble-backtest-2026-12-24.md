@@ -164,7 +164,13 @@ proves a positive edge after fees; none was promoted as alpha.
 Added (risk/fee reduction only): liquidity spread veto — ensemble now
 receives the real order-book spread for the selected symbol (it was
 never wired before) and abstains when spread > 0.05%, the thin-book
-condition behind the INITUSDT -4131 exit failure.
+condition behind the INITUSDT -4131 exit failure. The veto also covers
+the automatic opportunity-scan path: every deep-analysis candidate now
+fetches its real best bid/ask spread (depth endpoint, same environment)
+before ranking/auto entry, and Auto abstains (SPREAD_UNKNOWN) when a
+candidate's spread cannot be fetched instead of silently assuming 0.
+Scope limit: this is a pre-entry liquidity gate only — it does not
+guarantee exit liquidity later, and manual trades are not blocked by it.
 
 Rejected: order-book imbalance scalping (seconds-scale, phone latency),
 market making, embedding Freqtrade/Jesse/Nautilus in Android, hyperopt/

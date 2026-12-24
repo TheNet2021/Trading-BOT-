@@ -1,6 +1,7 @@
 import {
   DEFAULT_GLOBAL_EXPOSURE_LIMITS,
   deriveChildClientOrderId,
+  isPercentPriceCloseClientOrderId,
   evaluateGlobalExposure,
   globalExposureLimitsFromEnv,
   globalInFlightExposure,
@@ -1945,7 +1946,7 @@ export class BinanceFuturesClient {
         o.clientOrderId === ppClientId ||
         (o.type === "LIMIT" && o.side === opts.side &&
           (o.reduceOnly || o.positionSide === resolvedPositionSide) &&
-          (o.clientOrderId || "").endsWith("_PP"))
+          isPercentPriceCloseClientOrderId(o.clientOrderId))
       );
     if (existing) {
       throw new ClosePendingError(cleanSym, existing.orderId, existing.price, existing.executedQty,

@@ -14,7 +14,7 @@ enum class QuickMarketRegime { TREND_UP, TREND_DOWN, RANGE, VOLATILE, UNKNOWN }
 
 enum class QuickAbstainReason {
   INSUFFICIENT_DATA, STALE_DATA, TIMEFRAME_CONFLICT, WEAK_EDGE,
-  COSTS_TOO_HIGH, EXTREME_VOLATILITY, OVEREXTENDED, BTC_CONFLICT
+  COSTS_TOO_HIGH, EXTREME_VOLATILITY, OVEREXTENDED, BTC_CONFLICT, SPREAD_UNKNOWN
 }
 
 data class QuickSignalFactor(
@@ -57,7 +57,10 @@ object QuickEnsembleEngine {
     val btcCandles15m: List<CandleBar> = emptyList(),
     val snapshot1m: IndicatorSnapshot? = null,
     val durationMinutes: Int = 5,
-    val spreadPct: Double = 0.0,
+    /** Real best bid/ask spread %; null = unknown (never silently 0). */
+    val spreadPct: Double? = null,
+    /** Auto path: unknown spread abstains instead of assuming liquidity. */
+    val requireSpreadForAuto: Boolean = false,
     val nowMs: Long = System.currentTimeMillis()
   )
 
@@ -229,9 +232,19 @@ object QuickEnsembleEngine {
     // Economics: expected move vs round-trip costs.
     val sigma = sigma1mPct(input.candles1m)
     val expectedMovePct = sigma * sqrt(max(1, input.durationMinutes).toDouble())
-    val costPct = ROUND_TRIP_COST_PCT + max(0.0, input.spreadPct)
+    val knownSpreadPct = input.spreadPct
+    val costPct = ROUND_TRIP_COST_PCT + max(0.0, knownSpreadPct ?: 0.0)
     if (expectedMovePct < costPct * MIN_COST_COVERAGE) abstain += QuickAbstainReason.COSTS_TOO_HIGH
-    if (input.spreadPct > MAX_SPREAD_PCT) abstain += QuickAbstainReason.COSTS_TOO_HIGH
+    if (knownSpreadPct != null && knownSpreadPct > MAX_SPREAD_PCT) {
+      abstain += QuickAbstainReason.COSTS_TOO_HIGH
+      factors += QuickSignalFactor("SPREAD_VETO", -10.0,
+        "spread ${"%.3f".format(knownSpreadPct)}% > $MAX_SPREAD_PCT%")
+    }
+    if (input.requireSpreadForAuto && knownSpreadPct == null) {
+      abstain += QuickAbstainReason.SPREAD_UNKNOWN
+      factors += QuickSignalFactor("SPREAD_UNKNOWN", -10.0,
+        "spread unavailable; auto entry abstains")
+    }
     val targetPct = max(costPct * MIN_COST_COVERAGE, expectedMovePct * 0.9)
     val stopPct = targetPct / 1.6
     factors += QuickSignalFactor("COST_COVERAGE", expectedMovePct - costPct * MIN_COST_COVERAGE,

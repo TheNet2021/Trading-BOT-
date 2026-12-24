@@ -707,6 +707,30 @@ class MarketDataRepository(
     return Result.failure(IllegalStateException(formatError(lastException), lastException))
   }
 
+  /**
+   * Real best bid/ask spread (%) for [symbol] in the given environment,
+   * from the public depth endpoint (limit 5). Returns null when the book
+   * cannot be read or is invalid — callers in the Auto path must abstain
+   * on null instead of silently assuming a 0 spread.
+   */
+  suspend fun fetchSpreadPct(symbol: String, testnet: Boolean): Double? {
+    for ((_, api) in NetworkFactory.publicFuturesApis(testnet = testnet)) {
+      try {
+        val depth = withTimeoutOrNull(4_000L) { api.getOrderBook(symbol, limit = 5) } ?: continue
+        val bestBid = depth.bids.firstOrNull()?.getOrNull(0)?.toDoubleOrNull() ?: continue
+        val bestAsk = depth.asks.firstOrNull()?.getOrNull(0)?.toDoubleOrNull() ?: continue
+        if (bestBid > 0.0 && bestAsk >= bestBid) {
+          return ((bestAsk - bestBid) / bestBid) * 100.0
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        // Try the next public host; null (unknown) if all fail.
+      }
+    }
+    return null
+  }
+
   suspend fun fetchOrderBookAndTrades(
     symbol: String,
     backendFallback: (suspend () -> Pair<NemotradeBackendApi, Pair<String, String?>>)? = null

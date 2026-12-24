@@ -88,6 +88,16 @@ object OrderSafetyPolicy {
   // PERCENT_PRICE close fallback + bounded auto-close retries
   // ---------------------------------------------------------------------------
 
+  /**
+   * Resting PERCENT_PRICE exit detection. New ids end "-PP" (Android and
+   * backend); legacy backend ids ended "_PP" — accept both so old resting
+   * exits are still found.
+   */
+  fun isPercentPriceCloseClientOrderId(clientOrderId: String?): Boolean {
+    val id = clientOrderId.orEmpty()
+    return id.endsWith("-PP") || id.endsWith("_PP")
+  }
+
   /** Binance USD-M -4131 (COIN-M -4113): best counterparty price outside band. */
   fun isPercentPriceMarketReject(err: Throwable): Boolean {
     val text = combinedErrorText(err)

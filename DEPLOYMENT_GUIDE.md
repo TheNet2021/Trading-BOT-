@@ -36,12 +36,12 @@
 1. In Cloudflare Dashboard, tap **Compute (Workers) → Workers & Pages → Create → Import a repository** (choose **Worker**, not **Pages**).
 2. Connect your GitHub account and select your `NEMOTRADE AI` repository.
 3. Configure the build settings:
-   - **Project / Worker name:** `nemotrade-ai-worker`
+   - **Project / Worker name:** `trading-bot`
    - **Root directory / Path:** `backend` *(or leave at `/` — both root `/` and `backend` now include valid `package.json`, `package-lock.json`, and `wrangler.toml`)*
    - **Build command:** `npm run build` *(optional; Cloudflare also runs `npm clean-install` automatically)*
    - **Deploy command:** `npx wrangler deploy`
 4. Tap **Save and Deploy**. Cloudflare builds `/backend/src/worker.ts` and publishes your live HTTPS URL:
-   `https://nemotrade-ai-worker.<your-subdomain>.workers.dev`
+   `https://trading-bot.<your-subdomain>.workers.dev`
 
 ### Option B: CLI Deploy (Termux on Android or Desktop Terminal)
 ```bash
@@ -60,14 +60,14 @@ npx wrangler deploy
 If you want to connect/rotate Binance keys from inside the Android app UI (encrypted with `AES-256-GCM`):
 1. In Cloudflare Dashboard, open **Storage & Databases → KV → Create a namespace**.
 2. Name it `NEMOTRADE_KV`.
-3. Open your Worker (**nemotrade-ai-worker** → **Settings → Bindings → Add → KV Namespace**):
+3. Open your Worker (**trading-bot** → **Settings → Bindings → Add → KV Namespace**):
    - **Variable name:** `NEMOTRADE_KV`
    - **KV namespace:** `NEMOTRADE_KV`
 
 *(If you skip KV completely, you can set `BINANCE_API_KEY` + `BINANCE_API_SECRET` directly as Worker Secrets below — zero database needed!)*
 
 ### Step 4.2 — Add Encrypted Worker Secrets
-Open **nemotrade-ai-worker → Settings → Variables and Secrets → Add** (select type **Secret**, NOT Plaintext):
+Open **trading-bot → Settings → Variables and Secrets → Add** (select type **Secret**, NOT Plaintext):
 
 | Secret Name | Required? | Purpose |
 |---|---|---|
@@ -90,7 +90,7 @@ Open **nemotrade-ai-worker → Settings → Variables and Secrets → Add** (sel
 ## 5. Verify Endpoints After Deployment
 
 ### 5.1 Browser Health Check (Public)
-Open `https://nemotrade-ai-worker.<your-subdomain>.workers.dev/health` in your phone browser.
+Open `https://trading-bot.<your-subdomain>.workers.dev/health` in your phone browser.
 Expected HTTP `200` JSON:
 ```json
 {
@@ -106,12 +106,12 @@ Expected HTTP `200` JSON:
 ### 5.2 Protected Binance Endpoints Check
 Unauthenticated requests MUST return `401 Unauthorized`:
 ```bash
-curl -i https://nemotrade-ai-worker.<your-subdomain>.workers.dev/api/binance/status
+curl -i https://trading-bot.<your-subdomain>.workers.dev/api/binance/status
 ```
 Authenticated check (using `WORKER_ACCESS_TOKEN` or a Firebase ID Token):
 ```bash
 curl -H "Authorization: Bearer <TOKEN>" \
-  https://nemotrade-ai-worker.<your-subdomain>.workers.dev/api/binance/diagnostics?env=TESTNET
+  https://trading-bot.<your-subdomain>.workers.dev/api/binance/diagnostics?env=TESTNET
 ```
 
 ---
@@ -120,7 +120,7 @@ curl -H "Authorization: Bearer <TOKEN>" \
 1. Sign in to the Android app with **Google Sign-In** or **4-Digit Access Code (`1995`)**.
 2. Tap **Settings** (top-right gear icon).
 3. Under **Cloudflare Worker URL (Free HTTPS)**:
-   - Paste `https://nemotrade-ai-worker.<your-subdomain>.workers.dev`
+   - Paste `https://trading-bot.<your-subdomain>.workers.dev`
    - If you unlocked via **PIN `1995`**, enter the exact **Worker Access Token** matching your Cloudflare `WORKER_ACCESS_TOKEN` secret.
    - Tap **Save Settings**, then tap **Test Cloudflare Worker Health & Auth** and confirm it reports `Auth=OK`.
 4. Tap **Binance Spot Connection**:

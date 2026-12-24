@@ -71,6 +71,17 @@ class OrderSafetyPolicyUnitTest {
     assertTrue(listOf(sl, tp, emg).all { it.length <= 32 })
   }
 
+  @Test
+  fun percentPriceCloseId_acceptsNewAndLegacySuffixes() {
+    val pp = OrderSafetyPolicy.deriveChildClientOrderId("NMCLS_test1", "PP")
+    assertTrue(pp.endsWith("-PP"))
+    assertTrue(OrderSafetyPolicy.isPercentPriceCloseClientOrderId(pp))
+    // Legacy backend ids used "_PP" and must still be detected as resting.
+    assertTrue(OrderSafetyPolicy.isPercentPriceCloseClientOrderId("NMCLS_test1_PP"))
+    assertFalse(OrderSafetyPolicy.isPercentPriceCloseClientOrderId("NMCLS_test1-SL"))
+    assertFalse(OrderSafetyPolicy.isPercentPriceCloseClientOrderId(null))
+  }
+
   // --- C2: cross-host retry safety ---
 
   @Test

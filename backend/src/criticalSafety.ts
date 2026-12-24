@@ -93,7 +93,17 @@ export function resolveClientOrderId(
 
 export function deriveChildClientOrderId(parentId: string, suffix: string): string {
   const cleanSuffix = suffix.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 6) || "C";
-  return `${parentId.slice(0, 36 - cleanSuffix.length - 1)}_${cleanSuffix}`;
+  // Hyphen separator matches Android OrderSafetyPolicy (e.g. "-PP", "-SL").
+  return `${parentId.slice(0, 36 - cleanSuffix.length - 1)}-${cleanSuffix}`;
+}
+
+/**
+ * Resting PERCENT_PRICE exit detection. New ids end "-PP"; legacy backend
+ * ids ended "_PP" — accept both so old resting exits are still found.
+ */
+export function isPercentPriceCloseClientOrderId(clientOrderId: string | null | undefined): boolean {
+  const id = clientOrderId || "";
+  return id.endsWith("-PP") || id.endsWith("_PP");
 }
 
 /**

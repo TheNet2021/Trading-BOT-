@@ -8,6 +8,7 @@ import {
   evaluateGlobalExposure,
   DEFAULT_GLOBAL_EXPOSURE_LIMITS,
   autoCloseRetryDelayMs,
+  isPercentPriceCloseClientOrderId,
   isPercentPriceMarketReject,
   isSafeToRetryAmbiguousRequest,
   percentPriceLimitClosePrice,
@@ -65,7 +66,13 @@ test("C2: client order ids are deterministic per intent and child-derived", () =
   const b = resolveClientOrderId(undefined, "cron:uid:BTCUSDT:LONG:123", "NMCR");
   assert.equal(a, b);
   assert.notEqual(a, resolveClientOrderId(undefined, "cron:uid:BTCUSDT:LONG:124", "NMCR"));
-  assert.match(deriveChildClientOrderId(a, "SL"), /_SL$/);
+  assert.match(deriveChildClientOrderId(a, "SL"), /-SL$/);
+  assert.match(deriveChildClientOrderId(a, "PP"), /-PP$/);
+  // Resting-exit detection accepts new "-PP" and legacy "_PP" ids.
+  assert.equal(isPercentPriceCloseClientOrderId("NMCLS_x-PP"), true);
+  assert.equal(isPercentPriceCloseClientOrderId("NMCLS_x_PP"), true);
+  assert.equal(isPercentPriceCloseClientOrderId("NMCLS_x-SL"), false);
+  assert.equal(isPercentPriceCloseClientOrderId(null), false);
   assert.ok(deriveChildClientOrderId(a, "EMG").length <= 36);
 });
 
@@ -353,7 +360,7 @@ test("-4131 market close falls back to one reduce-only LIMIT GTC at band edge (p
     assert.match(posts[1], /price=0\.1930/);
     assert.match(posts[1], /timeInForce=GTC/);
     assert.match(posts[1], /reduceOnly=true/);
-    assert.match(posts[1], /newClientOrderId=NMCLS_test1_PP/);
+    assert.match(posts[1], /newClientOrderId=NMCLS_test1-PP/);
   } finally { globalThis.fetch = originalFetch; }
 });
 

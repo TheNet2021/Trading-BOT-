@@ -1156,7 +1156,7 @@ class DirectBinanceFuturesClient {
         o.clientOrderId == ppClientId ||
           (o.type.equals("LIMIT", true) && o.side.equals(cleanSide, true) &&
             (o.reduceOnly || o.positionSide.equals(inferredPosSide, true)) &&
-            o.clientOrderId.endsWith("-PP"))
+            OrderSafetyPolicy.isPercentPriceCloseClientOrderId(o.clientOrderId))
       }
     if (existing != null) {
       throw ClosePendingException(

@@ -2370,6 +2370,9 @@ export default {
             marginType,
             reduceOnly,
             positionSide,
+            // Only a caller-declared full-close intent verifies flat;
+            // partial reduce-only closes must not trip this check.
+            verifyFlatAfterClose: reduceOnly && body.verifyFlatAfterClose === true,
             newClientOrderId: typeof body.clientOrderId === "string" ? body.clientOrderId : undefined,
           });
 

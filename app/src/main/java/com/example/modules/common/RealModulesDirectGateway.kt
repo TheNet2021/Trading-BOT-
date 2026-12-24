@@ -852,7 +852,7 @@ class RealModulesDirectGateway(
         // A resting PERCENT_PRICE exit already owns the close; do not stack orders.
         val pendingExit = openOrdersAll.any { o ->
           o.symbol.equals(exp.symbol, true) && o.type.equals("LIMIT", true) &&
-            o.clientOrderId.endsWith("-PP")
+            OrderSafetyPolicy.isPercentPriceCloseClientOrderId(o.clientOrderId)
         }
         if (pendingExit) continue
         val retryKey = "${env.name}|$module|${exp.id}"

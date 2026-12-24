@@ -88,7 +88,15 @@ secrets {
       "FIREBASE_PROJECT_NUMBER",
       "GEMINI_BASE_URL",
       "GEMINI_MODEL",
-      "WORKER_ACCESS_TOKEN"
+      "WORKER_ACCESS_TOKEN",
+      // Backend (Cloudflare Worker) only — never read by the Android app.
+      // Without ignoring them, the Secrets plugin generates empty
+      // BuildConfig fields (String X = ;) and compilation fails.
+      "OWNER_UID",
+      "ALLOWED_UIDS",
+      "GLOBAL_MAX_SINGLE_ORDER_NOTIONAL_USDT",
+      "GLOBAL_MAX_TOTAL_NOTIONAL_USDT",
+      "GLOBAL_MAX_OPEN_POSITIONS"
     )
   )
 }

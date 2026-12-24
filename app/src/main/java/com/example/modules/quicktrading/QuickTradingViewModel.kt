@@ -1060,7 +1060,7 @@ class QuickTradingViewModel(
     lastOpportunityNotifAtMs = now
     val dirLabel = if (signal.direction == QuickDirection.DOWN) "SHORT" else "LONG"
     notificationDispatcher.postGenericNotification(
-      idKey = "quick_opp_${environment.name}_${signal.symbol}_$dirLabel_${now / 1_800_000L}",
+      idKey = "quick_opp_${environment.name}_${signal.symbol}_${dirLabel}_${now / 1_800_000L}",
       title = "${if (environment.isTestnet) "[TESTNET] " else ""}AI Quick Trading • Opportunity $dirLabel ${signal.symbol}",
       body = "Conf ${signal.confidence}% • Entry ${formatCryptoPrice(entryPrice)} • Amt $${"%.2f".format(cfg.defaultAmountUsdt)} • Status SIGNAL_DETECTED • ${signal.rationale}",
       notificationsEnabled = cfg.notificationsEnabled,

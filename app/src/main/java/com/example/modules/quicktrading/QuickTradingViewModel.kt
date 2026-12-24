@@ -57,6 +57,10 @@ class QuickTradingViewModel(
       )
     }
 
+    // Instant restore of last persisted positions/history (per environment)
+    // so a restart never flashes a misleading empty/0 state before sync.
+    applyBackendState(backendClient.cachedQuickState(env))
+    _uiState.update { it.copy(isLoadingAccount = true) }
     startCountdownAndAutoExpiryLoop()
     startTickerLoop()
     startKlineLoop()
@@ -108,6 +112,7 @@ class QuickTradingViewModel(
         }
       )
     }
+    applyBackendState(backendClient.cachedQuickState(target))
     viewModelScope.launch {
       refreshMarkets()
       refreshAccountAndState()
@@ -379,7 +384,13 @@ class QuickTradingViewModel(
 
     val stateRes = withContext(Dispatchers.IO) { backendClient.syncQuick(env) }
     stateRes.onSuccess { applyBackendState(it) }
-      .onFailure {
+      .onFailure { syncErr ->
+        // Keep last persisted state visible; never replace it with empty/0
+        // just because one sync failed (network/restart).
+        applyBackendState(backendClient.cachedQuickState(env))
+        _uiState.update {
+          it.copy(bannerMessage = "Showing last saved ${env.name} positions/history — sync pending (${syncErr.message ?: "network"}).")
+        }
         if (env == BinanceEnvironment.MAINNET) {
           // Fallback read-only state if sync failed temporarily (Mainnet only;
           // Testnet state never comes from the backend).

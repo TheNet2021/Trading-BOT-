@@ -14,8 +14,8 @@ class QuickEnsembleEngineUnitTest {
     var price = startPrice
     return (0 until n).map { i ->
       val open = price
-      val wave = sin(i / 3.0) * volPct / 100.0
-      price *= (1.0 + driftPctPerBar / 100.0 + wave * 0.1)
+      val wave = sin(i / 2.0) * 0.0012
+      price *= (1.0 + driftPctPerBar / 100.0 + wave)
       val high = maxOf(open, price) * (1.0 + volPct / 200.0)
       val low = minOf(open, price) * (1.0 - volPct / 200.0)
       CandleBar(startMs + i * stepMs, open, high, low, price, 100.0 + (i % 7) * 15.0)

@@ -6,6 +6,7 @@ import com.example.data.local.SecureBinanceVault
 import com.example.data.remote.BinanceAccountTradeDto
 import com.example.data.remote.BinanceEnvironment
 import com.example.data.remote.BinanceFuturesAccountResponse
+import com.example.data.remote.BinanceFuturesPositionDto
 import com.example.data.remote.BinanceSpotOrderRequest
 import com.example.data.remote.DirectBinanceFuturesClient
 import com.example.data.remote.OrderSafetyPolicy
@@ -223,6 +224,51 @@ object QuickExecutionRouting {
     env == BinanceEnvironment.MAINNET
 }
 
+
+/**
+ * Exchange is source of truth for open positions: live positions missing
+ * from the local ledger (app killed, ledger lost, opened before reinstall)
+ * are adopted back instead of vanishing from the UI after restart.
+ */
+object QuickRecoveryPolicy {
+  fun adoptUnknownPositions(
+    existing: List<ModulePositionDto>,
+    live: List<BinanceFuturesPositionDto>,
+    environment: BinanceEnvironment,
+    nowMs: Long
+  ): List<ModulePositionDto> {
+    val known = existing.map { it.symbol.uppercase() to it.side.uppercase() }.toSet()
+    val adopted = live.filter { abs(it.positionAmt) > 0.0 }.mapNotNull { lp ->
+      val side = if (lp.positionAmt >= 0.0) "LONG" else "SHORT"
+      if ((lp.symbol.uppercase() to side) in known) return@mapNotNull null
+      val qty = abs(lp.positionAmt)
+      val notional = if (lp.notional > 0.0) lp.notional else qty * lp.markPrice
+      ModulePositionDto(
+        id = "recovered_${environment.name}_${lp.symbol.uppercase()}_$side",
+        module = "QUICK",
+        symbol = lp.symbol.uppercase(),
+        side = side,
+        leverage = max(1, lp.leverage),
+        marginType = lp.marginType.ifBlank { "ISOLATED" },
+        orderStatus = "OPEN",
+        entryPrice = lp.entryPrice,
+        lastMarkPrice = lp.markPrice,
+        quantity = qty,
+        notionalUsdt = notional,
+        initialMarginUsdt = if (lp.isolatedMargin > 0.0) lp.isolatedMargin else notional / max(1, lp.leverage),
+        lastUnrealizedPnlUsdt = lp.unrealizedProfit,
+        durationMinutes = null,
+        openedAtMs = nowMs,
+        expiresAtMs = null,
+        entryReason = "EXCHANGE_RECOVERED: restored from Binance ${environment.name} after restart",
+        environment = environment.name,
+        lastSyncedAtMs = nowMs
+      )
+    }
+    return existing + adopted
+  }
+}
+
 /**
  * Per-user, per-module persistent ledger for real verified Binance Mainnet positions/trades
  * executed via the encrypted Device Keystore direct bypass when Cloudflare Worker hits WAF HTTP 403.
@@ -268,7 +314,8 @@ private class DirectModuleLedger(
       stats = RealModulesDirectMath.computeStats(state.closedTrades)
     )
     runCatching {
-      prefs.edit().putString("state_json", adapter.toJson(trimmed)).apply()
+      // commit() (not apply()): a killed app must not lose open positions/history.
+      prefs.edit().putString("state_json", adapter.toJson(trimmed)).commit()
     }
   }
 }
@@ -612,6 +659,10 @@ class RealModulesDirectGateway(
     }
   }
 
+  /** Last locally persisted Quick state for instant restore on launch. */
+  fun cachedQuickState(env: BinanceEnvironment): ModuleStateDto =
+    ledgerFor("QUICK", env).load()
+
   suspend fun syncQuick(
     env: BinanceEnvironment = BinanceEnvironment.MAINNET
   ): Result<ModuleStateDto> = syncModuleInternal("QUICK", env)
@@ -778,8 +829,11 @@ class RealModulesDirectGateway(
           }
         }
 
+        val withRecovered = if (module == "QUICK") {
+          QuickRecoveryPolicy.adoptUnknownPositions(kept, livePositions, env, now)
+        } else kept
         val updatedState = st.copy(
-          activePositions = kept,
+          activePositions = withRecovered,
           closedTrades = closedTrades.take(200),
           stats = RealModulesDirectMath.computeStats(closedTrades, now),
           lastSyncAtMs = now

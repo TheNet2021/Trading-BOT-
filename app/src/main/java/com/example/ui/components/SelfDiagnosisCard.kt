@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.SelfDiagnosisUiModel
 import com.example.ui.theme.ElectricBlue
@@ -36,6 +39,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WarningAmber
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SelfDiagnosisCard(
   diagnosis: SelfDiagnosisUiModel?,
@@ -59,15 +63,17 @@ fun SelfDiagnosisCard(
     modifier = modifier.testTag("self_diagnosis_card"),
     borderColor = accent.copy(alpha = 0.55f)
   ) {
-    Row(
+    // Title gets its own full-width row; status pills wrap below it so long
+    // codes (e.g. MIN_NOTIONAL_AND_BALANCE) can never squeeze the title
+    // into a one-letter-wide vertical column on narrow phones.
+    Column(
       modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically
+      verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.weight(1f)
+        modifier = Modifier.fillMaxWidth()
       ) {
         Icon(
           imageVector = icon,
@@ -79,12 +85,16 @@ fun SelfDiagnosisCard(
           text = "AI Self-Diagnosis",
           style = MaterialTheme.typography.titleSmall,
           color = TextPrimary,
-          fontWeight = FontWeight.Bold
+          fontWeight = FontWeight.Bold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f)
         )
       }
-      Row(
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(6.dp)
       ) {
         StatusPill(text = diagnosis.source, color = ElectricBlue)
         StatusPill(text = diagnosis.errorCode, color = accent)

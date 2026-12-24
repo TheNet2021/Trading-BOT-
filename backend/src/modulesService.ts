@@ -15,6 +15,42 @@ import {
 
 const DAY_MS = 86_400_000;
 
+/** Smallest Quick Default Amount a user may configure (small-balance support). */
+export const MIN_CONFIGURABLE_QUICK_AMOUNT_USDT = 1.0;
+/** A sub-minimum amount is only raised to the exchange minimum up to this notional. */
+export const SMALL_ACCOUNT_QUICK_BUMP_MAX_NOTIONAL_USDT = 10.0;
+
+/**
+ * Resolve the effective Quick order notional. Amounts below the symbol's
+ * step-aligned minimum notional (e.g. $4.50 configured on a $4.55 balance)
+ * are raised to exactly that minimum instead of being rejected, as long as
+ * the minimum itself is genuinely small. Margin+fees and max-trade checks
+ * are enforced by the caller on the returned value.
+ */
+export function resolveQuickEffectiveNotionalUsdt(
+  amountUsdt: number,
+  filters: { minNotional: number; minQty: number; stepSize: number },
+  markPrice: number
+): number {
+  if (!Number.isFinite(amountUsdt) || amountUsdt < MIN_CONFIGURABLE_QUICK_AMOUNT_USDT) {
+    throw new Error(`Trade amount must be at least $${MIN_CONFIGURABLE_QUICK_AMOUNT_USDT.toFixed(2)} USDT.`);
+  }
+  if (!(markPrice > 0) || !Number.isFinite(markPrice)) {
+    throw new Error("Could not fetch live Binance mark price.");
+  }
+  const minNotional = Math.max(1.0, Number.isFinite(filters.minNotional) ? filters.minNotional : 5.0);
+  const rawMinQty = Math.max(Math.max(0, filters.minQty || 0), minNotional / markPrice);
+  const step = filters.stepSize > 0 ? filters.stepSize : 0;
+  const stepAlignedMinQty = step > 0 ? Math.ceil((rawMinQty - 1e-12) / step) * step : rawMinQty;
+  const effectiveMinNotional = Math.max(minNotional, stepAlignedMinQty * markPrice);
+  if (amountUsdt < effectiveMinNotional && effectiveMinNotional > SMALL_ACCOUNT_QUICK_BUMP_MAX_NOTIONAL_USDT) {
+    throw new Error(
+      `Order notional $${amountUsdt.toFixed(2)} is below Binance MIN_NOTIONAL ($${effectiveMinNotional.toFixed(2)}) for this symbol, which is too large to auto-raise for a small balance.`
+    );
+  }
+  return Math.max(amountUsdt, effectiveMinNotional);
+}
+
 export interface RealModulesAccountSummary {
   connected: boolean;
   environment: BinanceEnvironment | "NONE";
@@ -391,27 +427,33 @@ export async function openQuickLivePosition(
   }
 
   const amountUsdt = Number(input.amountUsdt || 0);
-  if (!Number.isFinite(amountUsdt) || amountUsdt <= 0) throw new Error("Trade amount must be greater than $0.");
+  if (!Number.isFinite(amountUsdt) || amountUsdt < MIN_CONFIGURABLE_QUICK_AMOUNT_USDT) {
+    throw new Error(`Trade amount must be at least $${MIN_CONFIGURABLE_QUICK_AMOUNT_USDT.toFixed(2)} USDT.`);
+  }
   if (amountUsdt > state.riskConfig.maxTradeAmountUsdt) {
     throw new Error(`Amount $${amountUsdt.toFixed(2)} exceeds Quick Trading max trade limit ($${state.riskConfig.maxTradeAmountUsdt.toFixed(2)}).`);
   }
 
   const { creds, account } = await requireLiveMainnetFuturesCreds(uid, vault, client);
   const leverage = Math.min(20, Math.max(1, Math.round(input.leverage ?? state.riskConfig.leverage ?? 1)));
-  const requiredMargin = amountUsdt / leverage;
-  if (requiredMargin > account.availableBalance) {
-    throw new Error(
-      `Insufficient real Binance USDT available margin ($${account.availableBalance.toFixed(2)} free, need $${requiredMargin.toFixed(2)} for $${amountUsdt.toFixed(2)} notional at ${leverage}x).`
-    );
-  }
-
   const filters = await client.getFuturesSymbolFilters(symbol, "MAINNET");
-  if (amountUsdt < filters.minNotional) {
-    throw new Error(`Order notional $${amountUsdt.toFixed(2)} is below Binance MIN_NOTIONAL ($${filters.minNotional}) for ${symbol}.`);
-  }
   const markPrice = await client.getFuturesMarkPrice(symbol, "MAINNET");
   if (!(markPrice > 0)) throw new Error(`Could not fetch live Binance mark price for ${symbol}.`);
-  const qty = amountUsdt / markPrice;
+  // Small-balance support: raise a sub-minimum configured amount (e.g. $4.50)
+  // to the symbol minimum notional (~$5) instead of rejecting it.
+  const effectiveNotionalUsdt = resolveQuickEffectiveNotionalUsdt(amountUsdt, filters, markPrice);
+  if (effectiveNotionalUsdt > state.riskConfig.maxTradeAmountUsdt) {
+    throw new Error(
+      `Effective order notional $${effectiveNotionalUsdt.toFixed(2)} (Binance minimum) exceeds Quick Trading max trade limit ($${state.riskConfig.maxTradeAmountUsdt.toFixed(2)}).`
+    );
+  }
+  const requiredMarginAndFees = effectiveNotionalUsdt / leverage + effectiveNotionalUsdt * 0.001;
+  if (requiredMarginAndFees > account.availableBalance) {
+    throw new Error(
+      `Insufficient real Binance USDT available margin ($${account.availableBalance.toFixed(2)} free, need $${requiredMarginAndFees.toFixed(2)} margin+fees for $${effectiveNotionalUsdt.toFixed(2)} notional at ${leverage}x).`
+    );
+  }
+  const qty = effectiveNotionalUsdt / markPrice;
 
   // Guard against conflicting existing open position on same symbol in Quick module
   const clientOrderId = (input.clientOrderId || makeClientOrderId("QUICK", "O")).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
@@ -516,7 +558,7 @@ export async function openQuickLivePosition(
         symbol,
         side,
         markPrice,
-        amountUsdt,
+        effectiveNotionalUsdt,
         "FAILED",
         `AI Quick Trading • ${side} ${symbol} Rejected`,
         `Order failed: ${errMsg}`
@@ -945,8 +987,8 @@ export async function updateModuleRiskConfig(
 ): Promise<StoredModuleState> {
   const state = await vault.getModuleState(uid, module);
   const nextRisk: ModuleRiskConfig = {
-    maxTradeAmountUsdt: Math.max(5, Number(patch.maxTradeAmountUsdt ?? state.riskConfig.maxTradeAmountUsdt)),
-    maxDailyLossUsdt: Math.max(5, Number(patch.maxDailyLossUsdt ?? state.riskConfig.maxDailyLossUsdt)),
+    maxTradeAmountUsdt: Math.max(MIN_CONFIGURABLE_QUICK_AMOUNT_USDT, Number(patch.maxTradeAmountUsdt ?? state.riskConfig.maxTradeAmountUsdt)),
+    maxDailyLossUsdt: Math.max(MIN_CONFIGURABLE_QUICK_AMOUNT_USDT, Number(patch.maxDailyLossUsdt ?? state.riskConfig.maxDailyLossUsdt)),
     leverage: Math.min(20, Math.max(1, Math.round(Number(patch.leverage ?? state.riskConfig.leverage)))),
     marginType: patch.marginType === "CROSSED" ? "CROSSED" : "ISOLATED",
     maxOpenPositions: module === "QUICK" ? 1 : Math.min(10, Math.max(1, Math.round(Number(patch.maxOpenPositions ?? state.riskConfig.maxOpenPositions)))),

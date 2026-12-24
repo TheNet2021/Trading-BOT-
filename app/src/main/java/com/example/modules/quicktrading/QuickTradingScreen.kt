@@ -433,12 +433,20 @@ fun QuickTradingScreen(
               accentColor = CyanGlow,
               modifier = Modifier.fillMaxWidth().testTag("quick_amount_input")
             )
-            val estMargin = state.config.defaultAmountUsdt / state.config.leverage.coerceAtLeast(1)
+            val effectiveNotional = QuickTradingEngine.effectiveNotionalUsdt(state.config.defaultAmountUsdt)
+            val estMargin = effectiveNotional / state.config.leverage.coerceAtLeast(1) + effectiveNotional * 0.001
             MetricKeyValueRow(
-              label = "Est. Margin Required (${state.config.leverage}x Isolated)",
+              label = "Est. Margin+Fees (${state.config.leverage}x Isolated, $${"%.2f".format(effectiveNotional)} notional)",
               value = "$${"%.2f".format(estMargin)} USDT",
               valueColor = if (acc.connected && estMargin <= acc.availableUsdt) ProfitEmerald else WarningAmber
             )
+            if (state.config.defaultAmountUsdt < QuickTradingEngine.TYPICAL_MIN_NOTIONAL_USDT) {
+              Text(
+                text = "Small-balance mode: amounts from $1 are accepted; the order executes at the Binance minimum notional (~$5) when margin+fees fit your balance.",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted
+              )
+            }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
               Button(
@@ -644,7 +652,9 @@ private fun QuickRiskSettingsCard(
   config: QuickTradingConfig,
   onSave: (Double, Int, Int, Double, Double, Int, Boolean) -> Unit
 ) {
-  var amt by remember(config.defaultAmountUsdt) { mutableStateOf("%.0f".format(config.defaultAmountUsdt)) }
+  var amt by remember(config.defaultAmountUsdt) {
+    mutableStateOf(if (config.defaultAmountUsdt % 1.0 == 0.0) config.defaultAmountUsdt.toInt().toString() else "%.2f".format(config.defaultAmountUsdt))
+  }
   var lev by remember(config.leverage) { mutableStateOf(config.leverage.toString()) }
   var minConf by remember(config.minAutoConfidence) { mutableStateOf(config.minAutoConfidence.toString()) }
   var maxTrade by remember(config.maxTradeAmountUsdt) { mutableStateOf("%.0f".format(config.maxTradeAmountUsdt)) }
@@ -661,6 +671,11 @@ private fun QuickRiskSettingsCard(
       PremiumTextField("Default Amount ($)", amt, { amt = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
       PremiumTextField("Leverage (x)", lev, { lev = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
     }
+    Text(
+      text = "Default Amount accepts $1 and up. Below the Binance minimum (~$5 notional) the order is raised to that minimum when margin+fees fit your balance — e.g. $4.50 at 5x needs about $1.01 margin+fees.",
+      style = MaterialTheme.typography.labelSmall,
+      color = TextMuted
+    )
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       PremiumTextField("Max Trade ($)", maxTrade, { maxTrade = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
       PremiumTextField("Max Daily Loss ($)", maxDaily, { maxDaily = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))

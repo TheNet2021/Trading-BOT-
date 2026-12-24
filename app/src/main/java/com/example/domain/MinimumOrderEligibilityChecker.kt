@@ -39,6 +39,18 @@ data class EligibilityAccountConfig(
 object MinimumOrderEligibilityChecker {
   const val ROUND_TRIP_TAKER_FEE_RATE = 0.001 // 0.05% entry + 0.05% exit USD-M Futures taker fee
 
+  /**
+   * Small-balance min-order policy: when risk-based sizing at the configured
+   * risk % falls below the exchange minimum notional, the order may be raised
+   * to exactly that minimum ONLY if the worst-case stop-loss loss plus
+   * round-trip fees stays within this explicit cap of the available balance,
+   * and only for genuinely small minimum orders. Margin+fees, max-exposure
+   * and liquidation-buffer gates are unchanged, and sizing above the minimum
+   * still obeys the configured risk %.
+   */
+  const val SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT = 5.0
+  const val SMALL_ACCOUNT_MIN_ORDER_MAX_NOTIONAL_USDT = 25.0
+
   private fun round2(n: Double): Double =
     if (!n.isFinite()) 0.0 else round(n * 100.0) / 100.0
 
@@ -122,7 +134,18 @@ object MinimumOrderEligibilityChecker {
     val minMarginPlusFeesUsdt = minMarginUsdt + estimatedFeesUsdt
 
     val expRatio = max(0.05, maxExpPct / 100.0)
-    val minCapitalForRiskUsdt = (effectiveMinNotionalUsdt * estimatedStopPct) / (maxRiskPct / 100.0)
+    val minOrderLossUsdt = effectiveMinNotionalUsdt * (estimatedStopPct + ROUND_TRIP_TAKER_FEE_RATE)
+    val standardMinCapitalForRiskUsdt = (effectiveMinNotionalUsdt * estimatedStopPct) / (maxRiskPct / 100.0)
+    val smallAccountMinCapitalForRiskUsdt =
+      if (effectiveMinNotionalUsdt <= SMALL_ACCOUNT_MIN_ORDER_MAX_NOTIONAL_USDT) {
+        minOrderLossUsdt / (SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT / 100.0)
+      } else {
+        Double.POSITIVE_INFINITY
+      }
+    val minCapitalForRiskUsdt = min(standardMinCapitalForRiskUsdt, smallAccountMinCapitalForRiskUsdt)
+    val usesSmallAccountCap = smallAccountMinCapitalForRiskUsdt < standardMinCapitalForRiskUsdt
+    val actualMinOrderRiskPct =
+      if (availableUsdt > 0.0) (minOrderLossUsdt / availableUsdt) * 100.0 else 0.0
     val minCapitalForExposureUsdt = (effectiveMinNotionalUsdt / effectiveLeverage + usedMarginUsdt) / expRatio
     val minRequiredCapitalUsdt = ceil2(
       max(minMarginPlusFeesUsdt + usedMarginUsdt, max(minCapitalForRiskUsdt, minCapitalForExposureUsdt))
@@ -130,7 +153,19 @@ object MinimumOrderEligibilityChecker {
 
     val remainingWallet = max(0.0, availableUsdt - usedMarginUsdt)
     val capByMarginAndFees = remainingWallet / (1.0 / effectiveLeverage + ROUND_TRIP_TAKER_FEE_RATE)
-    val capByRisk = (availableUsdt * (maxRiskPct / 100.0)) / max(estimatedStopPct, 0.002)
+    val standardCapByRisk = (availableUsdt * (maxRiskPct / 100.0)) / max(estimatedStopPct, 0.002)
+    // Under the small-balance policy the minimum order itself is affordable
+    // when its SL loss + fees fit the explicit cap, even if standard
+    // risk sizing would size below the exchange minimum.
+    val capByRisk = if (
+      usesSmallAccountCap &&
+      availableUsdt > 0.0 &&
+      minOrderLossUsdt <= availableUsdt * (SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT / 100.0) + 1e-9
+    ) {
+      max(standardCapByRisk, effectiveMinNotionalUsdt)
+    } else {
+      standardCapByRisk
+    }
     val capByExposure = max(0.0, availableUsdt * expRatio - usedMarginUsdt) * effectiveLeverage
     val maxAffordableNotionalUsdt = round2(max(0.0, min(capByMarginAndFees, min(capByRisk, capByExposure))))
 
@@ -154,12 +189,24 @@ object MinimumOrderEligibilityChecker {
     val levHint = if (affordableMinLev != null && affordableMinLev > effectiveLeverage) {
       " (margin+exposure fits @ >=${affordableMinLev}x)"
     } else ""
+    val riskLabel = if (usesSmallAccountCap) {
+      "Risk(min-order cap ${fmt2(SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT)}%, actual ${fmt2(actualMinOrderRiskPct)}% = $${fmt2(minOrderLossUsdt)} SL+fees)"
+    } else {
+      "Risk(${String.format(Locale.US, "%.1f", maxRiskPct)}%)"
+    }
     val breakdownSuffix =
-      "Margin+Fee=$${fmt2(ceil2(minMarginPlusFeesUsdt))} | Exp(${maxExpPct.toInt()}%)=$${fmt2(ceil2(minCapitalForExposureUsdt))} | Risk(${String.format(Locale.US, "%.1f", maxRiskPct)}%)=$${fmt2(ceil2(minCapitalForRiskUsdt))} | ${effectiveLeverage}x leverage preserved$levHint"
+      "Margin+Fee=$${fmt2(ceil2(minMarginPlusFeesUsdt))} | Exp(${maxExpPct.toInt()}%)=$${fmt2(ceil2(minCapitalForExposureUsdt))} | $riskLabel=$${fmt2(ceil2(minCapitalForRiskUsdt))} | ${effectiveLeverage}x leverage preserved$levHint"
 
     var rejectionCode = "ELIGIBLE"
+    val smallAccountNote = if (
+      usesSmallAccountCap && availableUsdt + 1e-6 < standardMinCapitalForRiskUsdt
+    ) {
+      " Small-balance min-order policy: SL loss + fees $${fmt2(minOrderLossUsdt)} (${fmt2(actualMinOrderRiskPct)}% of balance) within ${fmt2(SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT)}% cap."
+    } else {
+      ""
+    }
     var rejectionReason =
-      "Eligible: $${fmt2(availableUsdt)} >= min required $${fmt2(minRequiredCapitalUsdt)} USDT ($levLabel, min order $${fmt2(round2(effectiveMinNotionalUsdt))} | $breakdownSuffix)."
+      "Eligible: $${fmt2(availableUsdt)} >= min required $${fmt2(minRequiredCapitalUsdt)} USDT ($levLabel, min order $${fmt2(round2(effectiveMinNotionalUsdt))} | $breakdownSuffix).$smallAccountNote"
 
     if (symbol in openUpper) {
       rejectionCode = "ALREADY_OPEN"
@@ -183,7 +230,7 @@ object MinimumOrderEligibilityChecker {
     } else if (availableUsdt + 1e-6 < minCapitalForRiskUsdt) {
       rejectionCode = "RISK_LIMIT"
       rejectionReason =
-        "$symbol rejected: ${fmt2(maxRiskPct)}% risk limit with ${fmt2(estimatedStopPct * 100.0)}% stop caps notional at $${fmt2(capByRisk)} < $${fmt2(round2(effectiveMinNotionalUsdt))} exchange min. Min required: $${fmt2(minRequiredCapitalUsdt)} ($breakdownSuffix)."
+        "$symbol rejected: min-order SL loss + fees $${fmt2(minOrderLossUsdt)} (${fmt2(actualMinOrderRiskPct)}% of balance) exceeds the ${fmt2(SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT)}% small-balance cap and ${fmt2(maxRiskPct)}% configured risk with ${fmt2(estimatedStopPct * 100.0)}% stop caps notional at $${fmt2(standardCapByRisk)} < $${fmt2(round2(effectiveMinNotionalUsdt))} exchange min. Min required: $${fmt2(minRequiredCapitalUsdt)} ($breakdownSuffix)."
     }
 
     return SymbolEligibilityDto(
@@ -217,7 +264,10 @@ object MinimumOrderEligibilityChecker {
     cfg: EligibilityAccountConfig,
     nowMs: Long = System.currentTimeMillis()
   ): EligibilityReportDto {
+    // Cheapest-to-enter markets first so small balances surface affordable
+    // candidates before expensive ones.
     val results = candidates.map { evaluateSymbol(it, cfg) }
+      .sortedWith(compareByDescending<SymbolEligibilityDto> { it.eligible }.thenBy { it.minRequiredCapitalUsdt })
     val eligible = results.filter { it.eligible }
     val rejected = results.filter { !it.eligible }
 
@@ -232,7 +282,7 @@ object MinimumOrderEligibilityChecker {
         "No candidate markets provided for Minimum Order Eligibility Check."
       eligible.isEmpty() -> {
         val cheapestDesc = if (cheapestOverall != null) {
-          "Lowest requirement is ${cheapestOverall.symbol} ($${fmt2(cheapestOverall.minRequiredCapitalUsdt)} USDT for $${fmt2(cheapestOverall.effectiveMinNotionalUsdt)} min notional at $summaryLevLabel / ${cfg.maxRiskPerTradePct}% risk)."
+          "Lowest requirement is ${cheapestOverall.symbol} ($${fmt2(cheapestOverall.minRequiredCapitalUsdt)} USDT for $${fmt2(cheapestOverall.effectiveMinNotionalUsdt)} min notional at $summaryLevLabel / ${cfg.maxRiskPerTradePct}% risk, ${fmt2(SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT)}% small-balance min-order cap)."
         } else {
           "No market met exchange minimum notional and risk limits."
         }
@@ -242,7 +292,7 @@ object MinimumOrderEligibilityChecker {
         val minReqNote = cheapestEligible?.let {
           ", min req from $${fmt2(it.minRequiredCapitalUsdt)} USDT on ${it.symbol}"
         }.orEmpty()
-        "${eligible.size}/${results.size} markets eligible at $summaryLevLabel • ${cfg.maxRiskPerTradePct}% risk (Avail $${fmt2(cfg.availableUsdt)} USDT$minReqNote)."
+        "${eligible.size}/${results.size} markets eligible at $summaryLevLabel • ${cfg.maxRiskPerTradePct}% risk (${fmt2(SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT)}% small-balance min-order cap; Avail $${fmt2(cfg.availableUsdt)} USDT$minReqNote)."
       }
     }
 

@@ -872,6 +872,94 @@ class ExampleUnitTest {
   }
 
   @Test
+  fun `small balance min order policy makes 4_55 USDT eligible within 5 pct cap and rejects beyond it`() {
+    val cheap = com.example.domain.SymbolEligibilityInput(
+      symbol = "4USDT",
+      lastPrice = 0.01,
+      minNotional = 5.0,
+      minQty = 1.0,
+      stepSize = 1.0,
+      explicitStopDistancePct = 0.01803 // mirrors the reported $6.01 requirement at 1.5% risk
+    )
+    val expensive = com.example.domain.SymbolEligibilityInput(
+      symbol = "BTCUSDT",
+      lastPrice = 95000.0,
+      minNotional = 50.0,
+      minQty = 0.001,
+      stepSize = 0.001,
+      atrPct = 1.0
+    )
+    val cfg = com.example.domain.EligibilityAccountConfig(
+      availableUsdt = 4.55,
+      configuredLeverage = 5,
+      maxRiskPerTradePct = 1.5,
+      maxExposurePct = 80.0
+    )
+    val report = com.example.domain.MinimumOrderEligibilityChecker.evaluateBatch(
+      candidates = listOf(expensive, cheap),
+      cfg = cfg
+    )
+    // Cheapest-to-enter market is surfaced first and is now eligible:
+    // $5 notional at 5x needs ~$1.01 margin+fees; SL+fees ~$0.10 = ~2.1% of $4.55 (<= 5% cap).
+    assertEquals("4USDT", report.results.first().symbol)
+    assertEquals(1, report.eligibleCount)
+    assertEquals("4USDT", report.cheapestEligibleSymbol)
+    val cheapRes = report.results.first { it.symbol == "4USDT" }
+    assertTrue(cheapRes.eligible)
+    assertTrue(cheapRes.minRequiredCapitalUsdt <= 4.55)
+    assertTrue(cheapRes.rejectionReason.contains("Small-balance min-order policy"))
+
+    // A wide 6% stop makes SL+fees ~$0.31 = ~6.7% of $4.55: beyond the cap, still skipped.
+    val wideStop = com.example.domain.MinimumOrderEligibilityChecker.evaluateSymbol(
+      sym = cheap.copy(explicitStopDistancePct = 0.06),
+      cfg = cfg
+    )
+    assertFalse(wideStop.eligible)
+    assertEquals("RISK_LIMIT", wideStop.rejectionCode)
+
+    // Risk validator agrees: $4.55 approves exactly the $5 minimum within the cap...
+    val base = RiskEvaluationInput(
+      action = "LONG",
+      symbol = "4USDT",
+      confidence = 0.90,
+      entryPrice = 100.0,
+      stopLoss = 98.197,
+      takeProfit = 104.0,
+      positionFraction = 0.50,
+      allocatedCapitalUsdt = 4.55,
+      usedCapitalUsdt = 0.0,
+      dailyPnlUsdt = 0.0,
+      openPositionsCount = 0,
+      openSymbols = emptyList(),
+      maxRiskPerTradePct = 1.5,
+      maxDailyLossPct = 10.0,
+      maxOpenPositions = 3,
+      maxExposurePct = 80.0,
+      minRiskRewardRatio = 1.5,
+      engineStatus = "RUNNING",
+      tradingMode = "TESTNET",
+      liveModeUnlocked = false,
+      minConfidence = 0.70,
+      marketCategory = "FUTURES",
+      futuresLeverage = 5,
+      minNotionalUsdt = 5.0,
+      minQty = 0.0,
+      stepSize = 0.0
+    )
+    val approved = DeterministicRiskValidator.evaluate(base)
+    assertTrue(approved.reason, approved.approved)
+    assertEquals(5.0, approved.notionalUsdt, 0.0001)
+    assertTrue(approved.reason.contains("small-balance min-order"))
+
+    // ...and rejects when the stop loss would breach the 5% cap.
+    val rejected = DeterministicRiskValidator.evaluate(
+      base.copy(stopLoss = 94.0, takeProfit = 112.0)
+    )
+    assertFalse(rejected.approved)
+    assertTrue(rejected.reason.startsWith("INSUFFICIENT BALANCE — TRADE SKIPPED"))
+  }
+
+  @Test
   fun `timeout errors are never misclassified as Edge WAF and never produce bare timeout text`() {
     val socketTimeout = java.net.SocketTimeoutException("timeout")
     assertTrue(DirectBinanceFuturesClient.isTimeoutError(socketTimeout))

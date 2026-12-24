@@ -9,6 +9,19 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object QuickTradingEngine {
+  /** Smallest Default Amount the user may configure (small-balance support). */
+  const val MIN_CONFIGURABLE_AMOUNT_USDT = 1.0
+
+  /** Typical Binance USD-M minimum notional; execution raises sub-minimum amounts to the symbol minimum. */
+  const val TYPICAL_MIN_NOTIONAL_USDT = 5.0
+
+  /**
+   * Effective order notional for a configured amount: amounts below the
+   * exchange minimum (e.g. $4.50 on a $4.55 balance) execute at the minimum
+   * notional instead of being rejected, provided margin+fees fit the balance.
+   */
+  fun effectiveNotionalUsdt(amountUsdt: Double): Double =
+    maxOf(amountUsdt, TYPICAL_MIN_NOTIONAL_USDT)
 
   fun analyzeDirection(
     symbol: String,
@@ -196,18 +209,17 @@ object QuickTradingEngine {
     if (entryPrice <= 0.0 || !entryPrice.isFinite()) {
       return "Waiting for live Binance market price."
     }
-    if (amountUsdt <= 0.0 || !amountUsdt.isFinite()) {
-      return "Trade amount must be greater than $0."
+    if (amountUsdt < MIN_CONFIGURABLE_AMOUNT_USDT || !amountUsdt.isFinite()) {
+      return "Trade amount must be at least $${"%.2f".format(MIN_CONFIGURABLE_AMOUNT_USDT)} USDT."
     }
-    if (amountUsdt > config.maxTradeAmountUsdt) {
-      return "Amount exceeds Quick Trading max trade limit ($${"%.2f".format(config.maxTradeAmountUsdt)})."
+    val effectiveNotional = effectiveNotionalUsdt(amountUsdt)
+    if (effectiveNotional > config.maxTradeAmountUsdt) {
+      return "Effective order notional $${"%.2f".format(effectiveNotional)} (Binance minimum) exceeds Quick Trading max trade limit ($${"%.2f".format(config.maxTradeAmountUsdt)})."
     }
-    val requiredMargin = amountUsdt / config.leverage.coerceAtLeast(1)
-    if (requiredMargin > account.availableUsdt) {
-      return "Insufficient real Binance USDT available margin ($${"%.2f".format(account.availableUsdt)} free, need $${"%.2f".format(requiredMargin)})."
-    }
-    if (amountUsdt < 5.0) {
-      return "Binance USD-M Futures minimum order notional is typically $5.00 USDT."
+    val requiredMarginAndFees = effectiveNotional / config.leverage.coerceAtLeast(1) +
+      effectiveNotional * 0.001 // round-trip taker fee estimate
+    if (requiredMarginAndFees > account.availableUsdt) {
+      return "Insufficient real Binance USDT available margin ($${"%.2f".format(account.availableUsdt)} free, need $${"%.2f".format(requiredMarginAndFees)} margin+fees for $${"%.2f".format(effectiveNotional)} notional)."
     }
     if (config.maxDailyLossUsdt > 0.0 && stats.todayRealizedPnlUsdt <= -config.maxDailyLossUsdt) {
       return "Daily loss limit reached ($${"%.2f".format(stats.todayRealizedPnlUsdt)}). Trading paused for safety."

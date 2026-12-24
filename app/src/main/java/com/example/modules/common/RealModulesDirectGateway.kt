@@ -696,17 +696,27 @@ class RealModulesDirectGateway(
       if (preState.activePositions.isNotEmpty()) {
         throw IllegalStateException("Only ONE active AI Quick Trading position is allowed at a time. Close the current position first.")
       }
-      val maxTrade = max(5.0, preState.riskConfig.maxTradeAmountUsdt)
-      if (req.amountUsdt < 5.0 || req.amountUsdt > maxTrade) {
-        throw IllegalStateException("Trade amount must be between $5.00 and $${"%.2f".format(maxTrade)}.")
+      val maxTrade = max(1.0, preState.riskConfig.maxTradeAmountUsdt)
+      if (req.amountUsdt < 1.0 || req.amountUsdt > maxTrade) {
+        throw IllegalStateException("Trade amount must be between $1.00 and $${"%.2f".format(maxTrade)}.")
+      }
+      // Small-balance support: a configured amount below the Binance minimum
+      // notional (e.g. $4.50) executes at the minimum (~$5) instead of being
+      // rejected, provided margin+fees fit the available balance. The direct
+      // client still enforces the exact symbol filters before sending.
+      val effectiveNotionalUsdt = max(req.amountUsdt, 5.0)
+      if (effectiveNotionalUsdt > maxTrade) {
+        throw IllegalStateException(
+          "Effective order notional $${"%.2f".format(effectiveNotionalUsdt)} (Binance minimum) exceeds max trade $${"%.2f".format(maxTrade)}."
+        )
       }
       if (preState.stats.todayRealizedPnlUsdt <= -preState.riskConfig.maxDailyLossUsdt) {
         throw IllegalStateException("Daily loss limit reached ($${"%.2f".format(preState.riskConfig.maxDailyLossUsdt)}). Trading paused for today.")
       }
       val lev = req.leverage.coerceIn(1, 20)
-      val requiredMargin = req.amountUsdt / lev.toDouble()
+      val requiredMargin = effectiveNotionalUsdt / lev.toDouble() + effectiveNotionalUsdt * 0.001
       if (requiredMargin > account.availableUsdt) {
-        throw IllegalStateException("Insufficient Binance Mainnet margin. Required $${"%.2f".format(requiredMargin)}, available $${"%.2f".format(account.availableUsdt)}.")
+        throw IllegalStateException("Insufficient Binance Mainnet margin+fees. Required $${"%.2f".format(requiredMargin)}, available $${"%.2f".format(account.availableUsdt)}.")
       }
 
       val posSide = if (req.direction.equals("DOWN", ignoreCase = true) || req.direction.equals("SHORT", ignoreCase = true)) "SHORT" else "LONG"
@@ -719,7 +729,7 @@ class RealModulesDirectGateway(
           symbol = req.symbol.uppercase(),
           side = binanceSide,
           type = "MARKET",
-          notionalUsdt = req.amountUsdt,
+          notionalUsdt = effectiveNotionalUsdt,
           marketCategory = "FUTURES",
           leverage = lev,
           noLeverageMode = lev == 1,
@@ -1107,8 +1117,8 @@ class RealModulesDirectGateway(
 
   private suspend fun updateConfigInternal(module: String, req: UpdateModuleConfigRequest): Result<ModuleStateDto> {
     val updatedRisk = ModuleRiskConfigDto(
-      maxTradeAmountUsdt = req.maxTradeAmountUsdt.coerceAtLeast(5.0),
-      maxDailyLossUsdt = req.maxDailyLossUsdt.coerceAtLeast(5.0),
+      maxTradeAmountUsdt = req.maxTradeAmountUsdt.coerceAtLeast(1.0),
+      maxDailyLossUsdt = req.maxDailyLossUsdt.coerceAtLeast(1.0),
       leverage = req.leverage.coerceIn(1, 20),
       marginType = req.marginType.ifBlank { "ISOLATED" },
       maxOpenPositions = if (module == "QUICK") 1 else req.maxOpenPositions.coerceIn(1, 10),

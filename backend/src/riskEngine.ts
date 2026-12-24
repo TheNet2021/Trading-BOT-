@@ -1,4 +1,9 @@
 import { AiDecision } from "./geminiAgent";
+import {
+  ROUND_TRIP_TAKER_FEE_RATE,
+  SMALL_ACCOUNT_MIN_ORDER_MAX_NOTIONAL_USDT,
+  SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT,
+} from "./eligibilityChecker";
 
 export type TradingMode = "PAPER" | "TESTNET" | "LIVE";
 export type MarketCategory = "FUTURES";
@@ -208,7 +213,20 @@ export class DeterministicRiskEngine {
       remainingExposureNotional
     );
 
-    if (maxSafeNotional + 1e-6 < effectiveMinNotionalUsdt) {
+    // Small-balance min-order policy (mirrors eligibilityChecker + Android):
+    // raise sizing to exactly the exchange minimum only when worst-case SL
+    // loss + round-trip fees fit the explicit 5%-of-balance cap, the minimum
+    // order is genuinely small, and margin/exposure gates still pass.
+    const minOrderLossUsdt = effectiveMinNotionalUsdt * (stopDistancePct + ROUND_TRIP_TAKER_FEE_RATE);
+    const minOrderMarginFeesUsdt = effectiveMinNotionalUsdt * (1 / leverage + ROUND_TRIP_TAKER_FEE_RATE);
+    const smallAccountMinOrderAllowed =
+      maxSafeNotional + 1e-6 < effectiveMinNotionalUsdt &&
+      effectiveMinNotionalUsdt <= SMALL_ACCOUNT_MIN_ORDER_MAX_NOTIONAL_USDT &&
+      minOrderLossUsdt <= effectiveCapital * (SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT / 100) + 1e-9 &&
+      remainingMargin + 1e-6 >= minOrderMarginFeesUsdt &&
+      effectiveMinNotionalUsdt <= remainingExposureNotional + 1e-6;
+
+    if (maxSafeNotional + 1e-6 < effectiveMinNotionalUsdt && !smallAccountMinOrderAllowed) {
       const levLabel = config.noLeverageMode ? "1x (No Leverage Mode)" : `${leverage}x`;
       const minMarginFees = effectiveMinNotionalUsdt * (1 / leverage + 0.001);
       const expRatio = Math.max(0.05, config.maxExposurePct / 100);
@@ -216,17 +234,16 @@ export class DeterministicRiskEngine {
       const minCapRisk = (effectiveMinNotionalUsdt * stopDistancePct) / Math.max(0.001, config.maxRiskPerTradePct / 100);
       return this.reject(
         `INSUFFICIENT BALANCE — TRADE SKIPPED (Max safe notional $${maxSafeNotional.toFixed(2)} < min $${effectiveMinNotionalUsdt.toFixed(2)} @ ${levLabel}; ` +
-          `Margin+Fee $${minMarginFees.toFixed(2)}, Exp(${config.maxExposurePct.toFixed(0)}%) $${minCapExposure.toFixed(2)}, Risk(${config.maxRiskPerTradePct.toFixed(1)}%) $${minCapRisk.toFixed(2)} without altering risk)`
+          `Margin+Fee $${minMarginFees.toFixed(2)}, Exp(${config.maxExposurePct.toFixed(0)}%) $${minCapExposure.toFixed(2)}, Risk(${config.maxRiskPerTradePct.toFixed(1)}%) $${minCapRisk.toFixed(2)}; min-order SL+fees $${minOrderLossUsdt.toFixed(2)} vs ${SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT.toFixed(2)}% small-balance cap)`
       );
     }
 
     const aiRequestedNotional =
       effectiveCapital * leverage * Math.min(Math.max(decision.positionFraction, 0.05), 0.75);
     // Critical fix: do not let AI positionFraction shrink a risk- and margin-safe trade below Binance MIN_NOTIONAL.
-    const targetNotional = Math.max(
-      effectiveMinNotionalUsdt,
-      Math.min(maxSafeNotional, aiRequestedNotional)
-    );
+    const targetNotional = smallAccountMinOrderAllowed
+      ? effectiveMinNotionalUsdt
+      : Math.max(effectiveMinNotionalUsdt, Math.min(maxSafeNotional, aiRequestedNotional));
 
     let quantity =
       stepSize > 0
@@ -246,7 +263,11 @@ export class DeterministicRiskEngine {
 
     return {
       approved: true,
-      reason: `USD-M Futures ${isLongEntry ? "LONG" : "SHORT"} ${leverage}x${config.noLeverageMode ? " (No Leverage)" : ""} risk, step precision, liquidation buffer, and R:R (${rr.toFixed(2)}) approved.`,
+      reason:
+        `USD-M Futures ${isLongEntry ? "LONG" : "SHORT"} ${leverage}x${config.noLeverageMode ? " (No Leverage)" : ""} risk, step precision, liquidation buffer, and R:R (${rr.toFixed(2)}) approved.` +
+        (smallAccountMinOrderAllowed
+          ? ` Small-balance min-order: SL loss + fees $${minOrderLossUsdt.toFixed(2)} = ${((minOrderLossUsdt / effectiveCapital) * 100).toFixed(2)}% of balance, within ${SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT.toFixed(2)}% cap.`
+          : ""),
       computedOrderNotionalUsdt: Number(finalNotional.toFixed(2)),
       computedQuantity: quantity,
       riskRewardRatio: Number(rr.toFixed(2)),

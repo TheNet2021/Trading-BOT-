@@ -165,10 +165,25 @@ class QuickAndSignalTradingUnitTest {
         cfg, readyMainnetAccount(5.0), null, emptyStats, QuickDirection.UP, 50.0, 50_000.0
       )
     )
-    // Below $5 min notional blocked
+    // Small-balance support: $4.50 configured on a $4.55 balance is accepted;
+    // execution raises it to the ~$5 Binance minimum (margin+fees ~$1.01 at 5x).
+    assertNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(4.55), null, emptyStats, QuickDirection.UP, 4.50, 50_000.0
+      )
+    )
+    assertEquals(5.0, QuickTradingEngine.effectiveNotionalUsdt(4.50), 0.0001)
+    assertEquals(25.0, QuickTradingEngine.effectiveNotionalUsdt(25.0), 0.0001)
+    // Below the $1 configurable floor still blocked
     assertNotNull(
       QuickTradingEngine.validateRealEntry(
-        cfg, readyMainnetAccount(200.0), null, emptyStats, QuickDirection.UP, 3.0, 50_000.0
+        cfg, readyMainnetAccount(200.0), null, emptyStats, QuickDirection.UP, 0.50, 50_000.0
+      )
+    )
+    // Sub-minimum amount still blocked when margin+fees exceed the balance (1x)
+    assertNotNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg.copy(leverage = 1), readyMainnetAccount(4.55), null, emptyStats, QuickDirection.UP, 4.50, 50_000.0
       )
     )
     // Max daily loss blocked

@@ -255,7 +255,7 @@ class QuickTradingViewModel(
   }
 
   fun updateAmount(amountUsdt: Double) {
-    val safe = amountUsdt.coerceIn(5.0, _uiState.value.config.maxTradeAmountUsdt.coerceAtLeast(5.0))
+    val safe = amountUsdt.coerceIn(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT, _uiState.value.config.maxTradeAmountUsdt.coerceAtLeast(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT))
     updateConfigLocal { it.copy(defaultAmountUsdt = safe) }
   }
 
@@ -291,13 +291,13 @@ class QuickTradingViewModel(
     cooldownSeconds: Int,
     notificationsEnabled: Boolean
   ) {
-    val safeMaxTrade = maxTradeAmount.coerceAtLeast(5.0)
+    val safeMaxTrade = maxTradeAmount.coerceAtLeast(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT)
     val safeLev = leverage.coerceIn(1, 20)
-    val safeDaily = maxDailyLoss.coerceAtLeast(5.0)
+    val safeDaily = maxDailyLoss.coerceAtLeast(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT)
     val safeCooldown = cooldownSeconds.coerceIn(10, 300)
     updateConfigLocal {
       it.copy(
-        defaultAmountUsdt = defaultAmount.coerceIn(5.0, safeMaxTrade),
+        defaultAmountUsdt = defaultAmount.coerceIn(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT, safeMaxTrade),
         leverage = safeLev,
         minAutoConfidence = minAutoConfidence.coerceIn(55, 95),
         maxTradeAmountUsdt = safeMaxTrade,

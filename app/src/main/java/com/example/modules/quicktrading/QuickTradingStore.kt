@@ -29,14 +29,14 @@ class QuickTradingStore(context: Context, userId: String) {
         }
       }.ifEmpty { DEFAULT_QUICK_PAIRS }
       QuickTradingConfig(
-        defaultAmountUsdt = obj.optDouble("defaultAmountUsdt", 25.0).coerceAtLeast(5.0),
+        defaultAmountUsdt = obj.optDouble("defaultAmountUsdt", 25.0).coerceAtLeast(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT),
         leverage = obj.optInt("leverage", 5).coerceIn(1, 20),
         defaultDuration = QuickTradeDuration.fromLabel(obj.optString("defaultDuration", "1m")),
         selectedSymbol = obj.optString("selectedSymbol", "BTCUSDT").ifBlank { "BTCUSDT" },
         autoTradeEnabled = obj.optBoolean("autoTradeEnabled", false),
         minAutoConfidence = obj.optInt("minAutoConfidence", 78).coerceIn(55, 95),
-        maxTradeAmountUsdt = obj.optDouble("maxTradeAmountUsdt", 100.0).coerceAtLeast(5.0),
-        maxDailyLossUsdt = obj.optDouble("maxDailyLossUsdt", 100.0).coerceAtLeast(5.0),
+        maxTradeAmountUsdt = obj.optDouble("maxTradeAmountUsdt", 100.0).coerceAtLeast(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT),
+        maxDailyLossUsdt = obj.optDouble("maxDailyLossUsdt", 100.0).coerceAtLeast(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT),
         cooldownSeconds = obj.optInt("cooldownSeconds", 25).coerceIn(10, 300),
         notificationsEnabled = obj.optBoolean("notificationsEnabled", true),
         favoritePairs = pairs

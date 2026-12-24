@@ -122,7 +122,7 @@ object DeterministicRiskValidator {
 
     val leverage = if (input.noLeverageMode) 1 else input.futuresLeverage.coerceIn(1, 20)
     val levTag = if (input.noLeverageMode) "1x (No Leverage Mode)" else "${leverage}x"
-    val minNotional = input.minNotionalUsdt.coerceAtLeast(5.0)
+    val minNotional = input.minNotionalUsdt.coerceAtLeast(1.0)
 
     if (input.allocatedCapitalUsdt <= 0.0) {
       return reject(
@@ -209,7 +209,23 @@ object DeterministicRiskValidator {
       val stepAlignedMinQty = if (input.stepSize > 0.0) ceilToStep(rawMinQty, input.stepSize) else rawMinQty
       val effectiveMinNotionalUsdt = max(minNotional, stepAlignedMinQty * input.entryPrice)
 
-      if (maxSafeNotional + 1e-6 < effectiveMinNotionalUsdt) {
+      // Small-balance min-order policy (mirrors MinimumOrderEligibilityChecker):
+      // raise sizing to exactly the exchange minimum only when worst-case SL
+      // loss + round-trip fees fit the explicit 5%-of-balance cap, the minimum
+      // order is genuinely small, and margin/exposure gates still pass.
+      val minOrderLossUsdt = effectiveMinNotionalUsdt *
+        (stopDistPct + MinimumOrderEligibilityChecker.ROUND_TRIP_TAKER_FEE_RATE)
+      val minOrderMarginFeesUsdt = effectiveMinNotionalUsdt *
+        (1.0 / leverage + MinimumOrderEligibilityChecker.ROUND_TRIP_TAKER_FEE_RATE)
+      val smallAccountMinOrderAllowed =
+        maxSafeNotional + 1e-6 < effectiveMinNotionalUsdt &&
+          effectiveMinNotionalUsdt <= MinimumOrderEligibilityChecker.SMALL_ACCOUNT_MIN_ORDER_MAX_NOTIONAL_USDT &&
+          minOrderLossUsdt <= input.allocatedCapitalUsdt *
+            (MinimumOrderEligibilityChecker.SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT / 100.0) + 1e-9 &&
+          remainingMargin + 1e-6 >= minOrderMarginFeesUsdt &&
+          effectiveMinNotionalUsdt <= remainingExp + 1e-6
+
+      if (maxSafeNotional + 1e-6 < effectiveMinNotionalUsdt && !smallAccountMinOrderAllowed) {
         val minMarginFees = effectiveMinNotionalUsdt * (1.0 / leverage + MinimumOrderEligibilityChecker.ROUND_TRIP_TAKER_FEE_RATE)
         val minCapExp = (effectiveMinNotionalUsdt / leverage + input.usedCapitalUsdt) / expRatio
         val minCapRisk = (effectiveMinNotionalUsdt * stopDistPct) / max(0.001, input.maxRiskPerTradePct / 100.0)
@@ -219,13 +235,17 @@ object DeterministicRiskValidator {
           ""
         }
         return reject(
-          "INSUFFICIENT BALANCE — TRADE SKIPPED (Max safe notional $${"%.2f".format(maxSafeNotional)} < min $${"%.2f".format(effectiveMinNotionalUsdt)}$minSource @ $levTag; ${leverage}x leverage preserved; Margin+Fee $${"%.2f".format(minMarginFees)}, Exp(${input.maxExposurePct.toInt()}%) $${"%.2f".format(minCapExp)}, Risk(${"%.1f".format(input.maxRiskPerTradePct)}%) $${"%.2f".format(minCapRisk)} without altering risk)"
+          "INSUFFICIENT BALANCE — TRADE SKIPPED (Max safe notional $${"%.2f".format(maxSafeNotional)} < min $${"%.2f".format(effectiveMinNotionalUsdt)}$minSource @ $levTag; ${leverage}x leverage preserved; Margin+Fee $${"%.2f".format(minMarginFees)}, Exp(${input.maxExposurePct.toInt()}%) $${"%.2f".format(minCapExp)}, Risk(${"%.1f".format(input.maxRiskPerTradePct)}%) $${"%.2f".format(minCapRisk)}; min-order SL+fees $${"%.2f".format(minOrderLossUsdt)} vs ${"%.2f".format(MinimumOrderEligibilityChecker.SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT)}% small-balance cap)"
         )
       }
 
       val requested = input.allocatedCapitalUsdt * leverage * min(max(input.positionFraction, 0.05), 0.85)
       // Resolve conservative AI positionFraction cleanly up to effectiveMinNotionalUsdt when safe risk/exposure bounds already support it.
-      var finalNotional = max(effectiveMinNotionalUsdt, min(maxSafeNotional, requested))
+      var finalNotional = if (smallAccountMinOrderAllowed) {
+        effectiveMinNotionalUsdt
+      } else {
+        max(effectiveMinNotionalUsdt, min(maxSafeNotional, requested))
+      }
       var qty = finalNotional / input.entryPrice
       if (input.stepSize > 0.0) {
         qty = max(stepAlignedMinQty, floorToStep(qty, input.stepSize))
@@ -247,7 +267,14 @@ object DeterministicRiskValidator {
 
       return RiskEvaluationOutput(
         approved = true,
-        reason = "Approved by deterministic USD-M Futures ($levTag) risk engine.",
+        reason = if (smallAccountMinOrderAllowed) {
+          "Approved by deterministic USD-M Futures ($levTag) risk engine (small-balance min-order: " +
+            "SL loss + fees $${"%.2f".format(minOrderLossUsdt)} = " +
+            "${"%.2f".format(minOrderLossUsdt / input.allocatedCapitalUsdt * 100.0)}% of balance, within " +
+            "${"%.2f".format(MinimumOrderEligibilityChecker.SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT)}% cap)."
+        } else {
+          "Approved by deterministic USD-M Futures ($levTag) risk engine."
+        },
         notionalUsdt = finalNotional,
         quantity = qty,
         riskRewardRatio = rr

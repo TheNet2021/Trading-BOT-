@@ -28,9 +28,22 @@ object NavigationPolicy {
     "self_learning"
   )
 
-  /** Bottom bar stays visible on top-level and module routes alike. */
-  fun isBottomBarVisible(route: String?): Boolean =
-    route in topLevelRoutes || route in tradingModuleRoutes
+  /**
+   * Bottom bar is ALWAYS visible inside the post-login shell (user
+   * requirement), on every route including sub-screens and modules.
+   * Login/PIN render outside this shell, so they are the only exception.
+   */
+  fun isBottomBarVisible(route: String?): Boolean = route != null
+
+  /** Which of the five tabs is highlighted for any route. */
+  fun activeTabFor(route: String?): String = when (route) {
+    "home", "hub", "notifications", "settings", "tools" -> "home"
+    "markets", "coin_detail", "market_intelligence" -> "markets"
+    in tradingModuleRoutes -> "trade"
+    "agent", "ai_config", "decisions", "strategies", "performance", "self_learning" -> "agent"
+    "portfolio", "history", "capital", "capital_protection", "risk", "binance" -> "portfolio"
+    else -> "home"
+  }
 
   /**
    * A top-level/module navigation may proceed only when the graph is set,

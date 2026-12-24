@@ -1468,14 +1468,14 @@ private fun PremiumBottomNav(
       verticalAlignment = Alignment.CenterVertically
     ) {
       navItems.forEach { (route, label, icon) ->
-        val selected = currentRoute == route
+        val selected = NavigationPolicy.activeTabFor(currentRoute) == route
         Column(
           modifier = Modifier
             .weight(1f)
             .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(
-              if (selected) EmeraldPrimary.copy(alpha = 0.14f)
+              if (selected) EmeraldPrimary.copy(alpha = 0.16f)
               else androidx.compose.ui.graphics.Color.Transparent
             )
             .clickable { navigateSingleTop(route) }
@@ -1502,6 +1502,13 @@ private fun PremiumBottomNav(
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Visible
+          )
+          Box(
+            modifier = Modifier
+              .padding(top = 2.dp)
+              .size(if (selected) 5.dp else 0.dp)
+              .clip(RoundedCornerShape(50))
+              .background(GoldAccent)
           )
         }
       }
@@ -1531,7 +1538,7 @@ private fun PremiumNavRail(
       modifier = Modifier.padding(vertical = 14.dp)
     ) {
       navItems.forEach { (route, label, icon) ->
-        val selected = currentRoute == route
+        val selected = NavigationPolicy.activeTabFor(currentRoute) == route
         NavigationRailItem(
           selected = selected,
           onClick = { navigateSingleTop(route) },

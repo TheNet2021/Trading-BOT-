@@ -164,7 +164,13 @@ class QuickCoinsTestnetDarkModeUnitTest {
     assertTrue(NavigationPolicy.isBottomBarVisible("quick_trading"))
     assertTrue(NavigationPolicy.isBottomBarVisible("signal_trading"))
     assertTrue(NavigationPolicy.isBottomBarVisible("micro_growth"))
-    assertFalse(NavigationPolicy.isBottomBarVisible("coin_detail"))
+    assertTrue(NavigationPolicy.isBottomBarVisible("coin_detail"))
+    assertTrue(NavigationPolicy.isBottomBarVisible("settings"))
+    assertTrue(NavigationPolicy.isBottomBarVisible("notifications"))
+    assertEquals("trade", NavigationPolicy.activeTabFor("quick_trading"))
+    assertEquals("markets", NavigationPolicy.activeTabFor("coin_detail"))
+    assertEquals("portfolio", NavigationPolicy.activeTabFor("history"))
+    assertEquals("agent", NavigationPolicy.activeTabFor("ai_config"))
   }
 
   @Test

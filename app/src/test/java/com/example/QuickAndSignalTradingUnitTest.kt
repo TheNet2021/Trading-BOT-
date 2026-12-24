@@ -104,6 +104,22 @@ class QuickAndSignalTradingUnitTest {
   }
 
   @Test
+  fun confidenceThreshold_sliderRangeClampAndSuggestedLimits() {
+    // Slider/field/save all share 50..58: above the engine cap clamps to
+    // 58 instead of snapping back mysteriously after save.
+    assertEquals(58, QuickTradingEngine.clampAutoConfidence(100))
+    assertEquals(58, QuickTradingEngine.clampAutoConfidence(58))
+    assertEquals(55, QuickTradingEngine.clampAutoConfidence(55))
+    assertEquals(50, QuickTradingEngine.clampAutoConfidence(0))
+    // 100/100 limits dwarf a $4.55 balance; suggested values are proportional.
+    assertTrue(QuickTradingEngine.riskLimitsDwarfBalance(100.0, 100.0, 4.55))
+    assertFalse(QuickTradingEngine.riskLimitsDwarfBalance(9.10, 0.23, 4.55))
+    assertEquals(9.10, QuickTradingEngine.suggestedMaxTradeUsdt(4.55), 0.001)
+    assertEquals(0.2275, QuickTradingEngine.suggestedMaxDailyLossUsdt(4.55), 0.001)
+    assertFalse(QuickTradingEngine.riskLimitsDwarfBalance(100.0, 100.0, 0.0))
+  }
+
+  @Test
   fun quickTrading_validateRealEntry_enforcesMainnetPermissionsAndSinglePosition() {
     val cfg = QuickTradingConfig(
       defaultAmountUsdt = 25.0,

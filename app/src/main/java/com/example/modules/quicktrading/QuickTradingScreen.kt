@@ -857,6 +857,7 @@ fun QuickTradingScreen(
           QuickRiskSettingsCard(
             strings = strings,
             config = state.config,
+            availableUsdt = state.account.availableUsdt,
             onSave = { amt, lev, minC, maxT, maxD, cool, notif ->
               viewModel.updateSettings(amt, lev, minC, maxT, maxD, cool, notif)
             }
@@ -1021,6 +1022,7 @@ private fun QuickAuditRow(entry: ModuleAuditEntryDto) {
 private fun QuickRiskSettingsCard(
   strings: AppStrings,
   config: QuickTradingConfig,
+  availableUsdt: Double = 0.0,
   onSave: (Double, Int, Int, Double, Double, Int, Boolean) -> Unit
 ) {
   var amt by remember(config.defaultAmountUsdt) {
@@ -1077,7 +1079,18 @@ private fun QuickRiskSettingsCard(
       PremiumTextField(strings.maxDailyLossUsdLabel, maxDaily, { maxDaily = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      PremiumTextField(strings.autoMinConfLabel, minConf, { minConf = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+      PremiumTextField(
+        strings.autoMinConfLabel, minConf,
+        { input ->
+          val digits = input.filter { it.isDigit() }.take(2)
+          val parsed = digits.toIntOrNull()
+          minConf = if (parsed != null && digits.length >= 2) {
+            QuickTradingEngine.clampAutoConfidence(parsed).toString()
+          } else digits
+        },
+        modifier = Modifier.weight(1f),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+      )
       PremiumTextField(strings.cooldownSecLabel, cool, { cool = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
     }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1092,10 +1105,43 @@ private fun QuickRiskSettingsCard(
         }
       }
       Slider(
-        value = (minConf.toFloatOrNull() ?: config.minAutoConfidence.toFloat()).coerceIn(0f, 100f),
-        onValueChange = { minConf = it.toInt().coerceIn(0, 100).toString() },
-        valueRange = 0f..100f,
+        value = QuickTradingEngine.clampAutoConfidence(
+          minConf.toIntOrNull() ?: config.minAutoConfidence
+        ).toFloat(),
+        onValueChange = {
+          minConf = QuickTradingEngine.clampAutoConfidence(it.toInt()).toString()
+        },
+        valueRange = QuickTradingEngine.MIN_AUTO_CONFIDENCE.toFloat()..QuickTradingEngine.MAX_AUTO_CONFIDENCE.toFloat(),
+        steps = QuickTradingEngine.MAX_AUTO_CONFIDENCE - QuickTradingEngine.MIN_AUTO_CONFIDENCE - 1,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("quick_confidence_slider")
+      )
+      Text(
+        text = strings.quickConfidenceCapNote,
+        style = MaterialTheme.typography.labelSmall,
+        color = WarningAmber
+      )
+    }
+    val maxTradeVal = maxTrade.toDoubleOrNull() ?: config.maxTradeAmountUsdt
+    val maxDailyVal = maxDaily.toDoubleOrNull() ?: config.maxDailyLossUsdt
+    if (QuickTradingEngine.riskLimitsDwarfBalance(maxTradeVal, maxDailyVal, availableUsdt)) {
+      Text(
+        text = strings.quickRiskLimitsTooHigh
+          .replace("{available}", "%.2f".format(availableUsdt))
+          .replace("{maxTrade}", "%.2f".format(maxTradeVal))
+          .replace("{maxDaily}", "%.2f".format(maxDailyVal))
+          .replace("{suggestedTrade}", "%.2f".format(QuickTradingEngine.suggestedMaxTradeUsdt(availableUsdt)))
+          .replace("{suggestedDaily}", "%.2f".format(QuickTradingEngine.suggestedMaxDailyLossUsdt(availableUsdt))),
+        style = MaterialTheme.typography.labelSmall,
+        color = WarningAmber
+      )
+      PremiumOutlinedButton(
+        text = strings.quickApplySuggestedLimits,
+        onClick = {
+          maxTrade = "%.2f".format(QuickTradingEngine.suggestedMaxTradeUsdt(availableUsdt))
+          maxDaily = "%.2f".format(QuickTradingEngine.suggestedMaxDailyLossUsdt(availableUsdt))
+        },
+        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("quick_apply_suggested_limits"),
+        accentColor = WarningAmber
       )
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1111,7 +1157,7 @@ private fun QuickRiskSettingsCard(
         onSave(
           amt.toDoubleOrNull() ?: config.defaultAmountUsdt,
           lev.toIntOrNull() ?: config.leverage,
-          minConf.toIntOrNull() ?: config.minAutoConfidence,
+          QuickTradingEngine.clampAutoConfidence(minConf.toIntOrNull() ?: config.minAutoConfidence),
           maxTrade.toDoubleOrNull() ?: config.maxTradeAmountUsdt,
           maxDaily.toDoubleOrNull() ?: config.maxDailyLossUsdt,
           cool.toIntOrNull() ?: config.cooldownSeconds,

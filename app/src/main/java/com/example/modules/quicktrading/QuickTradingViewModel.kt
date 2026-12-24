@@ -599,7 +599,7 @@ class QuickTradingViewModel(
       it.copy(
         defaultAmountUsdt = defaultAmount.coerceIn(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT, safeMaxTrade),
         leverage = safeLev,
-        minAutoConfidence = minAutoConfidence.coerceIn(50, 58),
+        minAutoConfidence = QuickTradingEngine.clampAutoConfidence(minAutoConfidence),
         maxTradeAmountUsdt = safeMaxTrade,
         maxDailyLossUsdt = safeDaily,
         cooldownSeconds = safeCooldown,

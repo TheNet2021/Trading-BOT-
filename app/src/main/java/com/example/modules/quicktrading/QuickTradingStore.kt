@@ -59,7 +59,7 @@ class QuickTradingStore(context: Context, userId: String) {
         autoTradeEnabled = obj.optBoolean("autoTradeEnabled", false),
         // Calibrated probability scale (<=58). Legacy values from the old
         // uncalibrated 55-95 scale migrate to the new auto threshold.
-        minAutoConfidence = obj.optInt("minAutoConfidence", 55).let { if (it > 58) 55 else it.coerceIn(50, 58) },
+        minAutoConfidence = obj.optInt("minAutoConfidence", 55).let { if (it > QuickTradingEngine.MAX_AUTO_CONFIDENCE) 55 else QuickTradingEngine.clampAutoConfidence(it) },
         maxTradeAmountUsdt = obj.optDouble("maxTradeAmountUsdt", 100.0).coerceAtLeast(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT),
         maxDailyLossUsdt = obj.optDouble("maxDailyLossUsdt", 100.0).coerceAtLeast(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT),
         cooldownSeconds = obj.optInt("cooldownSeconds", 25).coerceIn(10, 300),

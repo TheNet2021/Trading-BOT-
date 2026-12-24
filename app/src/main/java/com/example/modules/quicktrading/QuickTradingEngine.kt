@@ -19,6 +19,30 @@ object QuickTradingEngine {
   const val TYPICAL_MIN_NOTIONAL_USDT = 5.0
 
   /**
+   * Auto probability threshold range. 58 is the ensemble's capped maximum
+   * estimated probability — claiming a higher threshold would be dishonest,
+   * and a 0-100 slider made everything above 58 a dead zone that snapped
+   * back to 58 on save. The slider/field live exactly in this range.
+   */
+  const val MIN_AUTO_CONFIDENCE = 50
+  const val MAX_AUTO_CONFIDENCE = 58
+
+  fun clampAutoConfidence(value: Int): Int =
+    value.coerceIn(MIN_AUTO_CONFIDENCE, MAX_AUTO_CONFIDENCE)
+
+  /** Suggested (never silently applied) risk limits for a balance. */
+  fun suggestedMaxTradeUsdt(availableUsdt: Double): Double =
+    if (availableUsdt > 0.0) maxOf(TYPICAL_MIN_NOTIONAL_USDT, availableUsdt * 2.0) else TYPICAL_MIN_NOTIONAL_USDT
+
+  fun suggestedMaxDailyLossUsdt(availableUsdt: Double): Double =
+    if (availableUsdt > 0.0) maxOf(0.10, availableUsdt * 0.05) else 0.10
+
+  /** True when configured limits dwarf the actual balance (e.g. 100/100 on $4.55). */
+  fun riskLimitsDwarfBalance(maxTradeUsdt: Double, maxDailyLossUsdt: Double, availableUsdt: Double): Boolean =
+    availableUsdt > 0.0 &&
+      (maxDailyLossUsdt > availableUsdt * 0.20 || maxTradeUsdt > availableUsdt * 5.0)
+
+  /**
    * Effective order notional for a configured amount: amounts below the
    * exchange minimum (e.g. $4.50 on a $4.55 balance) execute at the minimum
    * notional instead of being rejected, provided margin+fees fit the balance.

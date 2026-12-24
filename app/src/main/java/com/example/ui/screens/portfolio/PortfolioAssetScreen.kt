@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,10 +63,15 @@ import com.example.data.remote.BinanceFuturesPositionDto
 import com.example.data.remote.BinanceOpenOrderDto
 import com.example.domain.AppStrings
 import com.example.domain.formatCryptoPrice
+import com.example.ui.components.AnimatedNumberText
+import com.example.ui.components.EmeraldHeroCard
 import com.example.ui.components.EmptyStatePanel
-import com.example.ui.components.GlowHeroCard
+import com.example.ui.components.GradientButton
+import com.example.ui.components.LtrContent
+import com.example.ui.components.Sparkline
+import com.example.ui.components.StatusChip
+import com.example.ui.components.ltrIsolate
 import com.example.ui.components.MetricKeyValueRow
-import com.example.ui.components.PremiumButton
 import com.example.ui.components.PremiumOutlinedButton
 import com.example.ui.components.PriceFlashText
 import com.example.ui.components.SectionHeaderRow
@@ -73,7 +79,11 @@ import com.example.ui.components.SegmentedTabRow
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.CyanGlow
-import com.example.ui.theme.DeepBlack
+import com.example.ui.theme.GoldGradient
+import com.example.ui.theme.InkGreen
+import com.example.ui.theme.OnHeroGold
+import com.example.ui.theme.OnHeroMuted
+import com.example.ui.theme.OnHeroText
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
 import com.example.ui.theme.InstitutionalIndigo
@@ -218,7 +228,7 @@ fun PortfolioAssetScreen(
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp)
+    verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
     item {
       Row(
@@ -227,9 +237,9 @@ fun PortfolioAssetScreen(
         verticalAlignment = Alignment.CenterVertically
       ) {
         Column(modifier = Modifier.weight(1f)) {
-          Text(strings.screenPortfolio, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+          Text(strings.screenPortfolio, style = MaterialTheme.typography.headlineMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2)
           Text(
-            text = if (binanceStatus.connected) "Synced Binance USD-M Futures Equity" else "USD-M Futures Portfolio & Realized Ledger",
+            text = if (binanceStatus.connected) strings.syncedEquityLabel else strings.portfolioLedgerLabel,
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
           )
@@ -241,87 +251,106 @@ fun PortfolioAssetScreen(
           ) {
             Icon(Icons.Default.Analytics, contentDescription = strings.screenAiPerformance, tint = ProfitEmerald, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Stats", color = ProfitEmerald)
+            Text(strings.statsLabel, color = ProfitEmerald, fontWeight = FontWeight.Bold, maxLines = 1)
           }
           TextButton(
             onClick = onOpenHistory,
             modifier = Modifier.minimumInteractiveComponentSize().testTag("portfolio_history_btn")
           ) {
-            Icon(Icons.Default.History, contentDescription = "History", tint = ElectricBlue, modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.History, contentDescription = strings.historyLabel, tint = ElectricBlue, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(4.dp))
-            Text("History", color = ElectricBlue)
+            Text(strings.historyLabel, color = ElectricBlue, fontWeight = FontWeight.Bold, maxLines = 1)
           }
         }
       }
     }
 
     item {
-      GlowHeroCard {
+      EmeraldHeroCard {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Column {
-            Text("Total Portfolio Value ($currencyDisplay)", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-            Text("$${"%,.2f".format(totalValue)}", style = MaterialTheme.typography.displaySmall, color = TextPrimary)
+          Column(modifier = Modifier.weight(1f)) {
+            Text("${strings.totalPortfolioValueLabel} (${ltrIsolate(currencyDisplay)})", style = MaterialTheme.typography.bodyMedium, color = OnHeroMuted, maxLines = 2)
+            AnimatedNumberText(
+              value = totalValue,
+              format = { v -> "$" + "%,.2f".format(v) },
+              color = OnHeroText,
+              style = MaterialTheme.typography.displaySmall
+            )
           }
-          StatusPill(
-            text = if (binanceStatus.connected) binanceStatus.environment else tradingConfig.tradingMode,
-            color = if (binanceStatus.connected) ProfitEmerald else ElectricBlue
+          StatusChip(
+            text = ltrIsolate(if (binanceStatus.connected) binanceStatus.environment else tradingConfig.tradingMode),
+            color = OnHeroGold
           )
+        }
+        if (realizedCurve.size >= 3) {
+          Sparkline(points = realizedCurve, lineColor = OnHeroGold, height = 42.dp)
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Unrealized PnL", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+            Text(strings.unrealizedPnlLabel, style = MaterialTheme.typography.labelSmall, color = OnHeroMuted, maxLines = 2)
             Text(
               text = "${if (unrealizedPnl >= 0) "+" else ""}${"%.2f".format(unrealizedPnl)} USDT",
               style = MaterialTheme.typography.titleMedium,
-              color = if (unrealizedPnl >= 0) ProfitEmerald else LossCrimson
+              color = if (unrealizedPnl >= 0) OnHeroGold else androidx.compose.ui.graphics.Color(0xFFFFB3BC),
+              maxLines = 1
             )
           }
           Column(modifier = Modifier.weight(1f)) {
-            Text("Realized PnL", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+            Text(strings.realizedPnlLabel, style = MaterialTheme.typography.labelSmall, color = OnHeroMuted, maxLines = 2)
             Text(
               text = "${if (realizedPnl >= 0) "+" else ""}${"%.2f".format(realizedPnl)} USDT",
               style = MaterialTheme.typography.titleMedium,
-              color = if (realizedPnl >= 0) ProfitEmerald else LossCrimson
+              color = if (realizedPnl >= 0) OnHeroGold else androidx.compose.ui.graphics.Color(0xFFFFB3BC),
+              maxLines = 1
             )
           }
           Column(modifier = Modifier.weight(1f)) {
-            Text("Free USDT", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+            Text(strings.freeUsdtLabel, style = MaterialTheme.typography.labelSmall, color = OnHeroMuted, maxLines = 2)
             Text(
               text = "$${"%,.2f".format(if (binanceStatus.connected) realBinanceFreeUsdt else (tradingConfig.allocatedCapitalUsdt - engineState.allocatedUsedUsdt).coerceAtLeast(0.0))}",
               style = MaterialTheme.typography.titleMedium,
-              color = ElectricBlue
+              color = OnHeroText,
+              maxLines = 1
             )
           }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           if (binanceStatus.connected) {
-            PremiumButton(
-              text = "Sync Binance",
+            GradientButton(
+              text = strings.syncBinanceLabel,
               onClick = onSyncBalances,
               enabled = !isBusy,
-              modifier = Modifier.weight(1f).height(48.dp).testTag("portfolio_sync_binance_btn"),
+              modifier = Modifier.weight(1f).testTag("portfolio_sync_binance_btn"),
               leadingIcon = Icons.Default.Sync,
-              accentColor = ElectricBlue
+              gradient = GoldGradient,
+              contentColor = InkGreen
             )
           } else {
-            PremiumOutlinedButton(
-              text = "Link Binance",
+            GradientButton(
+              text = strings.linkBinanceLabel,
               onClick = onOpenBinanceSetup,
-              modifier = Modifier.weight(1f).height(48.dp).testTag("portfolio_link_binance_btn"),
+              modifier = Modifier.weight(1f).testTag("portfolio_link_binance_btn"),
               leadingIcon = Icons.Default.Hub,
-              accentColor = ElectricBlue
+              gradient = GoldGradient,
+              contentColor = InkGreen
             )
           }
-          PremiumButton(
-            text = "Trade Futures",
+          GradientButton(
+            text = strings.tradeFuturesLabel,
             onClick = onOpenTradeTerminal,
-            modifier = Modifier.weight(1f).height(48.dp).testTag("portfolio_trade_btn"),
+            modifier = Modifier.weight(1f).testTag("portfolio_trade_btn"),
             leadingIcon = Icons.Default.AccountBalanceWallet,
-            accentColor = ElectricPurple
+            gradient = androidx.compose.ui.graphics.Brush.linearGradient(
+              listOf(
+                androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f),
+                androidx.compose.ui.graphics.Color.White.copy(alpha = 0.14f)
+              )
+            ),
+            contentColor = OnHeroText
           )
         }
       }
@@ -329,7 +358,7 @@ fun PortfolioAssetScreen(
 
     item {
       SegmentedTabRow(
-        options = listOf("OVERVIEW" to "Allocation", "POSITIONS" to "Positions (${openPos.size + liveFutPos.size})", "PNL" to "Performance"),
+        options = listOf("OVERVIEW" to strings.allocationTab, "POSITIONS" to "${strings.positionsTab} (${openPos.size + liveFutPos.size})", "PNL" to strings.performanceTab),
         selectedKey = viewTab,
         onSelect = { viewTab = it }
       )
@@ -339,10 +368,10 @@ fun PortfolioAssetScreen(
       "OVERVIEW" -> {
         item {
           TerminalCard {
-            SectionHeaderRow("Futures Margin Distribution", subtitle = if (slices.isEmpty()) "Zero margin" else "${slices.size} active margin assets")
+            SectionHeaderRow(strings.marginDistributionTitle, subtitle = if (slices.isEmpty()) strings.zeroMarginLabel else "${slices.size} ${strings.activeMarginAssetsLabel}")
             if (slices.isEmpty() || slices.sumOf { it.usdtValue } <= 0.0) {
               Text(
-                "No allocated margin or Futures positions yet ($0.00). Link Binance USD-M Futures or allocate Paper margin in Capital Management to visualize distribution.",
+                strings.noMarginYetLabel,
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextMuted
               )
@@ -375,7 +404,7 @@ fun PortfolioAssetScreen(
                   }
                   Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("${slices.size}", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-                    Text("Assets", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    Text(strings.assetsWord, style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1)
                   }
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -388,9 +417,9 @@ fun PortfolioAssetScreen(
                     ) {
                       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(s.color))
-                        Text(s.asset, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                        Text(s.asset, style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 1, modifier = Modifier.weight(1f))
                       }
-                      Text("${"%.1f".format(pct)}%", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                      LtrContent { Text("${"%.1f".format(pct)}%", style = MaterialTheme.typography.labelMedium, color = TextSecondary, maxLines = 1, softWrap = false) }
                     }
                   }
                 }
@@ -400,20 +429,22 @@ fun PortfolioAssetScreen(
                 Row(
                   modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(ObsidianSurface)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                   horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically
                 ) {
-                  Column {
-                    Text(s.asset, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                    Text("Qty ${"%.5f".format(s.quantity)} • Px ${formatCryptoPrice(s.currentPrice)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(s.asset, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 2)
+                    Text("${strings.qtyLabel} ${ltrIsolate("%.5f".format(s.quantity))} • ${strings.pxLabel} ${ltrIsolate(formatCryptoPrice(s.currentPrice))}", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1)
                   }
                   Column(horizontalAlignment = Alignment.End) {
-                    Text("$${"%,.2f".format(s.usdtValue)}", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                    if (s.avgBuyPrice > 0.0 && s.asset != "USDT (Free)") {
-                      Text("Avg ${formatCryptoPrice(s.avgBuyPrice)}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    LtrContent {
+                      Text("$" + "%,.2f".format(s.usdtValue), style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    if (s.avgBuyPrice > 0.0) {
+                      Text("${strings.avgLabel} ${ltrIsolate(formatCryptoPrice(s.avgBuyPrice))}", style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1)
                     }
                   }
                 }
@@ -424,12 +455,12 @@ fun PortfolioAssetScreen(
         if (binanceStatus.connected && futuresAccount != null) {
           item {
             TerminalCard(borderColor = ElectricPurple.copy(alpha = 0.45f)) {
-              SectionHeaderRow("Binance USD-M Futures Wallet", subtitle = futuresAccount.environment.ifBlank { binanceStatus.environment })
-              MetricKeyValueRow("Margin Balance", "$${"%,.4f".format(futuresAccount.totalMarginBalance)} USDT", ElectricPurple)
-              MetricKeyValueRow("Wallet Balance", "$${"%,.4f".format(futuresAccount.totalWalletBalance)} USDT", ElectricBlue)
-              MetricKeyValueRow("Available Margin", "$${"%,.4f".format(futuresAccount.availableBalance)} USDT", ProfitEmerald)
+              SectionHeaderRow(strings.futuresWalletTitle, subtitle = futuresAccount.environment.ifBlank { binanceStatus.environment })
+              MetricKeyValueRow(strings.marginBalanceLabel, "$${"%,.4f".format(futuresAccount.totalMarginBalance)} USDT", ElectricPurple)
+              MetricKeyValueRow(strings.walletBalanceLabel, "$${"%,.4f".format(futuresAccount.totalWalletBalance)} USDT", ElectricBlue)
+              MetricKeyValueRow(strings.availableMarginLabel, "$${"%,.4f".format(futuresAccount.availableBalance)} USDT", ProfitEmerald)
               MetricKeyValueRow(
-                "Futures Unrealized PnL",
+                strings.futuresUnrealizedLabel,
                 "${if (futuresAccount.totalUnrealizedProfit >= 0) "+" else ""}${"%.4f".format(futuresAccount.totalUnrealizedProfit)} USDT",
                 if (futuresAccount.totalUnrealizedProfit >= 0) ProfitEmerald else LossCrimson
               )
@@ -442,9 +473,9 @@ fun PortfolioAssetScreen(
         if (openPos.isEmpty() && liveFutPos.isEmpty() && liveOpenOrders.isEmpty() && pendingPaperOrders.isEmpty()) {
           item {
             EmptyStatePanel(
-              title = "No Open Futures Positions",
-              subtitle = "Execute a LONG or SHORT Futures order in Trade Terminal or start the Autonomous AI Agent.",
-              actionLabel = "Open Futures Terminal",
+              title = strings.noOpenFuturesTitle,
+              subtitle = strings.noOpenFuturesSub,
+              actionLabel = strings.openFuturesTerminalLabel,
               onAction = onOpenTradeTerminal
             )
           }
@@ -453,8 +484,8 @@ fun PortfolioAssetScreen(
             val pnlPos = fp.unrealizedProfit >= 0
             val slOrder = remember(liveOpenOrders, fp.symbol) { PortfolioOrderMatcher.findSlOrder(fp.symbol, liveOpenOrders) }
             val tpOrder = remember(liveOpenOrders, fp.symbol) { PortfolioOrderMatcher.findTpOrder(fp.symbol, liveOpenOrders) }
-            val slTxt = slOrder?.stopPrice?.takeIf { it > 0.0 }?.let { formatCryptoPrice(it) } ?: "Not set"
-            val tpTxt = tpOrder?.stopPrice?.takeIf { it > 0.0 }?.let { formatCryptoPrice(it) } ?: "Not set"
+            val slTxt = slOrder?.stopPrice?.takeIf { it > 0.0 }?.let { formatCryptoPrice(it) } ?: strings.notSetLabel
+            val tpTxt = tpOrder?.stopPrice?.takeIf { it > 0.0 }?.let { formatCryptoPrice(it) } ?: strings.notSetLabel
             val hasFullProtection = slOrder != null && tpOrder != null
             TerminalCard(
               borderColor = if (pnlPos) ProfitEmerald.copy(alpha = 0.45f) else LossCrimson.copy(alpha = 0.45f),
@@ -467,7 +498,7 @@ fun PortfolioAssetScreen(
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                   Text("${fp.symbol} (${fp.positionSide} ${fp.leverage}x)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                  Text("Amt ${"%.4f".format(fp.positionAmt)} • ${fp.marginType}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                  Text("${strings.amtLabel} ${ltrIsolate("%.4f".format(fp.positionAmt))} • ${ltrIsolate(fp.marginType)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                 }
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                   StatusPill(
@@ -483,16 +514,16 @@ fun PortfolioAssetScreen(
                 }
               }
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Entry: ${formatCryptoPrice(fp.entryPrice)}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                PriceFlashText(fp.markPrice, "Mark: ${formatCryptoPrice(fp.markPrice)}", style = MaterialTheme.typography.bodyMedium)
+                Text("${strings.entryLabel}: ${ltrIsolate(formatCryptoPrice(fp.entryPrice))}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary, maxLines = 1, modifier = Modifier.weight(1f))
+                PriceFlashText(fp.markPrice, "${strings.markLabel}: ${formatCryptoPrice(fp.markPrice)}", style = MaterialTheme.typography.bodyMedium)
               }
               MetricKeyValueRow(
-                "SL / TP Protection",
+                strings.slTpProtectionLabel,
                 "$slTxt / $tpTxt",
                 if (hasFullProtection) ProfitEmerald else WarningAmber
               )
               if (fp.liquidationPrice > 0.0) {
-                MetricKeyValueRow("Est. Liquidation Price", formatCryptoPrice(fp.liquidationPrice), LossCrimson)
+                MetricKeyValueRow(strings.liquidationLabel, formatCryptoPrice(fp.liquidationPrice), LossCrimson)
               }
               Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -500,29 +531,29 @@ fun PortfolioAssetScreen(
                 verticalAlignment = Alignment.CenterVertically
               ) {
                 StatusPill(
-                  text = if (hasFullProtection) "SL/TP ACTIVE" else "MANAGE SL/TP",
+                  text = if (hasFullProtection) strings.slTpActiveLabel else strings.manageSlTpLabel,
                   color = if (hasFullProtection) ProfitEmerald else ElectricBlue
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                   Text(
-                    text = "Order Details",
+                    text = strings.orderDetailsLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = ElectricBlue,
                     fontWeight = FontWeight.SemiBold
                   )
                   Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = "Inspect ${fp.symbol} Order Details",
+                    contentDescription = "${strings.inspectOrderLabel} ${fp.symbol}",
                     tint = ElectricBlue,
                     modifier = Modifier.size(18.dp)
                   )
                 }
               }
               PremiumOutlinedButton(
-                text = "Close Futures @ Market",
+                text = strings.closeFuturesMarketLabel,
                 onClick = { onCloseLiveFuturesPosition(fp) },
                 enabled = !isBusy,
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("close_live_futures_${fp.symbol}"),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("close_live_futures_${fp.symbol}"),
                 leadingIcon = Icons.Default.Close,
                 accentColor = WarningAmber
               )
@@ -542,7 +573,7 @@ fun PortfolioAssetScreen(
                   val badge = "FUT ${pos.positionSide} ${pos.leverage}x"
                   Text("${pos.symbol} ($badge • ${pos.mode})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                   Text(
-                    "Qty ${"%.5f".format(pos.quantity)} • Margin $${"%.2f".format(pos.effectiveMarginUsdt())}",
+                    "${strings.qtyLabel} ${ltrIsolate("%.5f".format(pos.quantity))} • ${strings.marginBalanceLabel} ${ltrIsolate("$" + "%.2f".format(pos.effectiveMarginUsdt()))}",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextMuted
                   )
@@ -561,29 +592,29 @@ fun PortfolioAssetScreen(
                 }
               }
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Entry: ${formatCryptoPrice(pos.entryPrice)}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                PriceFlashText(pos.currentPrice, "Mark: ${formatCryptoPrice(pos.currentPrice)}", style = MaterialTheme.typography.bodyMedium)
+                Text("${strings.entryLabel}: ${ltrIsolate(formatCryptoPrice(pos.entryPrice))}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary, maxLines = 1, modifier = Modifier.weight(1f))
+                PriceFlashText(pos.currentPrice, "${strings.markLabel}: ${formatCryptoPrice(pos.currentPrice)}", style = MaterialTheme.typography.bodyMedium)
               }
-              MetricKeyValueRow("Stop-Loss / Take-Profit", "${formatCryptoPrice(pos.stopLoss)} / ${formatCryptoPrice(pos.takeProfit)}", ElectricBlue)
+              MetricKeyValueRow(strings.slTpLabel, "${formatCryptoPrice(pos.stopLoss)} / ${formatCryptoPrice(pos.takeProfit)}", ElectricBlue)
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
               ) {
                 StatusPill(
-                  text = if (pos.stopLoss > 0.0 && pos.takeProfit > 0.0) "SL/TP ACTIVE" else "EDIT SL/TP",
+                  text = if (pos.stopLoss > 0.0 && pos.takeProfit > 0.0) strings.slTpActiveLabel else strings.editSlTpLabel,
                   color = if (pos.stopLoss > 0.0 && pos.takeProfit > 0.0) ProfitEmerald else ElectricBlue
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                   Text(
-                    text = "Order Details",
+                    text = strings.orderDetailsLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = ElectricBlue,
                     fontWeight = FontWeight.SemiBold
                   )
                   Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = "Inspect ${pos.symbol} Order Details",
+                    contentDescription = "${strings.inspectOrderLabel} ${pos.symbol}",
                     tint = ElectricBlue,
                     modifier = Modifier.size(18.dp)
                   )
@@ -591,10 +622,10 @@ fun PortfolioAssetScreen(
               }
               if (pos.mode == "PAPER") {
                 PremiumOutlinedButton(
-                  text = "Close Position @ Market",
+                  text = strings.closePositionMarketLabel,
                   onClick = { onClosePosition(pos) },
                   enabled = !isBusy,
-                  modifier = Modifier.fillMaxWidth().height(48.dp).testTag("close_pos_${pos.symbol}"),
+                  modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("close_pos_${pos.symbol}"),
                   leadingIcon = Icons.Default.Close,
                   accentColor = WarningAmber
                 )
@@ -604,8 +635,8 @@ fun PortfolioAssetScreen(
           if (liveOpenOrders.isNotEmpty() || pendingPaperOrders.isNotEmpty()) {
             item(key = "open_orders_header") {
               SectionHeaderRow(
-                title = "Open & Protective Orders (${liveOpenOrders.size + pendingPaperOrders.size})",
-                subtitle = "Tap any order to inspect or cancel"
+                title = "${strings.openProtectiveOrdersTitle} (${liveOpenOrders.size + pendingPaperOrders.size})",
+                subtitle = strings.tapOrderHint
               )
             }
             items(liveOpenOrders, key = { "live_ord_${it.symbol}_${it.orderId}" }) { ord ->
@@ -623,16 +654,16 @@ fun PortfolioAssetScreen(
                   Column(modifier = Modifier.weight(1f)) {
                     Text("${ord.symbol} • ${ord.type}", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                     Text(
-                      "${ord.side} • Px ${if (triggerPx > 0.0) formatCryptoPrice(triggerPx) else "Market"} • ID #${ord.orderId}",
+                      "${ltrIsolate(ord.side)} • ${strings.pxLabel} ${if (triggerPx > 0.0) ltrIsolate(formatCryptoPrice(triggerPx)) else strings.marketWordLabel} • ID #${ord.orderId}",
                       style = MaterialTheme.typography.labelSmall,
                       color = TextMuted
                     )
                   }
                   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    StatusPill(text = ord.status.ifBlank { "NEW" }, color = ElectricBlue)
+                    StatusChip(text = ord.status.ifBlank { strings.newWordLabel }, color = ElectricBlue)
                     Icon(
                       imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                      contentDescription = "Inspect Order #${ord.orderId}",
+                      contentDescription = "${strings.inspectOrderLabel} #${ord.orderId}",
                       tint = ElectricBlue,
                       modifier = Modifier.size(18.dp)
                     )
@@ -655,7 +686,7 @@ fun PortfolioAssetScreen(
                   Column(modifier = Modifier.weight(1f)) {
                     Text("${ord.symbol} • ${ord.orderType} (${ord.mode})", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                     Text(
-                      "${ord.side} ${ord.positionSide} • Px ${formatCryptoPrice(px)} • Qty ${"%.4f".format(ord.quantity)}",
+                      "${ltrIsolate(ord.side)} ${ltrIsolate(ord.positionSide)} • ${strings.pxLabel} ${ltrIsolate(formatCryptoPrice(px))} • ${strings.qtyLabel} ${ltrIsolate("%.4f".format(ord.quantity))}",
                       style = MaterialTheme.typography.labelSmall,
                       color = TextMuted
                     )
@@ -664,7 +695,7 @@ fun PortfolioAssetScreen(
                     StatusPill(text = ord.status, color = ElectricPurple)
                     Icon(
                       imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                      contentDescription = "Inspect Paper Order",
+                      contentDescription = strings.inspectOrderLabel,
                       tint = ElectricPurple,
                       modifier = Modifier.size(18.dp)
                     )
@@ -679,10 +710,10 @@ fun PortfolioAssetScreen(
       else -> {
         item {
           TerminalCard {
-            SectionHeaderRow("Cumulative Realized Equity Curve", subtitle = "Strictly computed from closed Futures ledger")
+            SectionHeaderRow(strings.equityCurveTitle, subtitle = strings.equityCurveSub)
             if (realizedCurve.size < 2) {
               Text(
-                "Need at least 1 closed Futures exit trade to plot realized performance history.",
+                strings.needClosedTradeLabel,
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextMuted
               )
@@ -716,14 +747,14 @@ fun PortfolioAssetScreen(
                 )
                 drawPath(path = path, color = lineColor, style = Stroke(width = 4f))
               }
-              MetricKeyValueRow("Total Closed Exits", "${realizedCurve.size - 1}", ElectricBlue)
-              MetricKeyValueRow("Net Realized PnL", "${if (latest >= 0) "+" else ""}${"%.2f".format(latest)} USDT", lineColor)
+              MetricKeyValueRow(strings.totalClosedExitsLabel, "${realizedCurve.size - 1}", ElectricBlue)
+              MetricKeyValueRow(strings.netRealizedPnlLabel, "${if (latest >= 0) "+" else ""}${"%.2f".format(latest)} USDT", lineColor)
             }
             Spacer(Modifier.height(6.dp))
             PremiumOutlinedButton(
-              text = "Open Full AI Performance Center",
+              text = strings.openPerformanceCenterLabel,
               onClick = onOpenPerformance,
-              modifier = Modifier.fillMaxWidth().height(48.dp).testTag("portfolio_tab_open_performance_btn"),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("portfolio_tab_open_performance_btn"),
               leadingIcon = Icons.Default.Analytics,
               accentColor = ProfitEmerald
             )

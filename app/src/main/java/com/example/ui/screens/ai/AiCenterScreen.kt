@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -71,7 +72,11 @@ import com.example.ui.ChartVisionUiState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.example.ui.components.ChipFlowRow
+import com.example.ui.components.ConfidenceRing
 import com.example.ui.components.GlowHeroCard
+import com.example.ui.components.StatusChip
+import com.example.ui.components.ltrIsolate
 import com.example.ui.components.MetricKeyValueRow
 import com.example.ui.components.OrderEligibilityPanel
 import com.example.ui.components.PremiumButton
@@ -80,7 +85,6 @@ import com.example.ui.components.PremiumTextField
 import com.example.ui.components.RankedCandidatesPanel
 import com.example.ui.components.SegmentedTabRow
 import com.example.ui.components.SelfDiagnosisCard
-import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
@@ -143,7 +147,7 @@ fun AiCenterScreen(
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp)
+    verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
     item {
       GlowHeroCard {
@@ -158,7 +162,7 @@ fun AiCenterScreen(
             val modelLabel = gatewayRuntime.activeModel.ifBlank {
               preferredModel.ifBlank { aiConfig.modelId }.ifBlank { activeOpt.defaultModel }
             }
-            val failoverText = if (gatewayRuntime.allowFailover) "ON" else "Pinned"
+            val failoverText = if (gatewayRuntime.allowFailover) strings.onLabel else strings.pinnedLabel
             val gatewayBadgeColor = when (gatewayRuntime.gatewayStatus) {
               "HEALTHY" -> ProfitEmerald
               "FAILOVER_ACTIVE" -> ElectricBlue
@@ -170,22 +174,22 @@ fun AiCenterScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically
             ) {
-              Text(strings.screenAiAgent, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
-              StatusPill(text = gatewayRuntime.gatewayStatusLabel, color = gatewayBadgeColor)
+              Text(strings.screenAiAgent, style = MaterialTheme.typography.headlineMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2, modifier = Modifier.weight(1f))
+              StatusChip(text = gatewayRuntime.gatewayStatusLabel, color = gatewayBadgeColor)
             }
             Text(
-              "AI Gateway: ${reqOpt.shortLabel} • Failover: $failoverText • Stage: $liveEnginePhase",
+              "${strings.gatewayLabel}: ${ltrIsolate(reqOpt.shortLabel)} • ${strings.failoverLabel}: $failoverText • ${strings.stageLabel}: ${ltrIsolate(liveEnginePhase)}",
               style = MaterialTheme.typography.labelSmall,
               color = TextSecondary
             )
             Text(
-              "Active: ${activeOpt.shortLabel} ($modelLabel)",
+              "${strings.activeWordLabel2}: ${ltrIsolate(activeOpt.shortLabel)} (${ltrIsolate(modelLabel)})",
               style = MaterialTheme.typography.labelMedium,
               color = ElectricBlue,
               fontWeight = FontWeight.SemiBold
             )
             Text(
-              "Healthy: ${gatewayRuntime.healthyCount}/4 • Reachable: ${gatewayRuntime.reachableCount}/4 • Configured: ${gatewayRuntime.configuredCount}/4 • ${gatewayRuntime.totalTokensUsed} tok",
+              "${strings.healthyLabel}: ${gatewayRuntime.healthyCount}/4 • ${strings.reachableLabel}: ${gatewayRuntime.reachableCount}/4 • ${strings.configuredLabel}: ${gatewayRuntime.configuredCount}/4 • ${ltrIsolate(gatewayRuntime.totalTokensUsed.toString() + " tok")}",
               style = MaterialTheme.typography.labelSmall,
               color = TextMuted
             )
@@ -213,12 +217,12 @@ fun AiCenterScreen(
               onClick = onOpenConfig,
               modifier = Modifier.minimumInteractiveComponentSize().testTag("ai_open_config_button")
             ) {
-              Icon(Icons.Default.Settings, contentDescription = "AI Config", tint = ElectricBlue)
+              Icon(Icons.Default.Settings, contentDescription = strings.aiConfigLabel, tint = ElectricBlue)
             }
           }
         }
         Text(
-          "Zero-fabrication policy: AI decisions verify live Binance telemetry & R:R geometry. Forecasts are probabilistic, not guaranteed.",
+          strings.zeroFabricationNote,
           style = MaterialTheme.typography.bodyMedium,
           color = TextSecondary
         )
@@ -227,17 +231,17 @@ fun AiCenterScreen(
             text = strings.scanMarketsNow,
             onClick = onAnalyzeNow,
             enabled = !isBusy,
-            modifier = Modifier.weight(1f).height(48.dp).testTag("ai_scan_now_button"),
+            modifier = Modifier.weight(1f).heightIn(min = 52.dp).testTag("ai_scan_now_button"),
             leadingIcon = Icons.Default.AutoAwesome,
             accentColor = ElectricPurple
           )
           PremiumOutlinedButton(
-            text = "Vision",
+            text = strings.visionLabel,
             onClick = {
               photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
             leadingIcon = Icons.Default.ImageSearch,
-            modifier = Modifier.height(48.dp).testTag("ai_chart_vision_button"),
+            modifier = Modifier.heightIn(min = 52.dp).testTag("ai_chart_vision_button"),
             accentColor = ElectricBlue
           )
         }
@@ -246,7 +250,7 @@ fun AiCenterScreen(
 
     item {
       SegmentedTabRow(
-        options = listOf("ANALYSIS" to "Quant Signals", "VISION" to "Chart Vision", "CHAT" to "AI Chat"),
+        options = listOf("ANALYSIS" to strings.quantSignalsTab, "VISION" to strings.chartVisionTab, "CHAT" to strings.aiChatTab),
         selectedKey = activeSubTab,
         onSelect = { activeSubTab = it }
       )
@@ -257,21 +261,21 @@ fun AiCenterScreen(
         item {
           TerminalCard(borderColor = ElectricBlue.copy(alpha = 0.45f)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-              Text("Strategy Gate & Market Scan", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-              StatusPill(
-                text = "${ScannerCategory.label(scannerCategory, strings.isArabic).uppercase(Locale.US)} ($lastScannedMarketsCount)",
+              Text(strings.strategyGateTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2, modifier = Modifier.weight(1f))
+              StatusChip(
+                text = "${ScannerCategory.label(scannerCategory, strings.isArabic)} (${ltrIsolate(lastScannedMarketsCount.toString())})",
                 color = ElectricBlue
               )
             }
             MetricKeyValueRow(
-              "KEEP TRACKING Guard",
-              if (keepTrackingEnabled) "ACTIVE (Breakeven + ATR Trail)" else "PAUSED",
+              strings.keepTrackingGuardLabel,
+              if (keepTrackingEnabled) strings.breakevenActiveLabel else strings.pausedLabel,
               if (keepTrackingEnabled) ProfitEmerald else WarningAmber
             )
             if (lastStrategyGate != null) {
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(lastStrategyGate.summaryReason, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f))
-                StatusPill(if (lastStrategyGate.passed) "PASSED" else "BLOCKED", if (lastStrategyGate.passed) ProfitEmerald else WarningAmber)
+                StatusChip(if (lastStrategyGate.passed) strings.passedLabel else strings.blockedLabel, if (lastStrategyGate.passed) ProfitEmerald else WarningAmber)
               }
               lastStrategyGate.checks.forEach { chk ->
                 Row(
@@ -286,13 +290,13 @@ fun AiCenterScreen(
                       tint = if (chk.passed) ProfitEmerald else LossCrimson,
                       modifier = Modifier.size(16.dp)
                     )
-                    Text(chk.label, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                    Text(chk.label, style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 2, modifier = Modifier.weight(1f))
                   }
-                  Text(chk.detail, style = MaterialTheme.typography.labelSmall, color = if (chk.passed) ProfitEmerald else WarningAmber)
+                  Text(chk.detail, style = MaterialTheme.typography.labelSmall, color = if (chk.passed) ProfitEmerald else WarningAmber, maxLines = 2)
                 }
               }
             } else {
-              Text("Run Scan or START AI to inspect multi-market scoring and Strategy Gate checks.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+              Text(strings.runScanHint, style = MaterialTheme.typography.bodySmall, color = TextMuted)
             }
           }
         }
@@ -300,6 +304,7 @@ fun AiCenterScreen(
         if (selfDiagnosis != null) {
           item {
             SelfDiagnosisCard(
+              strings = strings,
               diagnosis = selfDiagnosis,
               onFixAction = onFixDiagnosis
             )
@@ -308,6 +313,7 @@ fun AiCenterScreen(
 
         item {
           RankedCandidatesPanel(
+            strings = strings,
             report = rankedSelection,
             isBusy = isBusy,
             onScanNow = onAnalyzeNow,
@@ -319,6 +325,7 @@ fun AiCenterScreen(
 
         item {
           OrderEligibilityPanel(
+            strings = strings,
             report = eligibilityReport,
             isBusy = isBusy,
             onRefreshEligibility = onCheckEligibility,
@@ -330,7 +337,7 @@ fun AiCenterScreen(
           item {
             val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
             TerminalCard {
-              Text(strings.liveFeedTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+              Text(strings.liveFeedTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2)
               liveActivityFeed.take(5).forEach { ev ->
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                   Text("[${ev.phase}] ${ev.title}", style = MaterialTheme.typography.labelMedium, color = if (ev.isPositive) ProfitEmerald else WarningAmber, modifier = Modifier.weight(1f))
@@ -348,25 +355,25 @@ fun AiCenterScreen(
           item {
             TerminalCard {
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Quant Perp Matrix (${indicatorSnapshot.symbol})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                StatusPill(
-                  text = "${indicatorSnapshot.trendBias} (${com.example.domain.formatScoreDisplay(indicatorSnapshot.quantScore)})",
+                Text("${strings.quantMatrixTitle} (${ltrIsolate(indicatorSnapshot.symbol)})", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2, modifier = Modifier.weight(1f))
+                StatusChip(
+                  text = "${indicatorSnapshot.trendBias} (${ltrIsolate(com.example.domain.formatScoreDisplay(indicatorSnapshot.quantScore))})",
                   color = if (indicatorSnapshot.quantScore >= 0.0) ProfitEmerald else LossCrimson
                 )
               }
               MetricKeyValueRow("RSI (14) / ADX (14)", "${"%.1f".format(indicatorSnapshot.rsi14)} • ADX ${"%.1f".format(indicatorSnapshot.adx14)}")
-              MetricKeyValueRow("EMA Stack / Regime", "${indicatorSnapshot.emaAlignment} • ${indicatorSnapshot.setupRegime}", ElectricBlue)
-              MetricKeyValueRow("VWAP / Dist %", "${formatCryptoPrice(indicatorSnapshot.vwap)} (${if (indicatorSnapshot.vwapDistancePct >= 0) "+" else ""}${"%.2f".format(indicatorSnapshot.vwapDistancePct)}%)")
-              MetricKeyValueRow("Support / Resistance", "${formatCryptoPrice(indicatorSnapshot.recentSupport)} / ${formatCryptoPrice(indicatorSnapshot.recentResistance)}")
+              MetricKeyValueRow(strings.emaStackLabel, "${indicatorSnapshot.emaAlignment} • ${indicatorSnapshot.setupRegime}", ElectricBlue)
+              MetricKeyValueRow(strings.vwapDistLabel, "${formatCryptoPrice(indicatorSnapshot.vwap)} (${if (indicatorSnapshot.vwapDistancePct >= 0) "+" else ""}${"%.2f".format(indicatorSnapshot.vwapDistancePct)}%)")
+              MetricKeyValueRow(strings.supportResistanceLabel, "${formatCryptoPrice(indicatorSnapshot.recentSupport)} / ${formatCryptoPrice(indicatorSnapshot.recentResistance)}")
               if (fundingRate != null) {
                 MetricKeyValueRow(
-                  "8h Perp Funding Rate",
+                  strings.fundingRateLabel,
                   "${if (fundingRate.fundingRatePct >= 0) "+" else ""}${"%.4f".format(fundingRate.fundingRatePct)}%",
                   if (fundingRate.fundingRatePct >= 0) ProfitEmerald else LossCrimson
                 )
               }
               if (volatility != null) {
-                MetricKeyValueRow("Volatility Regime", "${volatility.regime} (ATR ${"%.2f".format(volatility.atrPct)}%)")
+                MetricKeyValueRow(strings.volatilityRegimeLabel, "${volatility.regime} (ATR ${"%.2f".format(volatility.atrPct)}%)")
               }
             }
           }
@@ -376,7 +383,7 @@ fun AiCenterScreen(
           item {
             TerminalCard {
               Text(
-                text = "No structured signals generated yet. Tap Analyze Markets Now to scan ${ScannerCategory.label(scannerCategory, strings.isArabic)}.",
+                text = strings.noSignalsYetLabel.replace("{scope}", ScannerCategory.label(scannerCategory, strings.isArabic)),
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextMuted
               )
@@ -391,19 +398,26 @@ fun AiCenterScreen(
             }
             TerminalCard(borderColor = actColor.copy(alpha = 0.45f)) {
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("${dec.symbol} • ${dec.action}", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                  StatusPill("${(dec.confidence * 100).toInt()}%", ElectricBlue)
-                  StatusPill(if (dec.riskApproved) "VALIDATED" else "BLOCKED", if (dec.riskApproved) ProfitEmerald else WarningAmber)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                  Text("${ltrIsolate(dec.symbol)} • ${ltrIsolate(dec.action)}", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 1)
+                  ChipFlowRow {
+                    StatusChip(if (dec.riskApproved) strings.validatedLabel else strings.blockedLabel, if (dec.riskApproved) ProfitEmerald else WarningAmber)
+                  }
                 }
+                ConfidenceRing(
+                  fraction = dec.confidence.toFloat().coerceIn(0f, 1f),
+                  size = 64.dp,
+                  color = actColor,
+                  caption = strings.confidenceLabel
+                )
               }
-              MetricKeyValueRow("Entry Zone", formatCryptoPrice(dec.entryPrice))
-              MetricKeyValueRow("Stop-Loss / Take-Profit", "${formatCryptoPrice(dec.stopLoss)} / ${formatCryptoPrice(dec.takeProfit)}")
-              MetricKeyValueRow("Risk : Reward", "1 : ${"%.2f".format(dec.riskRewardRatio)}")
+              MetricKeyValueRow(strings.entryZoneLabel, formatCryptoPrice(dec.entryPrice))
+              MetricKeyValueRow(strings.slTpLabel, "${formatCryptoPrice(dec.stopLoss)} / ${formatCryptoPrice(dec.takeProfit)}")
+              MetricKeyValueRow(strings.riskRewardLabel, "1 : ${"%.2f".format(dec.riskRewardRatio)}")
               Text(dec.technicalSummary, style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
               Text(dec.reasoning, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
               if (dec.rejectionReason.isNotBlank()) {
-                Text("Guard Note: ${dec.rejectionReason}", style = MaterialTheme.typography.labelSmall, color = WarningAmber)
+                Text("${strings.guardNoteLabel}: ${dec.rejectionReason}", style = MaterialTheme.typography.labelSmall, color = WarningAmber)
               }
             }
           }
@@ -413,16 +427,16 @@ fun AiCenterScreen(
       "VISION" -> {
         item {
           TerminalCard {
-            Text("Multimodal Chart Screenshot Reader", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Text(strings.chartReaderTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2)
             PremiumTextField(
-              label = "Optional context (timeframe, LONG/SHORT Perp setup)",
+              label = strings.chartContextHint,
               value = chartNote,
               onValueChange = { chartNote = it },
               modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               PremiumOutlinedButton(
-                text = "Pick Chart Image",
+                text = strings.pickChartImageLabel,
                 onClick = {
                   photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
@@ -431,7 +445,7 @@ fun AiCenterScreen(
               )
               if (selectedChartBitmap != null) {
                 PremiumOutlinedButton(
-                  text = "Clear",
+                  text = strings.clearLabel,
                   onClick = onClearChartVision,
                   accentColor = LossCrimson
                 )
@@ -440,29 +454,29 @@ fun AiCenterScreen(
             if (selectedChartBitmap != null) {
               Image(
                 bitmap = selectedChartBitmap.asImageBitmap(),
-                contentDescription = "Selected Trading Chart",
+                contentDescription = strings.selectedChartLabel,
                 modifier = Modifier
                   .fillMaxWidth()
                   .height(190.dp)
-                  .clip(RoundedCornerShape(12.dp)),
+                  .clip(RoundedCornerShape(18.dp)),
                 contentScale = ContentScale.Fit
               )
             }
             when (chartVisionState) {
-              ChartVisionUiState.Idle -> Text("Upload any Binance or TradingView chart to inspect MA slope, S/R, volume, and verified SL/TP geometry.", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+              ChartVisionUiState.Idle -> Text(strings.uploadChartHint, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
               ChartVisionUiState.Analyzing -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                Text("Analyzing chart pattern & validating geometry...", color = ElectricBlue)
+                Text(strings.analyzingChartLabel, color = ElectricBlue)
               }
               is ChartVisionUiState.Error -> Text(chartVisionState.message, color = LossCrimson)
               is ChartVisionUiState.Success -> {
                 val res = chartVisionState.analysis
-                MetricKeyValueRow("Pair / Market", "${res.symbol} (${res.marketType})")
-                MetricKeyValueRow("Verdict / Confidence", "${res.action} (${(res.confidence * 100).toInt()}%)", if (res.geometryVerified) ProfitEmerald else WarningAmber)
-                MetricKeyValueRow("Entry / SL / TP", "${formatCryptoPrice(res.entryPrice)} / ${formatCryptoPrice(res.stopLoss)} / ${formatCryptoPrice(res.takeProfit)}")
+                MetricKeyValueRow(strings.pairMarketLabel, "${res.symbol} (${res.marketType})")
+                MetricKeyValueRow(strings.verdictConfidenceLabel, "${res.action} (${(res.confidence * 100).toInt()}%)", if (res.geometryVerified) ProfitEmerald else WarningAmber)
+                MetricKeyValueRow(strings.entrySlTpLabel, "${formatCryptoPrice(res.entryPrice)} / ${formatCryptoPrice(res.stopLoss)} / ${formatCryptoPrice(res.takeProfit)}")
                 MetricKeyValueRow("S/R & R:R", "${formatCryptoPrice(res.supportLevel)} - ${formatCryptoPrice(res.resistanceLevel)} (1:${"%.2f".format(res.riskRewardRatio)})")
-                Text("Pattern: ${res.patternDetected}", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
-                Text("Invalidation: ${res.invalidationCondition}", style = MaterialTheme.typography.labelSmall, color = WarningAmber)
+                Text("${strings.patternLabel}: ${res.patternDetected}", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
+                Text("${strings.invalidationLabel}: ${res.invalidationCondition}", style = MaterialTheme.typography.labelSmall, color = WarningAmber)
                 Text(res.reasoning, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
               }
             }
@@ -477,11 +491,15 @@ fun AiCenterScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
             listOf(
-              "Evaluate focus coin trend, S/R, and R:R",
-              "Should I open LONG/SHORT Futures now or stay flat?",
-              "Review portfolio risk & daily drawdown"
+              strings.promptTrendLabel,
+              strings.promptLongShortLabel,
+              strings.promptRiskLabel
             ).forEach { prompt ->
-              AssistChip(onClick = { onAskAgent(prompt) }, label = { Text(prompt) })
+              AssistChip(
+                onClick = { onAskAgent(prompt) },
+                label = { Text(prompt, maxLines = 2) },
+                modifier = Modifier.heightIn(min = 48.dp)
+              )
             }
           }
         }
@@ -492,7 +510,7 @@ fun AiCenterScreen(
             padding = 12.dp
           ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-              Text(if (msg.isUser) "You" else "NEMOTRADE AI", style = MaterialTheme.typography.labelSmall, color = if (msg.isUser) ElectricBlue else ElectricPurple)
+              Text(if (msg.isUser) strings.youLabel else "NEMOTRADE AI", style = MaterialTheme.typography.labelSmall, color = if (msg.isUser) ElectricBlue else ElectricPurple)
               if (msg.modelUsed.isNotBlank()) Text(msg.modelUsed, style = MaterialTheme.typography.labelSmall, color = TextMuted)
             }
             Text(msg.text, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
@@ -502,7 +520,7 @@ fun AiCenterScreen(
         if (aiStreamState is AiStreamState.Streaming) {
           item {
             TerminalCard(borderColor = ElectricPurple, padding = 12.dp) {
-              Text("Streaming (${aiStreamState.modelUsed})...", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
+              Text("${strings.streamingLabel} (${ltrIsolate(aiStreamState.modelUsed)})…", style = MaterialTheme.typography.labelSmall, color = ElectricBlue)
               Text(aiStreamState.text, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
             }
           }
@@ -515,7 +533,7 @@ fun AiCenterScreen(
         item {
           Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PremiumTextField(
-              label = "Ask Quant AI about setups, risk, levels...",
+              label = strings.askAiHint,
               value = chatInput,
               onValueChange = { chatInput = it },
               modifier = Modifier.weight(1f)
@@ -528,11 +546,11 @@ fun AiCenterScreen(
               },
               enabled = aiStreamState !is AiStreamState.Loading
             ) {
-              Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send Question", tint = ElectricPurple)
+              Icon(Icons.AutoMirrored.Filled.Send, contentDescription = strings.sendQuestionLabel, tint = ElectricPurple)
             }
           }
           if (chatHistory.isNotEmpty()) {
-            TextButton(onClick = onClearChat) { Text("Clear Chat History", color = TextMuted) }
+            TextButton(onClick = onClearChat, modifier = Modifier.heightIn(min = 48.dp)) { Text(strings.clearChatLabel, color = TextMuted, fontWeight = FontWeight.Bold) }
           }
         }
       }

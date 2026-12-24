@@ -6,7 +6,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -42,6 +41,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,12 +60,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.AppStrings
 import com.example.domain.formatCryptoPrice
+import com.example.domain.stringsFor
 import com.example.modules.common.ModuleAuditEntryDto
 import com.example.modules.common.ModuleClosedTradeDto
 import com.example.modules.common.ModulePositionDto
+import com.example.ui.components.AnimatedNumberText
+import com.example.ui.components.ChipFlowRow
+import com.example.ui.components.ConfidenceRing
+import com.example.ui.components.EmeraldHeroCard
 import com.example.ui.components.EmptyStatePanel
-import com.example.ui.components.GlowHeroCard
+import com.example.ui.components.GradientButton
+import com.example.ui.components.LtrContent
+import com.example.ui.components.RiskMeter
+import com.example.ui.components.StatusChip
+import com.example.ui.components.ltrIsolate
 import com.example.ui.components.MetricKeyValueRow
 import com.example.ui.components.PremiumButton
 import com.example.ui.components.PremiumOutlinedButton
@@ -77,9 +87,14 @@ import com.example.ui.components.SegmentedTabRow
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.CardBorderNavy
+import com.example.ui.theme.CreamBackground
+import com.example.ui.theme.GoldGradient
+import com.example.ui.theme.InkGreen
+import com.example.ui.theme.OnHeroGold
+import com.example.ui.theme.OnHeroMuted
+import com.example.ui.theme.OnHeroText
 import com.example.ui.theme.CyanGlow
 import com.example.ui.theme.DarkNavySurface
-import com.example.ui.theme.DeepBlack
 import com.example.ui.theme.ElectricPurple
 import com.example.ui.theme.ElevatedNavySurface
 import com.example.ui.theme.LossCrimson
@@ -95,6 +110,7 @@ import java.util.Locale
 
 @Composable
 fun QuickTradingScreen(
+  strings: AppStrings = stringsFor("ar"),
   viewModel: QuickTradingViewModel,
   onOpenTradingCenter: () -> Unit = {},
   onOpenBinanceConnection: () -> Unit = {}
@@ -111,41 +127,39 @@ fun QuickTradingScreen(
   LazyColumn(
     modifier = Modifier
       .fillMaxSize()
-      .background(DeepBlack),
-    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp)
+      .background(CreamBackground),
+    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
     // 1. Real Binance Mainnet Account Hero
     item {
-      GlowHeroCard(borderColor = if (isReady) ProfitEmerald.copy(alpha = 0.6f) else LossCrimson.copy(alpha = 0.65f)) {
+      EmeraldHeroCard {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-              StatusPill(
-                text = if (acc.viaDirectBypass) "DIRECT MAINNET" else "BINANCE MAINNET",
-                color = if (isReady) (if (acc.viaDirectBypass) CyanGlow else ProfitEmerald) else LossCrimson
+            ChipFlowRow {
+              StatusChip(
+                text = if (acc.viaDirectBypass) strings.directMainnetLabel else strings.binanceMainnetLabel,
+                color = if (isReady) OnHeroGold else androidx.compose.ui.graphics.Color(0xFFFFB3BC)
               )
-              StatusPill("TIMED FUTURES", CyanGlow)
+              StatusChip(strings.timedFuturesLabel, OnHeroText)
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-              text = "AI Quick Trading",
+              text = strings.quickTradingLabel,
               style = MaterialTheme.typography.titleLarge,
-              color = TextPrimary,
-              fontWeight = FontWeight.Bold
+              color = OnHeroText,
+              fontWeight = FontWeight.Bold,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis
             )
             Text(
-              text = if (acc.viaDirectBypass) {
-                "Encrypted Device Keystore Direct Mainnet • Auto-close on expiry • Zero simulation"
-              } else {
-                "Real timed LONG/SHORT USD-M Futures positions • Auto-close on expiry • Zero simulation"
-              },
-              style = MaterialTheme.typography.labelSmall,
-              color = TextSecondary
+              text = if (acc.viaDirectBypass) strings.quickHeroSubDirect else strings.quickHeroSub,
+              style = MaterialTheme.typography.bodySmall,
+              color = OnHeroMuted
             )
           }
           IconButton(
@@ -153,9 +167,9 @@ fun QuickTradingScreen(
             modifier = Modifier.testTag("quick_refresh_btn")
           ) {
             if (state.isLoadingAccount) {
-              CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = CyanGlow)
+              CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = OnHeroGold)
             } else {
-              Icon(Icons.Default.Refresh, contentDescription = "Refresh live balance", tint = CyanGlow)
+              Icon(Icons.Default.Refresh, contentDescription = strings.refreshBalanceLabel, tint = OnHeroText)
             }
           }
         }
@@ -167,52 +181,67 @@ fun QuickTradingScreen(
         ) {
           Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
             Text(
-              text = "Available USDT (Real)",
+              text = strings.availableUsdtRealLabel,
               style = MaterialTheme.typography.labelSmall,
-              color = TextMuted,
-              maxLines = 1,
+              color = OnHeroMuted,
+              maxLines = 2,
               overflow = TextOverflow.Ellipsis
             )
-            Text(
-              text = if (acc.connected) "$${"%.2f".format(acc.availableUsdt)}" else "—",
-              style = MaterialTheme.typography.headlineMedium,
-              color = if (acc.connected) TextPrimary else TextMuted,
-              fontWeight = FontWeight.ExtraBold,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis
-            )
+            if (acc.connected) {
+              AnimatedNumberText(
+                value = acc.availableUsdt,
+                format = { v -> "$" + "%.2f".format(v) },
+                color = OnHeroText,
+                style = MaterialTheme.typography.headlineMedium
+              )
+            } else {
+              Text(
+                text = "—",
+                style = MaterialTheme.typography.headlineMedium,
+                color = OnHeroMuted,
+                fontWeight = FontWeight.ExtraBold
+              )
+            }
           }
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!isReady) {
-              PremiumOutlinedButton(
-                text = "Keys",
+              GradientButton(
+                text = strings.keysLabel,
                 onClick = onOpenBinanceConnection,
-                accentColor = WarningAmber,
+                gradient = GoldGradient,
+                contentColor = InkGreen,
                 modifier = Modifier.testTag("quick_connect_binance_btn")
               )
             }
-            PremiumOutlinedButton(
-              text = "Hub",
+            GradientButton(
+              text = strings.hubLabel,
               onClick = onOpenTradingCenter,
-              accentColor = ElectricPurple,
+              gradient = androidx.compose.ui.graphics.Brush.linearGradient(
+                listOf(
+                  androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f),
+                  androidx.compose.ui.graphics.Color.White.copy(alpha = 0.14f)
+                )
+              ),
+              contentColor = OnHeroText,
               modifier = Modifier.testTag("quick_open_hub_btn")
             )
           }
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          QuickStatChip("Equity", if (acc.connected) "$${"%.2f".format(acc.equityUsdt)}" else "—", CyanGlow, Modifier.weight(1f))
-          QuickStatChip("Allocated", if (acc.connected) "$${"%.2f".format(acc.allocatedMarginUsdt)}" else "—", ElectricPurple, Modifier.weight(1f))
-          QuickStatChip("Locked", if (acc.connected) "$${"%.2f".format(acc.lockedMarginUsdt)}" else "—", WarningAmber, Modifier.weight(1f))
+          QuickStatChip(strings.equityLabel, if (acc.connected) "$${"%.2f".format(acc.equityUsdt)}" else "—", CyanGlow, Modifier.weight(1f), onHero = true)
+          QuickStatChip(strings.allocatedLabel, if (acc.connected) "$${"%.2f".format(acc.allocatedMarginUsdt)}" else "—", ElectricPurple, Modifier.weight(1f), onHero = true)
+          QuickStatChip(strings.lockedLabel, if (acc.connected) "$${"%.2f".format(acc.lockedMarginUsdt)}" else "—", WarningAmber, Modifier.weight(1f), onHero = true)
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          QuickStatChip("Win Rate", "${"%.1f".format(state.stats.winRatePct)}%", if (state.stats.winRatePct >= 50.0) ProfitEmerald else TextPrimary, Modifier.weight(1f))
-          QuickStatChip("Active", if (state.activePosition != null) "1/1 OPEN" else "0/1", if (state.activePosition != null) WarningAmber else CyanGlow, Modifier.weight(1f))
+          QuickStatChip(strings.winRateLabel, "${"%.1f".format(state.stats.winRatePct)}%", if (state.stats.winRatePct >= 50.0) OnHeroGold else OnHeroText, Modifier.weight(1f), onHero = true)
+          QuickStatChip(strings.activeWordLabel, if (state.activePosition != null) "1/1" else "0/1", if (state.activePosition != null) OnHeroGold else OnHeroText, Modifier.weight(1f), onHero = true)
           QuickStatChip(
-            "Net Realized",
+            strings.netRealizedLabel,
             "${if (state.stats.netProfitAfterFeesUsdt >= 0) "+" else ""}$${"%.2f".format(state.stats.netProfitAfterFeesUsdt)}",
-            if (state.stats.netProfitAfterFeesUsdt >= 0) ProfitEmerald else LossCrimson,
-            Modifier.weight(1f)
+            if (state.stats.netProfitAfterFeesUsdt >= 0) OnHeroGold else androidx.compose.ui.graphics.Color(0xFFFFB3BC),
+            Modifier.weight(1f),
+            onHero = true
           )
         }
       }
@@ -236,7 +265,7 @@ fun QuickTradingScreen(
             )
           }
           PremiumOutlinedButton(
-            text = "Open Binance Connection",
+            text = strings.openBinanceConnectionLabel,
             onClick = onOpenBinanceConnection,
             accentColor = WarningAmber,
             modifier = Modifier.fillMaxWidth()
@@ -259,7 +288,7 @@ fun QuickTradingScreen(
             verticalAlignment = Alignment.CenterVertically
           ) {
             Text(state.bannerMessage.orEmpty(), style = MaterialTheme.typography.bodySmall, color = TextPrimary, modifier = Modifier.weight(1f))
-            Text("Dismiss", style = MaterialTheme.typography.labelSmall, color = CyanGlow)
+            Text(strings.dismissLabel, style = MaterialTheme.typography.labelMedium, color = CyanGlow, fontWeight = FontWeight.Bold, maxLines = 1)
           }
         }
       }
@@ -269,10 +298,10 @@ fun QuickTradingScreen(
     item {
       SegmentedTabRow(
         options = listOf(
-          "trade" to "Trade",
-          "history" to "History (${state.history.size})",
-          "audit" to "Audit Log",
-          "settings" to "Risk"
+          "trade" to strings.tradeTabLabel,
+          "history" to "${strings.historyLabel} (${state.history.size})",
+          "audit" to strings.auditLogLabel,
+          "settings" to strings.riskTabLabel
         ),
         selectedKey = selectedTab,
         onSelect = { selectedTab = it },
@@ -296,7 +325,7 @@ fun QuickTradingScreen(
               val chg = state.liveChangePct[pair] ?: 0.0
               Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = if (selected) ElectricPurple.copy(alpha = 0.22f) else DarkNavySurface,
+                color = if (selected) ElectricPurple else DarkNavySurface,
                 border = BorderStroke(1.dp, if (selected) ElectricPurple else CardBorderNavy),
                 modifier = Modifier
                   .heightIn(min = 48.dp)
@@ -305,10 +334,16 @@ fun QuickTradingScreen(
                   .testTag("quick_pair_$pair")
               ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                  Text(pair.removeSuffix("USDT") + "/USDT", style = MaterialTheme.typography.labelMedium, color = if (selected) TextPrimary else TextSecondary, fontWeight = FontWeight.Bold)
+                  LtrContent {
+                    Text(pair.removeSuffix("USDT") + "/USDT", style = MaterialTheme.typography.labelMedium, color = if (selected) OnHeroText else TextSecondary, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                  }
                   Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(if (px > 0.0) formatCryptoPrice(px) else "--", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                    Text("${if (chg >= 0) "+" else ""}${"%.1f".format(chg)}%", style = MaterialTheme.typography.labelSmall, color = if (chg >= 0) ProfitEmerald else LossCrimson)
+                    LtrContent {
+                      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(if (px > 0.0) formatCryptoPrice(px) else "--", style = MaterialTheme.typography.labelSmall, color = if (selected) OnHeroMuted else TextMuted, maxLines = 1, softWrap = false)
+                        Text("${if (chg >= 0) "+" else ""}${"%.1f".format(chg)}%", style = MaterialTheme.typography.labelSmall, color = if (selected) OnHeroGold else if (chg >= 0) ProfitEmerald else LossCrimson, maxLines = 1, softWrap = false)
+                      }
+                    }
                   }
                 }
               }
@@ -320,6 +355,7 @@ fun QuickTradingScreen(
         state.activePosition?.let { pos ->
           item {
             ActiveRealQuickPositionCard(
+              strings = strings,
               position = pos,
               livePrice = state.livePrices[pos.symbol] ?: pos.lastMarkPrice,
               nowMs = state.nowMs,
@@ -334,11 +370,11 @@ fun QuickTradingScreen(
           TerminalCard(containerColor = DarkNavySurface, borderColor = CardBorderNavy, padding = 12.dp) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
               Column {
-                Text("$symbol • 1m Live Chart", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
-                Text("Real Binance USD-M Futures • ${state.config.leverage}x Isolated", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                Text("${ltrIsolate(symbol)} • ${strings.liveChartSuffix}", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(strings.realFuturesIsolatedLabel.replace("{lev}", state.config.leverage.toString()), style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 2)
               }
               Column(horizontalAlignment = Alignment.End) {
-                PriceFlashText(price = livePrice, formatted = if (livePrice > 0.0) formatCryptoPrice(livePrice) else "Loading...", style = MaterialTheme.typography.titleLarge)
+                PriceFlashText(price = livePrice, formatted = if (livePrice > 0.0) formatCryptoPrice(livePrice) else strings.loadingLabel, style = MaterialTheme.typography.titleLarge)
                 Text("${if (changePct >= 0) "+" else ""}${"%.2f".format(changePct)}% (24h)", style = MaterialTheme.typography.labelSmall, color = if (changePct >= 0) ProfitEmerald else LossCrimson, fontWeight = FontWeight.SemiBold)
               }
             }
@@ -363,30 +399,47 @@ fun QuickTradingScreen(
             else -> WarningAmber
           }
           val dirText = when (sig?.direction) {
-            QuickDirection.UP -> "UP (LONG)"
-            QuickDirection.DOWN -> "DOWN (SHORT)"
-            else -> "NEUTRAL"
+            QuickDirection.UP -> strings.upLongLabel
+            QuickDirection.DOWN -> strings.downShortLabel
+            else -> strings.neutralLabel
           }
           TerminalCard(containerColor = ObsidianSurface, borderColor = dirColor.copy(alpha = 0.5f), padding = 14.dp) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
               Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = "AI Direction", tint = CyanGlow, modifier = Modifier.size(20.dp))
-                Text("AI Market Direction", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+                Icon(Icons.Default.AutoAwesome, contentDescription = strings.aiDirectionTitle, tint = CyanGlow, modifier = Modifier.size(20.dp))
+                Text(strings.aiDirectionTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2, modifier = Modifier.weight(1f))
               }
-              StatusPill(sig?.let { "$dirText ${it.confidence}%" } ?: "ANALYZING", dirColor)
+              StatusChip(sig?.let { "$dirText ${ltrIsolate(it.confidence.toString() + "%")}" } ?: strings.analyzingLabel, dirColor)
             }
             if (sig != null) {
-              LinearProgressIndicator(
-                progress = { (sig.confidence / 100f).coerceIn(0f, 1f) },
-                color = dirColor,
-                trackColor = ElevatedNavySurface,
-                modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(999.dp))
-              )
-              Text(sig.rationale, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                ConfidenceRing(
+                  fraction = (sig.confidence / 100f).coerceIn(0f, 1f),
+                  color = dirColor,
+                  caption = strings.confidenceLabel
+                )
+                Column(
+                  modifier = Modifier.weight(1f),
+                  verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                  RiskMeter(
+                    fraction = (sig.confidence / 100f).coerceIn(0f, 1f),
+                    label = strings.confidenceLabel,
+                    valueLabel = sig.confidence.toString() + "%",
+                    lowColor = dirColor,
+                    highColor = dirColor
+                  )
+                  Text(sig.rationale, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+              }
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuickStatChip("RSI 14", "%.1f".format(sig.rsi14), CyanGlow, Modifier.weight(1f))
                 QuickStatChip("EMA", sig.emaTrend, ElectricPurple, Modifier.weight(1f))
-                QuickStatChip("Vol", "${"%.1f".format(sig.volumeRatio)}x", TextPrimary, Modifier.weight(1f))
+                QuickStatChip(strings.volumeWordLabel, "${"%.1f".format(sig.volumeRatio)}x", TextPrimary, Modifier.weight(1f))
               }
             }
           }
@@ -395,13 +448,13 @@ fun QuickTradingScreen(
         // Execution Ticket
         item {
           TerminalCard(containerColor = DarkNavySurface, borderColor = ElectricPurple.copy(alpha = 0.5f), padding = 14.dp) {
-            Text("Timed Duration (Auto-Close on Expiry)", style = MaterialTheme.typography.labelMedium, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+            Text(strings.timedDurationLabel, style = MaterialTheme.typography.labelMedium, color = TextSecondary, fontWeight = FontWeight.SemiBold, maxLines = 2)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               QuickTradeDuration.entries.forEach { dur ->
                 val selected = state.config.defaultDuration == dur
                 Surface(
                   shape = RoundedCornerShape(12.dp),
-                  color = if (selected) CyanGlow.copy(alpha = 0.2f) else ObsidianSurface,
+                  color = if (selected) CyanGlow else ObsidianSurface,
                   border = BorderStroke(1.dp, if (selected) CyanGlow else CardBorderNavy),
                   modifier = Modifier
                     .weight(1f)
@@ -411,9 +464,9 @@ fun QuickTradingScreen(
                     .testTag("quick_duration_${dur.label}")
                 ) {
                   Row(modifier = Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Schedule, contentDescription = null, tint = if (selected) CyanGlow else TextMuted, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Schedule, contentDescription = null, tint = if (selected) OnHeroText else TextMuted, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("${dur.minutes} min", color = if (selected) TextPrimary else TextSecondary, fontWeight = FontWeight.Bold)
+                    Text("${dur.minutes} ${strings.minutesSuffix}", color = if (selected) OnHeroText else TextSecondary, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                   }
                 }
               }
@@ -423,7 +476,7 @@ fun QuickTradingScreen(
               mutableStateOf(if (state.config.defaultAmountUsdt % 1.0 == 0.0) state.config.defaultAmountUsdt.toInt().toString() else "%.2f".format(state.config.defaultAmountUsdt))
             }
             PremiumTextField(
-              label = "Order Notional (USDT • Real Funds)",
+              label = strings.orderNotionalRealLabel,
               value = amtInput,
               onValueChange = { txt ->
                 amtInput = txt
@@ -436,13 +489,15 @@ fun QuickTradingScreen(
             val effectiveNotional = QuickTradingEngine.effectiveNotionalUsdt(state.config.defaultAmountUsdt)
             val estMargin = effectiveNotional / state.config.leverage.coerceAtLeast(1) + effectiveNotional * 0.001
             MetricKeyValueRow(
-              label = "Est. Margin+Fees (${state.config.leverage}x Isolated, $${"%.2f".format(effectiveNotional)} notional)",
+              label = strings.estMarginFeesLabel
+                .replace("{lev}", state.config.leverage.toString())
+                .replace("{notional}", "%.2f".format(effectiveNotional)),
               value = "$${"%.2f".format(estMargin)} USDT",
               valueColor = if (acc.connected && estMargin <= acc.availableUsdt) ProfitEmerald else WarningAmber
             )
             if (state.config.defaultAmountUsdt < QuickTradingEngine.TYPICAL_MIN_NOTIONAL_USDT) {
               Text(
-                text = "Small-balance mode: amounts from $1 are accepted; the order executes at the Binance minimum notional (~$5) when margin+fees fit your balance.",
+                text = strings.smallBalanceNote,
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted
               )
@@ -452,24 +507,24 @@ fun QuickTradingScreen(
               Button(
                 onClick = { viewModel.placeQuickTrade(QuickDirection.UP) },
                 enabled = !state.isSubmittingOrder && state.activePosition == null,
-                modifier = Modifier.weight(1f).height(54.dp).testTag("quick_trade_up_btn"),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = ProfitEmerald, contentColor = DeepBlack)
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("quick_trade_up_btn"),
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = ProfitEmerald, contentColor = OnHeroText)
               ) {
-                Icon(Icons.Default.ArrowUpward, contentDescription = "UP LONG", modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.ArrowUpward, contentDescription = strings.upLongLabel, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(if (state.isSubmittingOrder) "Sending..." else "UP • LONG", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                Text(if (state.isSubmittingOrder) strings.sendingLabel else strings.upLongLabel, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
               }
               Button(
                 onClick = { viewModel.placeQuickTrade(QuickDirection.DOWN) },
                 enabled = !state.isSubmittingOrder && state.activePosition == null,
-                modifier = Modifier.weight(1f).height(54.dp).testTag("quick_trade_down_btn"),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = LossCrimson, contentColor = TextPrimary)
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("quick_trade_down_btn"),
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = LossCrimson, contentColor = OnHeroText)
               ) {
-                Icon(Icons.Default.ArrowDownward, contentDescription = "DOWN SHORT", modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.ArrowDownward, contentDescription = strings.downShortLabel, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(if (state.isSubmittingOrder) "Sending..." else "DOWN • SHORT", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                Text(if (state.isSubmittingOrder) strings.sendingLabel else strings.downShortLabel, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
               }
             }
 
@@ -485,8 +540,8 @@ fun QuickTradingScreen(
                 verticalAlignment = Alignment.CenterVertically
               ) {
                 Column(modifier = Modifier.weight(1f)) {
-                  Text("AI Auto Trading (REAL MAINNET)", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
-                  Text("Enters when conf ≥ ${state.config.minAutoConfidence}% • Max 1 open position", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                  Text(strings.aiAutoTradingTitle, style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2)
+                  Text(strings.autoEntryNote.replace("{conf}", state.config.minAutoConfidence.toString()), style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 2)
                 }
                 Switch(
                   checked = state.config.autoTradeEnabled,
@@ -502,17 +557,17 @@ fun QuickTradingScreen(
       "history" -> {
         item {
           TerminalCard(containerColor = DarkNavySurface, borderColor = CardBorderNavy, padding = 14.dp) {
-            SectionHeaderRow("Realized Statistics", "Actual completed Binance Mainnet trades only")
+            SectionHeaderRow(strings.realizedStatsTitle, strings.realizedStatsSub)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              QuickStatChip("Total", "${state.stats.totalTrades}", TextPrimary, Modifier.weight(1f))
+              QuickStatChip(strings.totalWordLabel, "${state.stats.totalTrades}", TextPrimary, Modifier.weight(1f))
               QuickStatChip("W / L", "${state.stats.winningTrades}/${state.stats.losingTrades}", CyanGlow, Modifier.weight(1f))
-              QuickStatChip("Win Rate", "${"%.1f".format(state.stats.winRatePct)}%", ProfitEmerald, Modifier.weight(1f))
+              QuickStatChip(strings.winRateLabel, "${"%.1f".format(state.stats.winRatePct)}%", ProfitEmerald, Modifier.weight(1f))
             }
-            MetricKeyValueRow("Total Realized Profit", "+$${"%.2f".format(state.stats.totalRealizedProfitUsdt)}", ProfitEmerald)
-            MetricKeyValueRow("Total Realized Loss", "-$${"%.2f".format(state.stats.totalRealizedLossUsdt)}", LossCrimson)
-            MetricKeyValueRow("Total Trading Fees", "$${"%.4f".format(state.stats.totalFeesUsdt)}", WarningAmber)
+            MetricKeyValueRow(strings.totalRealizedProfitLabel, "+$${"%.2f".format(state.stats.totalRealizedProfitUsdt)}", ProfitEmerald)
+            MetricKeyValueRow(strings.totalRealizedLossLabel, "-$${"%.2f".format(state.stats.totalRealizedLossUsdt)}", LossCrimson)
+            MetricKeyValueRow(strings.totalFeesLabel, "$${"%.4f".format(state.stats.totalFeesUsdt)}", WarningAmber)
             MetricKeyValueRow(
-              "Net Profit After Fees",
+              strings.netProfitAfterFeesLabel,
               "${if (state.stats.netProfitAfterFeesUsdt >= 0) "+" else ""}$${"%.2f".format(state.stats.netProfitAfterFeesUsdt)}",
               if (state.stats.netProfitAfterFeesUsdt >= 0) ProfitEmerald else LossCrimson
             )
@@ -521,14 +576,14 @@ fun QuickTradingScreen(
         if (state.history.isEmpty()) {
           item {
             EmptyStatePanel(
-              title = "No Completed Real Trades Yet",
-              subtitle = "Only verified closed Binance Mainnet trades appear here with exact entry/exit prices, fees, and order IDs.",
+              title = strings.noRealTradesTitle,
+              subtitle = strings.noRealTradesSub,
               icon = Icons.Default.History
             )
           }
         } else {
           items(state.history, key = { it.id }) { trade ->
-            QuickClosedTradeCard(trade)
+            QuickClosedTradeCard(strings, trade)
           }
         }
       }
@@ -537,8 +592,8 @@ fun QuickTradingScreen(
         if (state.auditLog.isEmpty()) {
           item {
             EmptyStatePanel(
-              title = "Audit Log Empty",
-              subtitle = "Every order open, rejection, sync close, and risk update is recorded immutably on the backend."
+              title = strings.auditEmptyTitle,
+              subtitle = strings.auditEmptySub
             )
           }
         } else {
@@ -551,6 +606,7 @@ fun QuickTradingScreen(
       "settings" -> {
         item {
           QuickRiskSettingsCard(
+            strings = strings,
             config = state.config,
             onSave = { amt, lev, minC, maxT, maxD, cool, notif ->
               viewModel.updateSettings(amt, lev, minC, maxT, maxD, cool, notif)
@@ -566,6 +622,7 @@ fun QuickTradingScreen(
 
 @Composable
 private fun ActiveRealQuickPositionCard(
+  strings: AppStrings,
   position: ModulePositionDto,
   livePrice: Double,
   nowMs: Long,
@@ -593,11 +650,11 @@ private fun ActiveRealQuickPositionCard(
       trackColor = ElevatedNavySurface,
       modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp))
     )
-    MetricKeyValueRow("Entry → Live Mark", "${formatCryptoPrice(position.entryPrice)} → ${formatCryptoPrice(livePrice)}")
-    MetricKeyValueRow("Unrealized PnL (Est.)", "${if (pnl >= 0) "+" else ""}$${"%.2f".format(pnl)}", accent)
-    MetricKeyValueRow("Binance Order ID", "#${position.openOrderId}", TextSecondary)
+    MetricKeyValueRow(strings.entryToLiveMarkLabel, "${formatCryptoPrice(position.entryPrice)} → ${formatCryptoPrice(livePrice)}")
+    MetricKeyValueRow(strings.unrealizedPnlEstLabel, "${if (pnl >= 0) "+" else ""}$${"%.2f".format(pnl)}", accent)
+    MetricKeyValueRow(strings.binanceOrderIdLabel, "#${position.openOrderId}", TextSecondary)
     PremiumOutlinedButton(
-      text = if (isClosing) "Closing on Binance..." else "Close Position Now",
+      text = if (isClosing) strings.closingOnBinanceLabel else strings.closePositionNowLabel,
       onClick = onClose,
       isLoading = isClosing,
       accentColor = LossCrimson,
@@ -608,7 +665,7 @@ private fun ActiveRealQuickPositionCard(
 }
 
 @Composable
-private fun QuickClosedTradeCard(t: ModuleClosedTradeDto) {
+private fun QuickClosedTradeCard(strings: AppStrings, t: ModuleClosedTradeDto) {
   val color = when (t.result) {
     "WIN" -> ProfitEmerald
     "LOSS" -> LossCrimson
@@ -624,13 +681,13 @@ private fun QuickClosedTradeCard(t: ModuleClosedTradeDto) {
       }
       Text("${if (t.netRealizedPnlUsdt >= 0) "+" else ""}$${"%.2f".format(t.netRealizedPnlUsdt)}", color = color, fontWeight = FontWeight.ExtraBold)
     }
-    MetricKeyValueRow("Entry → Exit", "${formatCryptoPrice(t.entryPrice)} → ${formatCryptoPrice(t.exitPrice)}")
-    MetricKeyValueRow("Invested / Qty", "$${"%.2f".format(t.investedAmountUsdt)} / ${"%.4f".format(t.quantity)}")
-    MetricKeyValueRow("Gross PnL / Fees (${t.feeSource})", "${if (t.grossPnlUsdt >= 0) "+" else ""}$${"%.2f".format(t.grossPnlUsdt)} / -$${"%.4f".format(t.tradingFeesUsdt)}", TextSecondary)
-    MetricKeyValueRow("ROE / Duration", "${if (t.pnlPct >= 0) "+" else ""}${"%.1f".format(t.pnlPct)}% • ${t.durationMs / 1000L}s")
-    Text("Open: ${fmt.format(Date(t.openedAtMs))} • Close: ${fmt.format(Date(t.closedAtMs))}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-    Text("Entry Reason: ${t.aiEntryReason}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-    Text("Exit Reason: ${t.exitReason} • Open #${t.openOrderId} • Close #${t.closeOrderId}", style = MaterialTheme.typography.labelSmall, color = CyanGlow)
+    MetricKeyValueRow(strings.entryToExitLabel, "${formatCryptoPrice(t.entryPrice)} → ${formatCryptoPrice(t.exitPrice)}")
+    MetricKeyValueRow(strings.investedQtyLabel, "$${"%.2f".format(t.investedAmountUsdt)} / ${"%.4f".format(t.quantity)}")
+    MetricKeyValueRow("${strings.grossPnlFeesLabel} (${ltrIsolate(t.feeSource)})", "${if (t.grossPnlUsdt >= 0) "+" else ""}$${"%.2f".format(t.grossPnlUsdt)} / -$${"%.4f".format(t.tradingFeesUsdt)}", TextSecondary)
+    MetricKeyValueRow(strings.roeDurationLabel, "${if (t.pnlPct >= 0) "+" else ""}${"%.1f".format(t.pnlPct)}% • ${t.durationMs / 1000L}s")
+    Text("${strings.openWordLabel}: ${ltrIsolate(fmt.format(Date(t.openedAtMs)))} • ${strings.closeWordLabel}: ${ltrIsolate(fmt.format(Date(t.closedAtMs)))}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+    Text("${strings.entryReasonLabel}: ${t.aiEntryReason}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+    Text("${strings.exitReasonLabel}: ${t.exitReason} • ${strings.openWordLabel} #${t.openOrderId} • ${strings.closeWordLabel} #${t.closeOrderId}", style = MaterialTheme.typography.labelSmall, color = CyanGlow)
   }
 }
 
@@ -649,6 +706,7 @@ private fun QuickAuditRow(entry: ModuleAuditEntryDto) {
 
 @Composable
 private fun QuickRiskSettingsCard(
+  strings: AppStrings,
   config: QuickTradingConfig,
   onSave: (Double, Int, Int, Double, Double, Int, Boolean) -> Unit
 ) {
@@ -665,34 +723,77 @@ private fun QuickRiskSettingsCard(
   TerminalCard(containerColor = DarkNavySurface, borderColor = ElectricPurple.copy(alpha = 0.5f), padding = 14.dp) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       Icon(Icons.Default.Tune, contentDescription = null, tint = ElectricPurple)
-      Text("Real-Money Risk Controls", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+      Text(strings.riskControlsTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2, modifier = Modifier.weight(1f))
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      PremiumTextField("Default Amount ($)", amt, { amt = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-      PremiumTextField("Leverage (x)", lev, { lev = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+      PremiumTextField(strings.defaultAmountLabel, amt, { amt = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+      PremiumTextField(strings.leverageXLabel, lev, { lev = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
     }
     Text(
-      text = "Default Amount accepts $1 and up. Below the Binance minimum (~$5 notional) the order is raised to that minimum when margin+fees fit your balance — e.g. $4.50 at 5x needs about $1.01 margin+fees.",
+      text = strings.riskControlsNote,
       style = MaterialTheme.typography.labelSmall,
       color = TextMuted
     )
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      PremiumTextField("Max Trade ($)", maxTrade, { maxTrade = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-      PremiumTextField("Max Daily Loss ($)", maxDaily, { maxDaily = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+    // Leverage slider (mirrors correctly in RTL; value stays LTR)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(strings.leverageLabel, style = MaterialTheme.typography.labelMedium, color = TextSecondary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        LtrContent {
+          Text((lev.toIntOrNull() ?: config.leverage).toString() + "x", style = MaterialTheme.typography.labelMedium, color = ElectricPurple, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+      }
+      Slider(
+        value = (lev.toFloatOrNull() ?: config.leverage.toFloat()).coerceIn(1f, 20f),
+        onValueChange = { lev = it.toInt().coerceIn(1, 20).toString() },
+        valueRange = 1f..20f,
+        steps = 18,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("quick_leverage_slider")
+      )
+      RiskMeter(
+        fraction = ((lev.toFloatOrNull() ?: config.leverage.toFloat()) / 20f).coerceIn(0f, 1f),
+        label = strings.riskLabel,
+        valueLabel = (lev.toIntOrNull() ?: config.leverage).toString() + "x / 20x"
+      )
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      PremiumTextField("Auto Min Conf (%)", minConf, { minConf = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-      PremiumTextField("Cooldown (sec)", cool, { cool = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+      PremiumTextField(strings.maxTradeLabel, maxTrade, { maxTrade = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+      PremiumTextField(strings.maxDailyLossUsdLabel, maxDaily, { maxDaily = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+    }
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      PremiumTextField(strings.autoMinConfLabel, minConf, { minConf = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+      PremiumTextField(strings.cooldownSecLabel, cool, { cool = it }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(strings.confidenceLabel, style = MaterialTheme.typography.labelMedium, color = TextSecondary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        LtrContent {
+          Text((minConf.toIntOrNull() ?: config.minAutoConfidence).toString() + "%", style = MaterialTheme.typography.labelMedium, color = ElectricPurple, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+      }
+      Slider(
+        value = (minConf.toFloatOrNull() ?: config.minAutoConfidence.toFloat()).coerceIn(0f, 100f),
+        onValueChange = { minConf = it.toInt().coerceIn(0, 100).toString() },
+        valueRange = 0f..100f,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("quick_confidence_slider")
+      )
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
         Icon(Icons.Default.Shield, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(18.dp))
-        Text("Instant Push Notifications", color = TextPrimary)
+        Text(strings.instantNotificationsLabel, color = TextPrimary, maxLines = 2, modifier = Modifier.weight(1f))
       }
       Switch(checked = notif, onCheckedChange = { notif = it })
     }
     PremiumButton(
-      text = "Save & Sync Risk Controls",
+      text = strings.saveRiskControlsLabel,
       onClick = {
         onSave(
           amt.toDoubleOrNull() ?: config.defaultAmountUsdt,
@@ -711,16 +812,37 @@ private fun QuickRiskSettingsCard(
 }
 
 @Composable
-private fun QuickStatChip(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
+private fun QuickStatChip(
+  label: String,
+  value: String,
+  color: Color,
+  modifier: Modifier = Modifier,
+  onHero: Boolean = false
+) {
   Column(
     modifier = modifier
-      .clip(RoundedCornerShape(12.dp))
-      .background(ObsidianSurface)
-      .border(1.dp, CardBorderNavy, RoundedCornerShape(12.dp))
-      .padding(horizontal = 10.dp, vertical = 8.dp)
+      .clip(RoundedCornerShape(16.dp))
+      .background(
+        if (onHero) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.14f) else ObsidianSurface
+      )
+      .border(
+        1.dp,
+        if (onHero) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f) else CardBorderNavy,
+        RoundedCornerShape(16.dp)
+      )
+      .padding(horizontal = 10.dp, vertical = 9.dp),
+    verticalArrangement = Arrangement.spacedBy(2.dp)
   ) {
-    Text(label, style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    Text(value, style = MaterialTheme.typography.labelLarge, color = color, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(
+      label,
+      style = MaterialTheme.typography.labelSmall,
+      color = if (onHero) OnHeroMuted else TextMuted,
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis
+    )
+    LtrContent {
+      Text(value, style = MaterialTheme.typography.labelLarge, color = color, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
   }
 }
 

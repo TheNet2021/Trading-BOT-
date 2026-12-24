@@ -135,6 +135,35 @@ object DashboardWidgetIds {
 
 class AppPreferencesStore(context: Context) {
   private val appContext = context.applicationContext
+
+  /** Application context, for collaborators that need system services. */
+  fun applicationContext(): Context = appContext
+
+  /**
+   * Mirror the selected language into plain SharedPreferences
+   * ("nemotrade_ui_prefs" / "language") so synchronous readers such as the
+   * trade-notification dispatcher and the UI layer always agree with
+   * DataStore. Arabic is the default when nothing was ever chosen.
+   */
+  private fun mirrorLanguageToUiPrefs(language: String) {
+    runCatching {
+      appContext.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(UI_PREFS_LANGUAGE_KEY, if (language == "ar") "ar" else "en")
+        .apply()
+    }
+  }
+
+  private fun mirroredLanguage(): String? = runCatching {
+    appContext.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(UI_PREFS_LANGUAGE_KEY, null)
+  }.getOrNull()
+
+  companion object {
+    const val UI_PREFS_NAME = "nemotrade_ui_prefs"
+    const val UI_PREFS_LANGUAGE_KEY = "language"
+    const val DEFAULT_LANGUAGE = "ar"
+  }
   private val keyLanguage = stringPreferencesKey("language")
   private val keyBackendUrl = stringPreferencesKey("backend_url")
   private val keyWorkerToken = stringPreferencesKey("worker_access_token")
@@ -151,7 +180,17 @@ class AppPreferencesStore(context: Context) {
   private val keyWidgetOrder = stringPreferencesKey("dashboard_widget_order")
   private val keyHiddenWidgets = stringPreferencesKey("dashboard_hidden_widgets")
 
-  val languageFlow: Flow<String> = appContext.dataStore.data.map { it[keyLanguage] ?: "en" }
+  val languageFlow: Flow<String> = appContext.dataStore.data.map { prefs ->
+    // Arabic is the default; a mirrored choice (written by the UI layer
+    // before DataStore existed for this install) wins over the default.
+    // A stored DataStore choice is mirrored back so synchronous readers
+    // (notifications) never disagree with the UI after an app update.
+    val stored = prefs[keyLanguage]
+    if (stored != null && mirroredLanguage() != stored) {
+      mirrorLanguageToUiPrefs(stored)
+    }
+    stored ?: mirroredLanguage() ?: DEFAULT_LANGUAGE
+  }
   val backendUrlFlow: Flow<String> = appContext.dataStore.data.map { it[keyBackendUrl] ?: "" }
   val workerTokenFlow: Flow<String> = appContext.dataStore.data.map { it[keyWorkerToken] ?: "" }
   val capitalResetMigratedFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyCapitalResetMigrated] ?: false }
@@ -186,7 +225,9 @@ class AppPreferencesStore(context: Context) {
   }
 
   suspend fun setLanguage(language: String) {
-    appContext.dataStore.edit { it[keyLanguage] = if (language == "ar") "ar" else "en" }
+    val normalized = if (language == "ar") "ar" else "en"
+    mirrorLanguageToUiPrefs(normalized)
+    appContext.dataStore.edit { it[keyLanguage] = normalized }
   }
 
   suspend fun setBackendUrl(url: String) {

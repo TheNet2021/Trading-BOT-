@@ -7,6 +7,9 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.example.ui.navigation.AppRoot
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
@@ -57,12 +60,33 @@ fun configureAppCheck(context: Context, intent: Intent?) {
 }
 
 class MainActivity : ComponentActivity() {
+  // Destination requested by a trade notification tap (see
+  // TradeNotificationDispatcher.EXTRA_DESTINATION). Held as Compose state so
+  // both cold starts and onNewIntent deliveries navigate exactly once.
+  private var pendingNotificationDestination by mutableStateOf<String?>(null)
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     configureAppCheck(this, intent)
+    pendingNotificationDestination = intent?.getStringExtra(EXTRA_NOTIFICATION_DESTINATION)
     enableEdgeToEdge()
     setContent {
-      AppRoot()
+      AppRoot(
+        pendingNotificationDestination = pendingNotificationDestination,
+        onNotificationDestinationConsumed = { pendingNotificationDestination = null }
+      )
     }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    intent.getStringExtra(EXTRA_NOTIFICATION_DESTINATION)?.let {
+      pendingNotificationDestination = it
+    }
+  }
+
+  companion object {
+    const val EXTRA_NOTIFICATION_DESTINATION = "nemotrade_destination"
   }
 }

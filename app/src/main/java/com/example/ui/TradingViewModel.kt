@@ -100,6 +100,8 @@ import com.example.domain.TechnicalIndicators
 import com.example.domain.formatCryptoPrice
 import com.example.ui.notifications.TradeCloseSummary
 import com.example.ui.notifications.TradeNotificationDispatcher
+import com.example.ui.notifications.TradeNotificationKind
+import com.example.ui.notifications.TradeNotificationText
 import com.example.ui.notifications.TradeOpenSummary
 import com.google.firebase.Firebase
 import com.google.firebase.appcheck.FirebaseAppCheck
@@ -238,7 +240,7 @@ class TradingViewModel(
   val isWebSocketConnected: StateFlow<Boolean> = marketRepo.isWebSocketConnected
   val lastMarketSyncMs: StateFlow<Long> = marketRepo.liveStreamTickMs
 
-  val languageState = prefsStore.languageFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "en")
+  val languageState = prefsStore.languageFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "ar")
   val backendUrlState = prefsStore.backendUrlFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
   val workerTokenState = prefsStore.workerTokenFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
   val accentPresetState = prefsStore.accentPresetFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "CYBER_VIOLET")
@@ -457,7 +459,7 @@ class TradingViewModel(
   private val trackedLivePositions = mutableMapOf<String, TrackedLivePositionMeta>()
   private val recentlyClosedLiveKeys = mutableMapOf<String, Long>()
   private val recentlyOpenedLiveKeys = mutableMapOf<String, Long>()
-  @Volatile private var hasInitialLivePositionSync = false
+  @Volatile private var livePositionSnapshotLoaded = false
   private val lastKeepTrackingAdjustMs = mutableMapOf<String, Long>()
   private val ackedWorkerNotificationIds = mutableSetOf<String>()
 
@@ -965,7 +967,30 @@ class TradingViewModel(
       if (notif.id.isBlank() || !ackedWorkerNotificationIds.add(notif.id)) continue
       newIds.add(notif.id)
       val tc = notif.tradeClose
-      if (tc != null) {
+      val to = notif.tradeOpen
+      if (to != null) {
+        // Worker autonomous execution opened a position (possibly while
+        // the app was closed): announce it as a structured open.
+        orderCoordinator.notifyOrderOpened(
+          TradeOpenSummary(
+            symbol = to.symbol,
+            positionSide = to.positionSide,
+            leverage = to.leverage.coerceAtLeast(1),
+            mode = to.mode,
+            source = "AI",
+            entryPrice = to.entryPrice,
+            quantity = to.quantity,
+            stopLoss = to.stopLoss.takeIf { it > 0.0 },
+            takeProfit = to.takeProfit.takeIf { it > 0.0 },
+            orderId = to.orderId.takeIf { it.isNotBlank() },
+            stopLossVerified = to.stopLossVerified,
+            takeProfitVerified = to.takeProfitVerified,
+            eventKey = "worker|${notif.id}",
+            openedAtMs = notif.createdAtMs
+          )
+        )
+        emitLiveEvent("EXECUTED", notif.title.ifBlank { "Opened ${to.symbol}" }, notif.body, to.symbol, true)
+      } else if (tc != null) {
         closedTradeReceived = true
         val closeMode = tc.mode.uppercase().let { if (it in listOf("LIVE", "TESTNET", "PAPER")) it else "TESTNET" }
         val closeSide = if (tc.positionSide.equals("SHORT", ignoreCase = true)) "BUY" else "SELL"
@@ -1005,20 +1030,42 @@ class TradingViewModel(
             roePct = tc.roePct,
             totalFeesUsdt = tc.totalFeesUsdt,
             durationMs = tc.durationMs.coerceAtLeast(1000L),
-            closingReason = tc.closingReason
+            closingReason = tc.closingReason,
+            eventKey = "worker|${notif.id}",
+            closedAtMs = notif.createdAtMs
           )
         )
         emitLiveEvent("CLOSED", notif.title.ifBlank { "Closed ${tc.symbol}" }, notif.body, tc.symbol, tc.netPnlUsdt >= 0.0)
       } else {
         orderCoordinator.recordNotification(notif.category, notif.title, notif.body, notif.symbol)
-        if (notif.category.equals("ORDER", ignoreCase = true) && !notif.title.contains("SKIPPED", ignoreCase = true)) {
-          notificationDispatcher?.postGenericNotification(
-            idKey = notif.id,
-            title = notif.title,
-            body = notif.body,
-            notificationsEnabled = notificationsEnabledState.value,
-            highPriority = true
-          )
+        val kind = TradeNotificationText.classify(null, notif.category, notif.title)
+        when {
+          kind == TradeNotificationKind.PROTECTION -> {
+            // Worker keep-tracking adjusted SL/TP: localized title on the
+            // protection channel, backend detail as the body.
+            notificationDispatcher?.postClassifiedNotification(
+              eventKey = "worker|${notif.id}",
+              kind = kind,
+              symbol = notif.symbol,
+              detail = notif.body.ifBlank { notif.title },
+              notificationsEnabled = notificationsEnabledState.value,
+              destination = TradeNotificationDispatcher.DEST_POSITIONS,
+              highPriority = false
+            )
+          }
+          notif.category.equals("ORDER", ignoreCase = true) &&
+            !notif.title.contains("SKIPPED", ignoreCase = true) -> {
+            notificationDispatcher?.postGenericNotification(
+              idKey = notif.id,
+              title = notif.title,
+              body = notif.body,
+              notificationsEnabled = notificationsEnabledState.value,
+              highPriority = true,
+              kind = kind,
+              destination = TradeNotificationDispatcher.DEST_POSITIONS,
+              symbol = notif.symbol
+            )
+          }
         }
         emitLiveEvent(notif.category, notif.title, notif.body, notif.symbol, !notif.title.contains("SKIPPED", true))
       }
@@ -2376,8 +2423,53 @@ class TradingViewModel(
                 clientOrderId = OrderSafetyPolicy.resolveClientOrderId(null, null, if (red) "NMMCLS" else "NMMO")
               )
               val res = executeFuturesOrderWithFallback(api, req, cfg.tradingMode)
-              fetchBalancesInternal(false)
               val ord = res.order
+              if (red) {
+                // Reduce-only fill = a (partial or full) close: it must
+                // notify exactly like every other close path.
+                val closedSide = if (ord.side.equals("BUY", ignoreCase = true)) "SHORT" else "LONG"
+                val liveKey = "${ord.symbol}_$closedSide"
+                val tracked = trackedLivePositions[liveKey]
+                val exitPx = ord.avgFillPrice.takeIf { it > 0.0 } ?: ord.price
+                val closeQty = ord.executedQty.takeIf { it > 0.0 } ?: ord.origQty
+                val entryPx = tracked?.entryPrice?.takeIf { it > 0.0 } ?: exitPx
+                val isShort = closedSide == "SHORT"
+                val grossPnl = if (entryPx > 0.0 && exitPx > 0.0) {
+                  if (isShort) (entryPx - exitPx) * closeQty else (exitPx - entryPx) * closeQty
+                } else 0.0
+                val fees = ord.commissionTotal.takeIf { it > 0.0 }
+                  ?: ((entryPx + exitPx) * closeQty * 0.0004)
+                val netPnl = grossPnl - fees
+                val margin = (closeQty * entryPx / effLev.coerceAtLeast(1)).coerceAtLeast(0.01)
+                val remainingQty = (tracked?.quantity ?: closeQty) - closeQty
+                recentlyClosedLiveKeys[liveKey] = System.currentTimeMillis()
+                notificationDispatcher?.postTradeClosedNotification(
+                  TradeCloseSummary(
+                    symbol = ord.symbol,
+                    positionSide = closedSide,
+                    leverage = effLev,
+                    mode = res.environment,
+                    entryPrice = entryPx,
+                    exitPrice = exitPx,
+                    quantity = closeQty,
+                    netPnlUsdt = netPnl,
+                    roePct = netPnl / margin * 100.0,
+                    totalFeesUsdt = fees,
+                    durationMs = tracked?.let {
+                      (System.currentTimeMillis() - it.openedAtMs).coerceAtLeast(1000L)
+                    } ?: 1000L,
+                    closingReason = if (remainingQty > closeQty * 0.001) {
+                      "Partial Manual Close"
+                    } else {
+                      "Manual Live Futures Close"
+                    },
+                    orderId = ord.orderId,
+                    isPartial = remainingQty > closeQty * 0.001
+                  ),
+                  notificationsEnabledState.value
+                )
+              }
+              fetchBalancesInternal(false)
               if (!red) {
                 val openPosSide = if (ord.side.equals("SELL", ignoreCase = true)) "SHORT" else "LONG"
                 val liveKey = "${ord.symbol}_$openPosSide"
@@ -3394,12 +3486,62 @@ class TradingViewModel(
     }
   }
 
+  /**
+   * Persist tracked live positions so a close that happens while the app
+   * process is dead (SL/TP/liquidation/manual on Binance) is still
+   * discovered — and notified — on the next sync after relaunch.
+   */
+  private fun loadLivePositionSnapshotIfNeeded() {
+    if (livePositionSnapshotLoaded) return
+    livePositionSnapshotLoaded = true
+    val blob = notificationDispatcher?.loadLivePositionSnapshots().orEmpty()
+    if (blob.isBlank()) return
+    for (line in blob.lineSequence()) {
+      val f = line.split("|")
+      if (f.size < 15) continue
+      val meta = TrackedLivePositionMeta(
+        key = f[0],
+        symbol = f[1],
+        positionSide = f[2],
+        leverage = f[3].toIntOrNull() ?: 1,
+        mode = f[4],
+        openedAtMs = f[5].toLongOrNull() ?: System.currentTimeMillis(),
+        entryPrice = f[6].toDoubleOrNull() ?: 0.0,
+        lastMarkPrice = f[7].toDoubleOrNull() ?: 0.0,
+        quantity = f[8].toDoubleOrNull() ?: 0.0,
+        notionalUsdt = f[9].toDoubleOrNull() ?: 0.0,
+        initialMarginUsdt = f[10].toDoubleOrNull() ?: 0.01,
+        lastUnrealizedPnlUsdt = f[11].toDoubleOrNull() ?: 0.0,
+        liquidationPrice = f[12].toDoubleOrNull() ?: 0.0,
+        stopLoss = f[13].toDoubleOrNull() ?: 0.0,
+        takeProfit = f[14].toDoubleOrNull() ?: 0.0
+      )
+      if (meta.quantity > 0.0 && !trackedLivePositions.containsKey(meta.key)) {
+        trackedLivePositions[meta.key] = meta
+      }
+    }
+  }
+
+  private fun persistLivePositionSnapshot() {
+    val blob = trackedLivePositions.values.joinToString("\n") { m ->
+      listOf(
+        m.key, m.symbol, m.positionSide, m.leverage.toString(), m.mode,
+        m.openedAtMs.toString(), m.entryPrice.toString(), m.lastMarkPrice.toString(),
+        m.quantity.toString(), m.notionalUsdt.toString(), m.initialMarginUsdt.toString(),
+        m.lastUnrealizedPnlUsdt.toString(), m.liquidationPrice.toString(),
+        m.stopLoss.toString(), m.takeProfit.toString()
+      ).joinToString("|")
+    }
+    notificationDispatcher?.saveLivePositionSnapshots(blob)
+  }
+
   private suspend fun reconcileLivePositionsForNotifications(
     api: NemotradeBackendApi?,
     bearer: String?,
     appCheck: String?,
     futAcc: BinanceFuturesAccountResponse
   ) {
+    loadLivePositionSnapshotIfNeeded()
     val now = System.currentTimeMillis()
     recentlyClosedLiveKeys.entries.removeAll { now - it.value > 60_000L }
     recentlyOpenedLiveKeys.entries.removeAll { now - it.value > 60_000L }
@@ -3432,7 +3574,12 @@ class TradingViewModel(
         stopLoss = existing?.stopLoss ?: 0.0,
         takeProfit = existing?.takeProfit ?: 0.0
       )
-      if (hasInitialLivePositionSync && existing == null && !recentlyOpenedLiveKeys.containsKey(key)) {
+      // Notify newly discovered positions even on the very first sync
+      // after launch (the trade may have been opened by the backend or
+      // on Binance while the app was closed). The dispatcher's persistent
+      // dedupe prevents repeats across restarts and double-reporting a
+      // fill already announced by its local execution path.
+      if (existing == null && !recentlyOpenedLiveKeys.containsKey(key)) {
         recentlyOpenedLiveKeys[key] = now
         orderCoordinator.notifyOrderOpened(
           TradeOpenSummary(
@@ -3442,17 +3589,80 @@ class TradingViewModel(
             mode = envMode,
             source = "EXCHANGE",
             entryPrice = pos.entryPrice.takeIf { it > 0.0 } ?: pos.markPrice,
-            quantity = qty
+            quantity = qty,
+            stopLoss = trackedLivePositions[key]?.stopLoss?.takeIf { it > 0.0 },
+            takeProfit = trackedLivePositions[key]?.takeProfit?.takeIf { it > 0.0 }
           )
         )
+      } else if (
+        existing != null && existing.quantity > 0.0 &&
+        !recentlyClosedLiveKeys.containsKey(key) &&
+        !recentlyOpenedLiveKeys.containsKey(key)
+      ) {
+        val qtyDelta = qty - existing.quantity
+        val markPx = pos.markPrice.takeIf { it > 0.0 } ?: existing.lastMarkPrice
+        when {
+          qtyDelta > existing.quantity * 0.001 && qtyDelta * markPx > 0.5 -> {
+            orderCoordinator.notifyOrderOpened(
+              TradeOpenSummary(
+                symbol = pos.symbol,
+                positionSide = pos.positionSide,
+                leverage = lev,
+                mode = envMode,
+                source = "EXCHANGE",
+                entryPrice = pos.entryPrice.takeIf { it > 0.0 } ?: markPx,
+                quantity = qtyDelta,
+                eventKey = "reconcile|add|$key|${"%.6g".format(qty)}",
+                isAddition = true
+              )
+            )
+          }
+          qtyDelta < -existing.quantity * 0.001 && -qtyDelta * markPx > 0.5 -> {
+            val closedQty = -qtyDelta
+            val isShortPos = pos.positionSide.equals("SHORT", ignoreCase = true)
+            val grossPnl = if (existing.entryPrice > 0.0 && markPx > 0.0) {
+              if (isShortPos) (existing.entryPrice - markPx) * closedQty
+              else (markPx - existing.entryPrice) * closedQty
+            } else 0.0
+            val partialFees = (existing.entryPrice + markPx) * closedQty * 0.0004
+            val partialNet = grossPnl - partialFees
+            val partialMargin = (closedQty * existing.entryPrice / lev.coerceAtLeast(1))
+              .coerceAtLeast(0.01)
+            orderCoordinator.notifyTradeCloseSummary(
+              TradeCloseSummary(
+                symbol = pos.symbol,
+                positionSide = pos.positionSide,
+                leverage = lev,
+                mode = envMode,
+                entryPrice = existing.entryPrice,
+                exitPrice = markPx,
+                quantity = closedQty,
+                netPnlUsdt = partialNet,
+                roePct = partialNet / partialMargin * 100.0,
+                totalFeesUsdt = partialFees,
+                durationMs = (now - existing.openedAtMs).coerceAtLeast(1000L),
+                closingReason = "Partial Position Close",
+                eventKey = "reconcile|partial|$key|${"%.6g".format(qty)}",
+                isPartial = true
+              )
+            )
+          }
+        }
       }
     }
-    hasInitialLivePositionSync = true
 
     val localCreds = localCredsOrNull()
+    fun normalizeEnv(env: String): String =
+      if (env.equals("LIVE", true) || env.equals("MAINNET", true)) "MAINNET"
+      else env.uppercase()
+    val currentEnv = normalizeEnv(futAcc.environment.ifBlank { "TESTNET" })
     val closedMetas = trackedLivePositions.keys.filter { it !in activeKeys }
     for (closedKey in closedMetas) {
-      val meta = trackedLivePositions.remove(closedKey) ?: continue
+      val meta = trackedLivePositions[closedKey] ?: continue
+      // A snapshot from another environment (e.g. Testnet vs Mainnet) must
+      // not be mistaken for a close on this account; keep tracking it.
+      if (normalizeEnv(meta.mode) != currentEnv) continue
+      trackedLivePositions.remove(closedKey)
       if (recentlyClosedLiveKeys.containsKey(closedKey)) continue
       val recentTrades = runCatching {
         if (api != null && bearer != null) {
@@ -3510,23 +3720,30 @@ class TradingViewModel(
           status = "FILLED"
         )
       )
-      orderCoordinator.notifyTradeCloseSummary(
-        TradeCloseSummary(
-          symbol = meta.symbol,
-          positionSide = meta.positionSide,
-          leverage = meta.leverage,
-          mode = meta.mode,
-          entryPrice = meta.entryPrice,
-          exitPrice = exitPx,
-          quantity = meta.quantity,
-          netPnlUsdt = netPnl,
-          roePct = roePct,
-          totalFeesUsdt = totalFees,
-          durationMs = (now - meta.openedAtMs).coerceAtLeast(1000L),
-          closingReason = reason
-        )
+      val closeSummary = TradeCloseSummary(
+        symbol = meta.symbol,
+        positionSide = meta.positionSide,
+        leverage = meta.leverage,
+        mode = meta.mode,
+        entryPrice = meta.entryPrice,
+        exitPrice = exitPx,
+        quantity = meta.quantity,
+        netPnlUsdt = netPnl,
+        roePct = roePct,
+        totalFeesUsdt = totalFees,
+        durationMs = (now - meta.openedAtMs).coerceAtLeast(1000L),
+        closingReason = reason,
+        openedAtMs = meta.openedAtMs,
+        closedAtMs = now
       )
+      val alreadyNotified = notificationDispatcher?.isEventSeen(
+        TradeNotificationText.closeEventKeys(closeSummary)
+      ) ?: false
+      if (!alreadyNotified) {
+        orderCoordinator.notifyTradeCloseSummary(closeSummary)
+      }
     }
+    persistLivePositionSnapshot()
   }
 
   fun disconnectBinance() = viewModelScope.launch {
@@ -3798,7 +4015,7 @@ class TradingViewModel(
                 }
               }
               try {
-                directBinanceClient.placeFuturesOrder(
+                val emergencyRes = directBinanceClient.placeFuturesOrder(
                   localCreds.apiKey, localCreds.apiSecret, localCreds.environment,
                   BinanceSpotOrderRequest(
                     symbol = pos.symbol,
@@ -3815,6 +4032,36 @@ class TradingViewModel(
                   )
                 )
                 closedCount++
+                val emergencyQty = abs(pos.positionAmt)
+                val emergencyExit = emergencyRes.order.avgFillPrice.takeIf { it > 0.0 }
+                  ?: pos.markPrice.takeIf { it > 0.0 } ?: pos.entryPrice
+                val emergencyFees = emergencyRes.order.commissionTotal.takeIf { it > 0.0 }
+                  ?: ((pos.entryPrice + emergencyExit) * emergencyQty * 0.0004)
+                val emergencyNet = pos.unrealizedProfit - emergencyFees
+                val emergencyMargin = pos.isolatedMargin.takeIf { it > 0.0 }
+                  ?: (abs(pos.notional) / pos.leverage.coerceAtLeast(1))
+                recentlyClosedLiveKeys["${pos.symbol}_${pos.positionSide}"] =
+                  System.currentTimeMillis()
+                notificationDispatcher?.postTradeClosedNotification(
+                  TradeCloseSummary(
+                    symbol = pos.symbol,
+                    positionSide = pos.positionSide,
+                    leverage = pos.leverage.coerceAtLeast(1),
+                    mode = cfg.tradingMode,
+                    entryPrice = pos.entryPrice,
+                    exitPrice = emergencyExit,
+                    quantity = emergencyQty,
+                    netPnlUsdt = emergencyNet,
+                    roePct = if (emergencyMargin > 0.0) {
+                      emergencyNet / emergencyMargin * 100.0
+                    } else 0.0,
+                    totalFeesUsdt = emergencyFees,
+                    durationMs = 1000L,
+                    closingReason = "Emergency Stop Market Exit",
+                    orderId = emergencyRes.order.orderId.takeIf { it.isNotBlank() }
+                  ),
+                  notificationsEnabledState.value
+                )
               } catch (e: CancellationException) {
                 throw e
               } catch (e: Exception) {

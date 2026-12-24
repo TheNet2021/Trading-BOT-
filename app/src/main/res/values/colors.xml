@@ -1,10 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="purple_200">#FFBB86FC</color>
-    <color name="purple_500">#FF6200EE</color>
-    <color name="purple_700">#FF3700B3</color>
-    <color name="teal_200">#FF03DAC5</color>
-    <color name="teal_700">#FF018786</color>
-    <color name="black">#FF000000</color>
+    <!-- NEMOTRADE AI light identity: cream / deep emerald / gold -->
+    <color name="cream_background">#FFF7F5EE</color>
+    <color name="cream_inset">#FFF0EBDC</color>
+    <color name="card_white">#FFFFFFFF</color>
+    <color name="ink_green">#FF12271E</color>
+    <color name="emerald_primary">#FF0B6E4F</color>
+    <color name="emerald_deep">#FF064E38</color>
+    <color name="gold_accent">#FFC99A2E</color>
+    <color name="gold_light">#FFF5C86B</color>
+    <color name="profit_emerald">#FF0A7A44</color>
+    <color name="loss_crimson">#FFC6283C</color>
+    <!-- Legacy names kept so nothing referencing them breaks -->
+    <color name="purple_200">#FF2E8B6A</color>
+    <color name="purple_500">#FF0B6E4F</color>
+    <color name="purple_700">#FF064E38</color>
+    <color name="teal_200">#FF0F766E</color>
+    <color name="teal_700">#FF0A4A44</color>
+    <color name="black">#FF12271E</color>
     <color name="white">#FFFFFFFF</color>
 </resources>

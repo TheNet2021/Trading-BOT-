@@ -1,7 +1,6 @@
 package com.example.ui.screens.markets
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,7 +29,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,9 +41,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -54,29 +50,24 @@ import com.example.domain.ScannerCategory
 import com.example.domain.formatCryptoPrice
 import com.example.domain.formatSyncAgeLabel
 import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.LtrContent
+import com.example.ui.components.StatusChip
+import com.example.ui.components.ltrIsolate
 import com.example.ui.components.GlassCard
 import com.example.ui.components.LiveStreamPill
 import com.example.ui.components.PriceFlashText
 import com.example.ui.components.SegmentedTabRow
 import com.example.ui.components.PremiumOutlinedButton
-import com.example.ui.components.StatusPill
-import com.example.ui.components.TerminalCard
 import com.example.ui.theme.CardBorderNavy
-import com.example.ui.theme.DarkNavySurface
+import com.example.ui.theme.CreamBackground
+import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
-import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.GlassSurface
-import com.example.ui.theme.GlassSurfaceStrong
-import com.example.ui.theme.LocalNemotradeAccents
 import com.example.ui.theme.LossCrimson
-import com.example.ui.theme.MidnightNavy
-import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ProfitEmerald
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import com.example.ui.theme.WarningAmber
 import kotlinx.coroutines.delay
 
 @Composable
@@ -157,15 +148,7 @@ fun MarketsExplorerScreen(
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .background(
-        Brush.verticalGradient(
-          colors = listOf(
-            ObsidianSurface,
-            DarkNavySurface,
-            MidnightNavy
-          )
-        )
-      )
+.background(CreamBackground)
   ) {
       // Premium hero header
       GlassCard(
@@ -181,13 +164,14 @@ fun MarketsExplorerScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
           ) {
-            Column {
-              Text(strings.screenLiveMarkets, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+            Column(modifier = Modifier.weight(1f)) {
+              Text(strings.screenLiveMarkets, style = MaterialTheme.typography.headlineMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2)
               Spacer(modifier = Modifier.height(4.dp))
               Text(
-                "Binance USD-M Futures • $activeFeedHost (${combinedTickers.size} TRADING perpetuals)",
+                "Binance USD-M • ${ltrIsolate(activeFeedHost)} (${combinedTickers.size} ${strings.tradingPerpetualsLabel})",
                 style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary
+                color = TextSecondary,
+                maxLines = 2
               )
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -196,7 +180,7 @@ fun MarketsExplorerScreen(
                 onClick = onRefreshMarkets,
                 modifier = Modifier.size(48.dp).testTag("refresh_markets_button")
               ) {
-                Icon(Icons.Default.Refresh, contentDescription = "Refresh Markets", tint = ElectricBlue)
+                Icon(Icons.Default.Refresh, contentDescription = strings.refreshMarketsLabel, tint = ElectricBlue)
               }
             }
           }
@@ -231,10 +215,10 @@ fun MarketsExplorerScreen(
           value = searchQuery,
           onValueChange = { searchQuery = it },
           leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-          placeholder = { Text("Search all ${combinedTickers.size} pairs (BTC, TRX, HOME, SOL...)") },
+          placeholder = { Text(strings.searchPairsHint.replace("{count}", combinedTickers.size.toString()), maxLines = 1) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("markets_search_input"),
-          shape = RoundedCornerShape(14.dp)
+          shape = RoundedCornerShape(18.dp)
         )
       }
 
@@ -246,23 +230,23 @@ fun MarketsExplorerScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Text(
-            text = "AI Engine Scanner Sync:",
+            text = strings.scannerSyncLabel,
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary
           )
-          StatusPill(
-            text = "ACTIVE: ${ScannerCategory.label(selectedTab, strings.isArabic).uppercase()}",
+          StatusChip(
+            text = "${strings.activeLabel}: ${ScannerCategory.label(selectedTab, strings.isArabic)}",
             color = ProfitEmerald
           )
         }
         Spacer(modifier = Modifier.height(8.dp))
         SegmentedTabRow(
           options = listOf(
-            ScannerCategory.ALL to "All",
-            ScannerCategory.FAV to "Favorites",
-            ScannerCategory.GAINERS to "Gainers",
-            ScannerCategory.LOSERS to "Losers",
-            ScannerCategory.HOT to "Hot"
+            ScannerCategory.ALL to ScannerCategory.label(ScannerCategory.ALL, strings.isArabic),
+            ScannerCategory.FAV to ScannerCategory.label(ScannerCategory.FAV, strings.isArabic),
+            ScannerCategory.GAINERS to ScannerCategory.label(ScannerCategory.GAINERS, strings.isArabic),
+            ScannerCategory.LOSERS to ScannerCategory.label(ScannerCategory.LOSERS, strings.isArabic),
+            ScannerCategory.HOT to ScannerCategory.label(ScannerCategory.HOT, strings.isArabic)
           ),
           selectedKey = selectedTab,
           onSelect = { onSelectScannerCategory(it) }
@@ -283,20 +267,21 @@ fun MarketsExplorerScreen(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text("Sort:", style = MaterialTheme.typography.labelMedium, color = TextMuted)
-          listOf("VOL" to "24h Volume", "CHG" to "24h %", "PRICE" to "Last Price").forEach { (key, label) ->
+          Text(strings.sortLabel, style = MaterialTheme.typography.labelMedium, color = TextMuted, maxLines = 1)
+          listOf("VOL" to strings.volume24Label, "CHG" to strings.change24Label, "PRICE" to strings.lastPriceLabel).forEach { (key, label) ->
             FilterChip(
               selected = sortBy == key,
               onClick = { sortBy = key },
-              label = { Text(label) }
+              label = { Text(label, maxLines = 1) },
+              modifier = Modifier.heightIn(min = 48.dp)
             )
           }
           Spacer(Modifier.width(4.dp))
           FilterChip(
             selected = showAllMode,
             onClick = { showAllMode = !showAllMode },
-            label = { Text(if (showAllMode) "All (${filtered.size})" else "50 / Page") },
-            modifier = Modifier.testTag("markets_pagination_mode_chip")
+            label = { Text(if (showAllMode) "${strings.allPairsLabel} (${filtered.size})" else strings.perPageLabel, maxLines = 1) },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("markets_pagination_mode_chip")
           )
         }
       }
@@ -304,9 +289,9 @@ fun MarketsExplorerScreen(
       // Ticker list
       if (filtered.isEmpty()) {
         EmptyStatePanel(
-          title = "No matching Binance USD-M Futures pairs",
-          subtitle = "Adjust your search filter or refresh live market data.",
-          actionLabel = "Refresh Live Tickers",
+          title = strings.noMatchingPairsTitle,
+          subtitle = strings.noMatchingPairsSub,
+          actionLabel = strings.refreshTickersLabel,
           onAction = onRefreshMarkets,
           modifier = Modifier
             .fillMaxWidth()
@@ -320,13 +305,13 @@ fun MarketsExplorerScreen(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Text(
-            text = "Showing ${pageStartIndex + 1}–$rangeEnd of ${filtered.size} perpetuals",
+            text = strings.showingRangeLabel.replace("{from}", (pageStartIndex + 1).toString()).replace("{to}", rangeEnd.toString()).replace("{total}", filtered.size.toString()),
             style = MaterialTheme.typography.labelSmall,
             color = TextMuted
           )
           if (!showAllMode && totalPages > 1) {
             Text(
-              text = "Page $safePage / $totalPages",
+              text = strings.pageLabel.replace("{page}", safePage.toString()).replace("{pages}", totalPages.toString()),
               style = MaterialTheme.typography.labelSmall,
               color = ElectricBlue,
               fontWeight = FontWeight.SemiBold
@@ -359,7 +344,8 @@ fun MarketsExplorerScreen(
               Box(
                 modifier = Modifier
                   .fillMaxWidth()
-                  .padding(horizontal = 16.dp, vertical = 12.dp)
+                  .heightIn(min = 64.dp)
+                  .padding(horizontal = 12.dp, vertical = 10.dp)
                   .clickable { onOpenCoinDetail(ticker.symbol) }
                   .testTag("market_row_${ticker.symbol}"),
                 contentAlignment = Alignment.Center
@@ -374,32 +360,36 @@ fun MarketsExplorerScreen(
                   ) {
                     Icon(
                       imageVector = if (isFav) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                      contentDescription = "Favorite ${ticker.symbol}",
-                      tint = if (isFav) WarningAmber else TextMuted,
+                      contentDescription = "${strings.favoriteLabel} ${ticker.symbol}",
+                      tint = if (isFav) GoldAccent else TextMuted,
                       modifier = Modifier.size(20.dp)
                     )
                   }
-                  Column {
-                    Text(
-                      ticker.symbol,
-                      style = MaterialTheme.typography.titleMedium.copy(
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold
+                  Column(modifier = Modifier.weight(1f)) {
+                    LtrContent {
+                      Text(
+                        ticker.symbol,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                          color = TextPrimary,
+                          fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1,
+                        softWrap = false
                       )
-                    )
+                    }
                     Text(
-                      "Vol $volText • H ${formatCryptoPrice(ticker.highPrice)}",
+                      "${strings.volumeWordLabel} ${ltrIsolate(volText)} • H ${ltrIsolate(formatCryptoPrice(ticker.highPrice))}",
                       style = MaterialTheme.typography.labelSmall.copy(
                         color = TextMuted
-                      )
+                      ),
+                      maxLines = 1
                     )
                   }
-                  Spacer(modifier = Modifier.weight(1f))
                   Column(horizontalAlignment = Alignment.End) {
-                    val pxLabel = if (ticker.lastPrice > 0.0) formatCryptoPrice(ticker.lastPrice) else "LISTED"
+                    val pxLabel = if (ticker.lastPrice > 0.0) formatCryptoPrice(ticker.lastPrice) else strings.listedLabel
                     PriceFlashText(ticker.lastPrice, pxLabel, style = MaterialTheme.typography.titleMedium)
-                    StatusPill(
-                      text = "${if (isPos) "+" else ""}${"%.2f".format(ticker.priceChangePercent)}%",
+                    StatusChip(
+                      text = ltrIsolate("${if (isPos) "+" else ""}${"%.2f".format(ticker.priceChangePercent)}%"),
                       color = if (isPos) ProfitEmerald else LossCrimson
                     )
                   }
@@ -418,13 +408,13 @@ fun MarketsExplorerScreen(
             verticalAlignment = Alignment.CenterVertically
           ) {
             PremiumOutlinedButton(
-              text = "Prev Page",
+              text = strings.prevPageLabel,
               onClick = { if (safePage > 1) currentPage = safePage - 1 },
               enabled = safePage > 1,
               modifier = Modifier.weight(1f)
             )
             PremiumOutlinedButton(
-              text = "Next Page ($safePage/$totalPages)",
+              text = "${strings.nextPageLabel} ($safePage/$totalPages)",
               onClick = { if (safePage < totalPages) currentPage = safePage + 1 },
               enabled = safePage < totalPages,
               modifier = Modifier.weight(1f)

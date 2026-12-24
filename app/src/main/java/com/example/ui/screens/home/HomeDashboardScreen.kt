@@ -5,11 +5,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,21 +18,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ShowChart
-import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.DashboardCustomize
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -78,10 +71,16 @@ import com.example.domain.ScannerCategory
 import com.example.domain.SelfDiagnosisUiModel
 import com.example.domain.formatCryptoPrice
 import com.example.domain.formatSyncAgeLabel
+import com.example.ui.components.AnimatedNumberText
+import com.example.ui.components.EmeraldHeroCard
 import com.example.ui.components.EmptyStatePanel
-import com.example.ui.components.GlowHeroCard
+import com.example.ui.components.GradientButton
+import com.example.ui.components.LtrContent
+import com.example.ui.components.RiskMeter
+import com.example.ui.components.Sparkline
+import com.example.ui.components.StatusChip
+import com.example.ui.components.ltrIsolate
 import com.example.ui.components.LiveStreamPill
-import com.example.ui.components.MetricKeyValueRow
 import com.example.ui.components.OrderEligibilityPanel
 import com.example.ui.components.PremiumButton
 import com.example.ui.components.PremiumOutlinedButton
@@ -91,7 +90,11 @@ import com.example.ui.components.SectionHeaderRow
 import com.example.ui.components.SelfDiagnosisCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
-import com.example.ui.theme.CardBorderNavy
+import com.example.ui.theme.GoldGradient
+import com.example.ui.theme.InkGreen
+import com.example.ui.theme.OnHeroGold
+import com.example.ui.theme.OnHeroMuted
+import com.example.ui.theme.OnHeroText
 import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
@@ -195,6 +198,14 @@ fun HomeDashboardScreen(
     (tradingConfig.allocatedCapitalUsdt - engineState.allocatedUsedUsdt).coerceAtLeast(0.0)
   }
 
+  val realizedCurve = remember(trades) {
+    val closed = trades
+      .filter { it.realizedPnlUsdt != 0.0 }
+      .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+    var running = 0.0
+    listOf(0.0) + closed.map { running += it.realizedPnlUsdt; running }
+  }
+
   val orderedWidgets = remember(widgetOrder) {
     if (widgetOrder.isEmpty()) DashboardWidgetIds.DEFAULT_ORDER
     else (widgetOrder + DashboardWidgetIds.DEFAULT_ORDER).distinct()
@@ -202,8 +213,8 @@ fun HomeDashboardScreen(
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(16.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp)
+    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
     item {
       Row(
@@ -233,7 +244,7 @@ fun HomeDashboardScreen(
         ) {
           Icon(
             imageVector = Icons.Default.DashboardCustomize,
-            contentDescription = "Customize Dashboard Widgets",
+            contentDescription = strings.customizeWidgetsLabel,
             tint = ElectricBlue
           )
         }
@@ -243,6 +254,7 @@ fun HomeDashboardScreen(
     if (selfDiagnosis != null) {
       item {
         SelfDiagnosisCard(
+          strings = strings,
           diagnosis = selfDiagnosis,
           onFixAction = onFixDiagnosis
         )
@@ -254,78 +266,106 @@ fun HomeDashboardScreen(
       when (widgetId) {
         DashboardWidgetIds.BALANCE -> {
           item(key = "widget_$widgetId") {
-            GlowHeroCard {
+            EmeraldHeroCard {
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
               ) {
                 Column(modifier = Modifier.weight(1f)) {
                   Text(
                     text = if (binanceStatus.connected) {
-                      "Futures Equity (${binanceStatus.environment} • $currencyDisplay)"
+                      "${strings.futuresEquityLabel} (${ltrIsolate(binanceStatus.environment)} • ${ltrIsolate(currencyDisplay)})"
                     } else {
-                      "${strings.allocatedCapital} ($currencyDisplay)"
+                      "${strings.allocatedCapital} (${ltrIsolate(currencyDisplay)})"
                     },
                     style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
+                    color = OnHeroMuted,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                  )
+                  AnimatedNumberText(
+                    value = displayBalance,
+                    format = { v -> "$" + "%,.2f".format(v) },
+                    color = OnHeroText,
+                    style = MaterialTheme.typography.displaySmall
                   )
                   Text(
-                    text = "$${"%,.2f".format(displayBalance)}",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold
+                    text = strings.balanceHeroHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OnHeroMuted,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                   )
                 }
-                StatusPill(
-                  text = "${effectiveLev}x • ${tradingConfig.tradingMode}",
-                  color = if (tradingConfig.tradingMode == "LIVE") LossCrimson else if (tradingConfig.tradingMode == "TESTNET") WarningAmber else ElectricBlue
+                StatusChip(
+                  text = ltrIsolate("${effectiveLev}x") + " • " + when (tradingConfig.tradingMode) {
+                    "LIVE" -> strings.modeLive
+                    "TESTNET" -> strings.modeTestnet
+                    else -> strings.modePaper
+                  },
+                  color = OnHeroGold
+                )
+              }
+
+              if (realizedCurve.size >= 3) {
+                Sparkline(
+                  points = realizedCurve,
+                  lineColor = OnHeroGold,
+                  height = 46.dp
                 )
               }
 
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DashboardMiniMetric(
-                  label = "Available Margin",
-                  value = "$${"%,.2f".format(displayFreeUsdt)}",
-                  color = ElectricBlue,
+                HeroMiniMetric(
+                  label = strings.availableMarginLabel,
+                  value = "$" + "%,.2f".format(displayFreeUsdt),
                   modifier = Modifier.weight(1f)
                 )
-                DashboardMiniMetric(
+                HeroMiniMetric(
                   label = strings.dailyPnl,
-                  value = "${if (engineState.dailyPnlUsdt >= 0) "+" else ""}${"%.2f".format(engineState.dailyPnlUsdt)}",
-                  color = if (engineState.dailyPnlUsdt >= 0) ProfitEmerald else LossCrimson,
+                  value = (if (engineState.dailyPnlUsdt >= 0) "+" else "") + "%.2f".format(engineState.dailyPnlUsdt),
+                  valueColor = if (engineState.dailyPnlUsdt >= 0) OnHeroGold else androidx.compose.ui.graphics.Color(0xFFFFB3BC),
                   modifier = Modifier.weight(1f)
                 )
-                DashboardMiniMetric(
+                HeroMiniMetric(
                   label = strings.totalPnl,
-                  value = "${if (engineState.totalRealizedPnlUsdt >= 0) "+" else ""}${"%.2f".format(engineState.totalRealizedPnlUsdt)}",
-                  color = if (engineState.totalRealizedPnlUsdt >= 0) ProfitEmerald else LossCrimson,
+                  value = (if (engineState.totalRealizedPnlUsdt >= 0) "+" else "") + "%.2f".format(engineState.totalRealizedPnlUsdt),
+                  valueColor = if (engineState.totalRealizedPnlUsdt >= 0) OnHeroGold else androidx.compose.ui.graphics.Color(0xFFFFB3BC),
                   modifier = Modifier.weight(1f)
                 )
               }
 
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (binanceStatus.connected) {
-                  PremiumOutlinedButton(
-                    text = "Sync Real Capital",
+                  GradientButton(
+                    text = strings.syncRealCapitalLabel,
                     onClick = onSyncRealCapital,
                     enabled = !isBusy,
+                    gradient = GoldGradient,
+                    contentColor = InkGreen,
                     leadingIcon = Icons.Default.Sync,
-                    accentColor = ProfitEmerald,
                     modifier = Modifier.weight(1f).testTag("home_sync_capital_btn")
                   )
                 } else {
-                  PremiumOutlinedButton(
-                    text = "Link Binance",
+                  GradientButton(
+                    text = strings.linkBinanceLabel,
                     onClick = { onNavigateRoute("binance") },
-                    accentColor = ElectricBlue,
+                    gradient = GoldGradient,
+                    contentColor = InkGreen,
                     modifier = Modifier.weight(1f).testTag("home_link_binance_btn")
                   )
                 }
-                PremiumOutlinedButton(
-                  text = "Capital Config",
+                GradientButton(
+                  text = strings.capitalConfigLabel,
                   onClick = { onNavigateRoute("capital") },
-                  accentColor = ElectricPurple,
+                  gradient = androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(
+                      androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f),
+                      androidx.compose.ui.graphics.Color.White.copy(alpha = 0.14f)
+                    )
+                  ),
+                  contentColor = OnHeroText,
                   modifier = Modifier.weight(1f).testTag("home_capital_config_btn")
                 )
               }
@@ -347,9 +387,9 @@ fun HomeDashboardScreen(
                 verticalAlignment = Alignment.CenterVertically
               ) {
                 Column(modifier = Modifier.weight(1f)) {
-                  Text("Autonomous AI Engine", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                  Text(strings.aiEngineTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2)
                   Text(
-                    text = "Stage: $liveEnginePhase • Model: ${aiConfig.modelId} • Scanned: $lastScannedMarketsCount",
+                    text = "${strings.stageLabel}: ${ltrIsolate(liveEnginePhase)} • ${strings.modelLabel}: ${ltrIsolate(aiConfig.modelId)} • ${strings.scannedLabel}: ${ltrIsolate(lastScannedMarketsCount.toString())}",
                     style = MaterialTheme.typography.labelSmall,
                     color = ElectricBlue
                   )
@@ -400,8 +440,8 @@ fun HomeDashboardScreen(
                     onClick = {
                       if (locked) onNavigateRoute("capital") else onSelectMode(modeKey)
                     },
-                    label = { Text(if (locked) "$modeLabel (Locked)" else modeLabel) },
-                    modifier = Modifier.testTag("home_mode_chip_${modeKey.lowercase()}")
+                    label = { Text(if (locked) "$modeLabel (${strings.lockedSuffix})" else modeLabel, maxLines = 1) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("home_mode_chip_${modeKey.lowercase()}")
                   )
                 }
               }
@@ -414,13 +454,13 @@ fun HomeDashboardScreen(
               ) {
                 Column(modifier = Modifier.weight(1f)) {
                   Text(
-                    text = if (tradingConfig.noLeverageMode) "No Leverage Mode (Strict 1x)" else "Futures Leverage ($effectiveLev" + "x)",
+                    text = if (tradingConfig.noLeverageMode) strings.noLeverageModeLabel else "${strings.leverageLabel} (${ltrIsolate(effectiveLev.toString() + "x")})",
                     style = MaterialTheme.typography.labelMedium,
                     color = TextPrimary,
                     fontWeight = FontWeight.SemiBold
                   )
                   Text(
-                    text = "Synced across UI, AI Engine & Binance",
+                    text = strings.leverageSyncedNote,
                     style = MaterialTheme.typography.labelSmall,
                     color = TextMuted
                   )
@@ -441,11 +481,17 @@ fun HomeDashboardScreen(
                     selected = effectiveLev == lev,
                     enabled = !tradingConfig.noLeverageMode || lev == 1,
                     onClick = { onSelectLeverage(lev) },
-                    label = { Text("${lev}x") },
-                    modifier = Modifier.testTag("home_lev_chip_${lev}x")
+                    label = { LtrContent { Text("${lev}x", maxLines = 1, softWrap = false) } },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("home_lev_chip_${lev}x")
                   )
                 }
               }
+
+              RiskMeter(
+                fraction = effectiveLev / 20f,
+                label = strings.riskLabel + " • " + strings.leverageLabel,
+                valueLabel = effectiveLev.toString() + "x / 20x"
+              )
 
               // Scanner category & Keep Tracking sync
               Row(
@@ -456,7 +502,7 @@ fun HomeDashboardScreen(
                 Column(modifier = Modifier.weight(1f)) {
                   Text(strings.keepTrackingLabel, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
                   Text(
-                    text = if (keepTrackingEnabled) "Breakeven + ATR Trail active" else "Paused",
+                    text = if (keepTrackingEnabled) strings.breakevenActiveLabel else strings.pausedLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (keepTrackingEnabled) ProfitEmerald else TextMuted
                   )
@@ -481,7 +527,7 @@ fun HomeDashboardScreen(
                       onToggleScanAllMarkets(cat != ScannerCategory.FAV)
                     },
                     label = { Text(ScannerCategory.label(cat, strings.isArabic)) },
-                    modifier = Modifier.testTag("home_scanner_cat_${cat.lowercase()}")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("home_scanner_cat_${cat.lowercase()}")
                   )
                 }
               }
@@ -493,16 +539,16 @@ fun HomeDashboardScreen(
           item(key = "widget_$widgetId") {
             TerminalCard {
               SectionHeaderRow(
-                title = "${strings.openPositions} & Orders",
-                subtitle = "${activeLivePositions.size + openPositions.size} positions • ${openOrders.size} orders",
-                actionLabel = "Portfolio",
+                title = strings.positionsAndOrdersLabel,
+                subtitle = "${activeLivePositions.size + openPositions.size} ${strings.positionsWord} • ${openOrders.size} ${strings.ordersWord}",
+                actionLabel = strings.navPortfolio,
                 onAction = { onNavigateRoute("portfolio") }
               )
               if (activeLivePositions.isEmpty() && openPositions.isEmpty() && openOrders.isEmpty()) {
                 EmptyStatePanel(
-                  title = "No active positions or open orders",
-                  subtitle = "Start the AI Engine or open the Futures Terminal to place a managed trade.",
-                  actionLabel = "Open Trade Terminal",
+                  title = strings.noPositionsTitle,
+                  subtitle = strings.noPositionsSub,
+                  actionLabel = strings.openTradeTerminalLabel,
                   onAction = { onNavigateRoute("trade") }
                 )
               } else {
@@ -511,9 +557,9 @@ fun HomeDashboardScreen(
                   Row(
                     modifier = Modifier
                       .fillMaxWidth()
-                      .clip(RoundedCornerShape(12.dp))
+                      .clip(RoundedCornerShape(16.dp))
                       .background(ObsidianSurface)
-                      .border(1.dp, (if (pnlPos) ProfitEmerald else LossCrimson).copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                      .border(1.dp, (if (pnlPos) ProfitEmerald else LossCrimson).copy(alpha = 0.35f), RoundedCornerShape(16.dp))
                       .clickable { onOpenCoinDetail(fp.symbol) }
                       .padding(10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -521,7 +567,7 @@ fun HomeDashboardScreen(
                   ) {
                     Column {
                       Text("${fp.symbol} (${fp.positionSide} ${fp.leverage}x LIVE)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                      Text("Qty ${"%.4f".format(fp.positionAmt)} • Entry ${formatCryptoPrice(fp.entryPrice)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                      Text("${strings.qtyLabel} ${ltrIsolate("%.4f".format(fp.positionAmt))} • ${strings.entryLabel} ${ltrIsolate(formatCryptoPrice(fp.entryPrice))}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                     }
                     StatusPill(
                       text = "${if (pnlPos) "+" else ""}${"%.2f".format(fp.unrealizedProfit)} USDT",
@@ -534,9 +580,9 @@ fun HomeDashboardScreen(
                   Row(
                     modifier = Modifier
                       .fillMaxWidth()
-                      .clip(RoundedCornerShape(12.dp))
+                      .clip(RoundedCornerShape(16.dp))
                       .background(ObsidianSurface)
-                      .border(1.dp, (if (pnlPos) ProfitEmerald else LossCrimson).copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+                      .border(1.dp, (if (pnlPos) ProfitEmerald else LossCrimson).copy(alpha = 0.3f), RoundedCornerShape(16.dp))
                       .clickable { onOpenCoinDetail(pos.symbol) }
                       .padding(10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -544,7 +590,7 @@ fun HomeDashboardScreen(
                   ) {
                     Column {
                       Text("${pos.symbol} (${pos.positionSide} ${pos.leverage}x • ${pos.mode})", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                      Text("SL ${formatCryptoPrice(pos.stopLoss)} • TP ${formatCryptoPrice(pos.takeProfit)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                      Text("SL ${ltrIsolate(formatCryptoPrice(pos.stopLoss))} • TP ${ltrIsolate(formatCryptoPrice(pos.takeProfit))}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                     }
                     StatusPill(
                       text = "${if (pnlPos) "+" else ""}${"%.2f".format(pos.unrealizedPnlUsdt)} USDT",
@@ -556,7 +602,7 @@ fun HomeDashboardScreen(
                   Row(
                     modifier = Modifier
                       .fillMaxWidth()
-                      .clip(RoundedCornerShape(12.dp))
+                      .clip(RoundedCornerShape(16.dp))
                       .background(ElevatedNavySurface)
                       .padding(10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -564,7 +610,7 @@ fun HomeDashboardScreen(
                   ) {
                     Column {
                       Text("${ord.symbol} • ${ord.side} ${ord.orderType}", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                      Text("Qty ${"%.4f".format(ord.quantity)} • ${formatCryptoPrice(ord.limitPrice.takeIf { it > 0.0 } ?: ord.stopPrice)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                      Text("${strings.qtyLabel} ${ltrIsolate("%.4f".format(ord.quantity))} • ${ltrIsolate(formatCryptoPrice(ord.limitPrice.takeIf { it > 0.0 } ?: ord.stopPrice))}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                     }
                     StatusPill(ord.status, ElectricBlue)
                   }
@@ -584,22 +630,22 @@ fun HomeDashboardScreen(
               SectionHeaderRow(
                 title = strings.screenLiveMarkets,
                 subtitle = if (tradingConfig.watchlistPairs.isNotEmpty()) {
-                  "${tradingConfig.watchlistPairs.size} Watchlist pairs • ${tickers.size} synced"
+                  "${tradingConfig.watchlistPairs.size} ${strings.watchlistPairsLabel} • ${tickers.size} ${strings.syncedPairsLabel}"
                 } else {
-                  "${tickers.size} USD-M perpetuals synced"
+                  "${tickers.size} ${strings.syncedPairsLabel}"
                 },
-                actionLabel = "Explore",
+                actionLabel = strings.exploreLabel,
                 onAction = { onNavigateRoute("markets") }
               )
               if (watchlistTickers.isEmpty()) {
-                Text("Syncing live Binance USD-M Futures tickers...", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                Text(strings.syncingMarketsLabel, style = MaterialTheme.typography.bodySmall, color = TextMuted)
               } else {
                 watchlistTickers.forEach { t ->
                   val pos = t.priceChangePercent >= 0.0
                   Row(
                     modifier = Modifier
                       .fillMaxWidth()
-                      .clip(RoundedCornerShape(12.dp))
+                      .clip(RoundedCornerShape(16.dp))
                       .background(ObsidianSurface)
                       .clickable { onOpenCoinDetail(t.symbol) }
                       .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -609,7 +655,7 @@ fun HomeDashboardScreen(
                   ) {
                     Column {
                       Text(t.symbol, style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
-                      Text("H ${formatCryptoPrice(t.highPrice)} • L ${formatCryptoPrice(t.lowPrice)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                      Text("H ${ltrIsolate(formatCryptoPrice(t.highPrice))} • L ${ltrIsolate(formatCryptoPrice(t.lowPrice))}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                       PriceFlashText(t.lastPrice, formatCryptoPrice(t.lastPrice), style = MaterialTheme.typography.titleSmall)
@@ -626,6 +672,7 @@ fun HomeDashboardScreen(
           item(key = "widget_$widgetId") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
               RankedCandidatesPanel(
+                strings = strings,
                 report = rankedSelection,
                 isBusy = isBusy,
                 onScanNow = onAnalyzeNow,
@@ -634,6 +681,7 @@ fun HomeDashboardScreen(
                 onFixDiagnosis = onFixDiagnosis
               )
               OrderEligibilityPanel(
+                strings = strings,
                 report = eligibilityReport,
                 isBusy = isBusy,
                 onRefreshEligibility = onCheckEligibility,
@@ -644,8 +692,8 @@ fun HomeDashboardScreen(
                 TerminalCard {
                   SectionHeaderRow(
                     title = strings.liveFeedTitle,
-                    subtitle = "${decisions.size} logged decisions",
-                    actionLabel = "AI Center",
+                    subtitle = "${decisions.size} ${strings.loggedDecisionsLabel}",
+                    actionLabel = strings.navAiCenter,
                     onAction = { onNavigateRoute("agent") }
                   )
                   liveActivityFeed.take(4).forEach { ev ->
@@ -668,7 +716,7 @@ fun HomeDashboardScreen(
         DashboardWidgetIds.QUICK_TOOLS -> {
           item(key = "widget_$widgetId") {
             TerminalCard {
-              SectionHeaderRow("Quick Navigation", subtitle = "Terminal, Analytics & Risk Tools")
+              SectionHeaderRow(strings.quickNavTitle, subtitle = strings.quickNavSub)
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PremiumButton(
                   text = strings.navTrade,
@@ -694,7 +742,7 @@ fun HomeDashboardScreen(
                   modifier = Modifier.weight(1f)
                 )
                 PremiumOutlinedButton(
-                  text = "Stats",
+                  text = strings.statsLabel,
                   onClick = { onNavigateRoute("performance") },
                   leadingIcon = Icons.Default.Analytics,
                   accentColor = ProfitEmerald,
@@ -710,12 +758,12 @@ fun HomeDashboardScreen(
             TerminalCard {
               SectionHeaderRow(
                 title = strings.screenTradingHistory,
-                subtitle = "${trades.size} recent fills",
-                actionLabel = "All Trades",
+                subtitle = "${trades.size} ${strings.recentFillsLabel}",
+                actionLabel = strings.allTradesLabel,
                 onAction = { onNavigateRoute("history") }
               )
               if (trades.isEmpty()) {
-                Text("No executed trades recorded yet.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                Text(strings.noTradesYetLabel, style = MaterialTheme.typography.bodySmall, color = TextMuted)
               } else {
                 trades.take(4).forEach { tr ->
                   val pnlPos = tr.realizedPnlUsdt >= 0.0
@@ -730,7 +778,7 @@ fun HomeDashboardScreen(
                   ) {
                     Column {
                       Text("${tr.side} ${tr.symbol} (${tr.mode})", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                      Text("Px ${formatCryptoPrice(tr.price)} • Qty ${"%.4f".format(tr.quantity)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                      Text("${strings.markLabel} ${ltrIsolate(formatCryptoPrice(tr.price))} • ${strings.qtyLabel} ${ltrIsolate("%.4f".format(tr.quantity))}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                     }
                     StatusPill(
                       text = "${if (pnlPos) "+" else ""}${"%.2f".format(tr.realizedPnlUsdt)} USDT",
@@ -750,7 +798,7 @@ fun HomeDashboardScreen(
     AlertDialog(
       onDismissRequest = { showCustomizeDialog = false },
       containerColor = DarkNavySurface,
-      title = { Text("Customize Dashboard Widgets", color = TextPrimary) },
+      title = { Text(strings.customizeWidgetsLabel, color = TextPrimary, fontWeight = FontWeight.Bold) },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           orderedWidgets.forEach { wId ->
@@ -760,7 +808,20 @@ fun HomeDashboardScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically
             ) {
-              Text(wId.replace("_", " "), style = MaterialTheme.typography.labelMedium, color = TextPrimary, modifier = Modifier.weight(1f))
+              Text(
+                when (wId) {
+                  DashboardWidgetIds.BALANCE -> strings.totalBalanceLabel
+                  DashboardWidgetIds.ENGINE_STATUS -> strings.aiEngineTitle
+                  DashboardWidgetIds.POSITIONS_ORDERS -> strings.positionsAndOrdersLabel
+                  DashboardWidgetIds.MARKET_OVERVIEW -> strings.screenLiveMarkets
+                  DashboardWidgetIds.AI_INSIGHTS -> strings.navAiCenter
+                  DashboardWidgetIds.QUICK_TOOLS -> strings.quickNavTitle
+                  DashboardWidgetIds.RECENT_TRADES -> strings.screenTradingHistory
+                  else -> wId.replace("_", " ")
+                },
+                style = MaterialTheme.typography.labelMedium, color = TextPrimary,
+                maxLines = 2, modifier = Modifier.weight(1f)
+              )
               IconButton(onClick = { onMoveWidget(wId, true) }) {
                 Icon(Icons.Default.ArrowUpward, contentDescription = "Move $wId Up", tint = ElectricBlue)
               }
@@ -773,28 +834,44 @@ fun HomeDashboardScreen(
         }
       },
       confirmButton = {
-        TextButton(onClick = { showCustomizeDialog = false }) { Text("Done", color = ProfitEmerald) }
+        TextButton(onClick = { showCustomizeDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text(strings.doneLabel, color = ProfitEmerald, fontWeight = FontWeight.Bold) }
       }
     )
   }
 }
 
 @Composable
-private fun DashboardMiniMetric(
+private fun HeroMiniMetric(
   label: String,
   value: String,
-  color: androidx.compose.ui.graphics.Color,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  valueColor: androidx.compose.ui.graphics.Color = OnHeroText
 ) {
   Column(
     modifier = modifier
-      .clip(RoundedCornerShape(12.dp))
-      .background(ObsidianSurface)
-      .border(1.dp, CardBorderNavy, RoundedCornerShape(12.dp))
-      .padding(horizontal = 10.dp, vertical = 8.dp),
+      .clip(RoundedCornerShape(16.dp))
+      .background(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.14f))
+      .border(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+      .padding(horizontal = 10.dp, vertical = 9.dp),
     verticalArrangement = Arrangement.spacedBy(2.dp)
   ) {
-    Text(label, style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1)
-    Text(value, style = MaterialTheme.typography.titleSmall, color = color, fontWeight = FontWeight.Bold, maxLines = 1)
+    Text(
+      label,
+      style = MaterialTheme.typography.labelSmall,
+      color = OnHeroMuted,
+      maxLines = 2,
+      overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+    )
+    LtrContent {
+      Text(
+        value,
+        style = MaterialTheme.typography.titleSmall,
+        color = valueColor,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+      )
+    }
   }
 }
+

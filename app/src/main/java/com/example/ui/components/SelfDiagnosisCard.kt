@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -30,7 +29,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.AppStrings
 import com.example.domain.SelfDiagnosisUiModel
+import com.example.domain.stringsFor
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.LossCrimson
 import com.example.ui.theme.ObsidianSurface
@@ -42,6 +43,7 @@ import com.example.ui.theme.WarningAmber
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SelfDiagnosisCard(
+  strings: AppStrings = stringsFor("ar"),
   diagnosis: SelfDiagnosisUiModel?,
   modifier: Modifier = Modifier,
   onFixAction: ((SelfDiagnosisUiModel) -> Unit)? = null
@@ -77,12 +79,12 @@ fun SelfDiagnosisCard(
       ) {
         Icon(
           imageVector = icon,
-          contentDescription = "AI Self-Diagnosis Status",
+          contentDescription = strings.selfDiagnosisTitle,
           tint = accent,
           modifier = Modifier.size(20.dp)
         )
         Text(
-          text = "AI Self-Diagnosis",
+          text = strings.selfDiagnosisTitle,
           style = MaterialTheme.typography.titleSmall,
           color = TextPrimary,
           fontWeight = FontWeight.Bold,
@@ -96,14 +98,19 @@ fun SelfDiagnosisCard(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
       ) {
-        StatusPill(text = diagnosis.source, color = ElectricBlue)
-        StatusPill(text = diagnosis.errorCode, color = accent)
+        StatusChip(
+          text = if (diagnosis.isReady) strings.diagnosisReadyLabel else strings.diagnosisBlockedLabel,
+          color = accent,
+          filled = true
+        )
+        StatusChip(text = ltrIsolate(diagnosis.source), color = ElectricBlue)
+        StatusChip(text = ltrIsolate(diagnosis.errorCode), color = accent)
       }
     }
 
     if (diagnosis.symbol.isNotBlank()) {
       Text(
-        text = "Target Symbol: ${diagnosis.symbol}",
+        text = "${strings.targetSymbolLabel}: ${ltrIsolate(diagnosis.symbol)}",
         style = MaterialTheme.typography.labelMedium,
         color = ElectricBlue,
         fontWeight = FontWeight.SemiBold
@@ -121,9 +128,9 @@ fun SelfDiagnosisCard(
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .clip(RoundedCornerShape(10.dp))
+          .clip(RoundedCornerShape(14.dp))
           .background(ObsidianSurface)
-          .border(1.dp, accent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+          .border(1.dp, accent.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
           .padding(10.dp)
       ) {
         Text(
@@ -148,7 +155,7 @@ fun SelfDiagnosisCard(
         )
       } else {
         Text(
-          text = "Recommended Action: ${diagnosis.actionLabel}",
+          text = "${strings.recommendedActionLabel}: ${diagnosis.actionLabel}",
           style = MaterialTheme.typography.labelSmall,
           color = accent
         )

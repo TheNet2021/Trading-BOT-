@@ -12,10 +12,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -61,7 +61,6 @@ import com.example.domain.CandleBar
 import com.example.domain.IndicatorSnapshot
 import com.example.domain.TechnicalIndicators
 import com.example.domain.formatCompactChartPrice
-import com.example.domain.formatCryptoPrice
 import com.example.domain.formatLiveClock
 import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.CyanGlow
@@ -272,24 +271,30 @@ private fun ProChartBody(
         listOf("1m", "5m", "15m", "1h", "4h", "1d").forEach { tf ->
           val active = tf == selectedInterval
           Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = if (active) ElectricPurple.copy(alpha = 0.25f) else DarkNavySurface,
+            shape = RoundedCornerShape(12.dp),
+            color = if (active) ElectricPurple else DarkNavySurface,
             border = BorderStroke(1.dp, if (active) ElectricPurple else CardBorderNavy),
             modifier = Modifier
+              .heightIn(min = 48.dp)
               .clickable { onSelectInterval(tf) }
               .testTag("chart_tf_$tf")
           ) {
-            Text(
-              text = tf,
-              style = MaterialTheme.typography.labelSmall,
-              color = if (active) TextPrimary else TextSecondary,
-              modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-            )
+            Box(contentAlignment = Alignment.Center) {
+              Text(
+                text = tf,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (active) androidx.compose.ui.graphics.Color.White else TextSecondary,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+              )
+            }
           }
         }
       }
       Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onToggleLineMode, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onToggleLineMode, modifier = Modifier.size(48.dp)) {
           Icon(
             imageVector = if (isLineMode) Icons.Default.CandlestickChart else Icons.AutoMirrored.Filled.ShowChart,
             contentDescription = "Toggle Line/Candles",
@@ -298,7 +303,7 @@ private fun ProChartBody(
           )
         }
         if (onOpenFullscreen != null) {
-          IconButton(onClick = onOpenFullscreen, modifier = Modifier.size(36.dp)) {
+          IconButton(onClick = onOpenFullscreen, modifier = Modifier.size(48.dp)) {
             Icon(
               imageVector = Icons.Default.Fullscreen,
               contentDescription = "Fullscreen Chart",
@@ -493,7 +498,7 @@ private fun ProChartBody(
             drawLineSeries(sma20All, CyanGlow, 2.0f)
           }
           if (showVwap) {
-            drawLineSeries(vwapAll, Color(0xFFF472B6), 2.2f)
+            drawLineSeries(vwapAll, Color(0xFFB45309), 2.2f)
           }
           if (showBoll && bollAll.size >= endIdx) {
             drawLineSeries(bollAll.map { it.upper }, ElectricBlue.copy(alpha = 0.55f), 1.6f)

@@ -1385,6 +1385,19 @@ export async function runScheduledUserCycle(
             body: `Rank #${cand.rank} | Fill ${(placed.avgFillPrice || cand.entryPrice).toFixed(4)} | Qty ${placed.executedQty} | SL=${placed.stopLossVerified ? "YES" : "NO"} TP=${placed.takeProfitVerified ? "YES" : "NO"}`,
             symbol: cand.symbol,
             createdAtMs: now,
+            tradeOpen: {
+              symbol: cand.symbol,
+              positionSide: posSide,
+              leverage: candValidation.effectiveLeverage,
+              mode,
+              entryPrice: placed.avgFillPrice || cand.entryPrice,
+              quantity: placed.executedQty,
+              stopLoss: cand.stopLoss,
+              takeProfit: cand.takeProfit,
+              orderId: placed.orderId,
+              stopLossVerified: Boolean(placed.stopLossVerified),
+              takeProfitVerified: Boolean(placed.takeProfitVerified),
+            },
           });
           cand.status = "EXECUTED";
           executedCandidate = cand;

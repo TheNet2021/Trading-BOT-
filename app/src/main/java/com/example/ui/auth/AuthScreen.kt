@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -30,8 +31,6 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -69,13 +68,20 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.data.local.LocalPinSession
 import com.example.domain.stringsFor
-import com.example.ui.components.PremiumButton
+import com.example.ui.components.GradientButton
+import com.example.ui.components.LanguageSwitcher
+import com.example.ui.components.SoftCard
+import com.example.ui.components.StatusChip
 import com.example.ui.theme.CardBorderNavy
-import com.example.ui.theme.DarkNavySurface
-import com.example.ui.theme.DeepBlack
+import com.example.ui.theme.CardWhite
+import com.example.ui.theme.CreamBackground
+import com.example.ui.theme.CreamInset
+import com.example.ui.theme.EmeraldDeep
+import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.OnHeroMuted
+import com.example.ui.theme.OnHeroText
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
-import com.example.ui.theme.ElevatedNavySurface
 import com.example.ui.theme.LossCrimson
 import com.example.ui.theme.ProfitEmerald
 import com.example.ui.theme.TextMuted
@@ -204,7 +210,7 @@ fun AuthScreen(
     Box(
       modifier = Modifier
         .fillMaxSize()
-        .background(Brush.verticalGradient(listOf(DeepBlack, DarkNavySurface, DeepBlack)))
+        .background(Brush.verticalGradient(listOf(CreamBackground, CreamInset, CreamBackground)))
         .safeDrawingPadding()
     ) {
       Column(
@@ -222,34 +228,24 @@ fun AuthScreen(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text(
-            text = "BINANCE USD-M FUTURES • AI TERMINAL",
-            style = MaterialTheme.typography.labelSmall,
-            color = ElectricBlue,
-            fontWeight = FontWeight.Bold
+          StatusChip(
+            text = strings.authBadgeLabel,
+            color = ElectricPurple,
+            modifier = Modifier.weight(1f, fill = false)
           )
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-              selected = language == "en",
-              onClick = { onLanguageChanged("en") },
-              label = { Text("EN") },
-              modifier = Modifier.testTag("auth_lang_en")
-            )
-            FilterChip(
-              selected = language == "ar",
-              onClick = { onLanguageChanged("ar") },
-              label = { Text("العربية") },
-              modifier = Modifier.testTag("auth_lang_ar")
-            )
-          }
         }
+        LanguageSwitcher(
+          language = language,
+          onLanguageChanged = onLanguageChanged,
+          modifier = Modifier.fillMaxWidth().testTag("auth_language_switcher")
+        )
 
         Box(
           modifier = Modifier
             .fillMaxWidth()
-            .height(132.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .border(1.dp, CardBorderNavy, RoundedCornerShape(20.dp))
+            .height(150.dp)
+            .clip(RoundedCornerShape(28.dp))
+            .border(1.dp, GoldAccent.copy(alpha = 0.55f), RoundedCornerShape(28.dp))
         ) {
           Image(
             painter = painterResource(id = R.drawable.img_nemotron_hero),
@@ -261,7 +257,7 @@ fun AuthScreen(
             modifier = Modifier
               .fillMaxSize()
               .background(
-                Brush.verticalGradient(listOf(DeepBlack.copy(alpha = 0.25f), DeepBlack.copy(alpha = 0.88f)))
+                Brush.verticalGradient(listOf(EmeraldDeep.copy(alpha = 0.18f), EmeraldDeep.copy(alpha = 0.90f)))
               )
           )
           Row(
@@ -277,33 +273,30 @@ fun AuthScreen(
               modifier = Modifier
                 .size(44.dp)
                 .clip(CircleShape)
-                .border(1.5.dp, ElectricBlue, CircleShape),
+                .border(1.5.dp, GoldAccent, CircleShape),
               contentScale = ContentScale.Crop
             )
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = strings.appName,
                 style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary
+                fontWeight = FontWeight.ExtraBold,
+                color = OnHeroText,
+                maxLines = 1
               )
               Text(
                 text = strings.tagline,
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
+                style = MaterialTheme.typography.bodySmall,
+                color = OnHeroMuted,
                 maxLines = 2
               )
             }
           }
         }
 
+        SoftCard(contentPadding = PaddingValues(18.dp)) {
         Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(DarkNavySurface)
-            .border(1.dp, CardBorderNavy, RoundedCornerShape(20.dp))
-            .padding(16.dp),
+          modifier = Modifier.fillMaxWidth(),
           horizontalAlignment = Alignment.CenterHorizontally,
           verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -342,10 +335,10 @@ fun AuthScreen(
                 }
                 Box(
                   modifier = Modifier
-                    .size(width = 56.dp, height = 58.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (ch != null) ElectricPurple.copy(alpha = 0.14f) else ElevatedNavySurface)
-                    .border(1.5.dp, borderColor, RoundedCornerShape(14.dp)),
+                    .size(width = 56.dp, height = 60.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (ch != null) ElectricPurple.copy(alpha = 0.12f) else CreamInset)
+                    .border(1.5.dp, borderColor, RoundedCornerShape(16.dp)),
                   contentAlignment = Alignment.Center
                 ) {
                   Text(
@@ -402,13 +395,13 @@ fun AuthScreen(
                     pinCode = ""
                     pinError = null
                   },
-                  modifier = Modifier.weight(1f).height(50.dp).testTag("pin_key_clear"),
-                  shape = RoundedCornerShape(14.dp),
-                  color = ElevatedNavySurface,
+                  modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("pin_key_clear"),
+                  shape = RoundedCornerShape(16.dp),
+                  color = CreamInset,
                   border = BorderStroke(1.dp, CardBorderNavy)
                 ) {
                   Box(contentAlignment = Alignment.Center) {
-                    Text("CLR", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = TextSecondary)
+                    Text(strings.clearPinLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = TextSecondary, maxLines = 1)
                   }
                 }
                 PinDigitKey(
@@ -424,15 +417,15 @@ fun AuthScreen(
                       pinError = null
                     }
                   },
-                  modifier = Modifier.weight(1f).height(50.dp).testTag("pin_key_backspace"),
-                  shape = RoundedCornerShape(14.dp),
-                  color = ElevatedNavySurface,
+                  modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("pin_key_backspace"),
+                  shape = RoundedCornerShape(16.dp),
+                  color = CreamInset,
                   border = BorderStroke(1.dp, CardBorderNavy)
                 ) {
                   Box(contentAlignment = Alignment.Center) {
                     Icon(
                       imageVector = Icons.AutoMirrored.Filled.Backspace,
-                      contentDescription = "Backspace",
+                      contentDescription = strings.backspaceLabel,
                       tint = TextSecondary,
                       modifier = Modifier.size(20.dp)
                     )
@@ -441,6 +434,7 @@ fun AuthScreen(
               }
             }
           }
+        }
         }
 
         Row(
@@ -465,7 +459,7 @@ fun AuthScreen(
           )
         }
 
-        PremiumButton(
+        GradientButton(
           text = strings.signInGoogle,
           onClick = {
             errorMsg = null
@@ -488,21 +482,12 @@ fun AuthScreen(
           enabled = !isLoading,
           modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = 56.dp)
             .testTag("google_sign_in_button"),
-          accentColor = ElectricPurple,
           isLoading = isLoading
         )
 
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(DarkNavySurface.copy(alpha = 0.7f))
-            .border(1.dp, CardBorderNavy, RoundedCornerShape(16.dp))
-            .padding(14.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        SoftCard(contentPadding = PaddingValues(16.dp)) {
           AuthPillarRow(icon = Icons.Default.Shield, title = strings.binanceFuturesOnlyNote, tint = ProfitEmerald)
           AuthPillarRow(icon = Icons.Default.Lock, title = strings.aiAgentSecurityNote, tint = ElectricPurple)
           AuthPillarRow(icon = Icons.Default.VerifiedUser, title = strings.liveLockedNotice, tint = ElectricBlue)
@@ -521,9 +506,9 @@ private fun PinDigitKey(
 ) {
   Surface(
     onClick = onClick,
-    modifier = modifier.height(50.dp),
-    shape = RoundedCornerShape(14.dp),
-    color = ElevatedNavySurface,
+    modifier = modifier.heightIn(min = 56.dp),
+    shape = RoundedCornerShape(16.dp),
+    color = CardWhite,
     border = BorderStroke(1.dp, CardBorderNavy)
   ) {
     Box(contentAlignment = Alignment.Center) {
@@ -548,7 +533,7 @@ private fun AuthPillarRow(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(10.dp)
   ) {
-    Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
-    Text(text = title, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+    Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+    Text(text = title, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f))
   }
 }

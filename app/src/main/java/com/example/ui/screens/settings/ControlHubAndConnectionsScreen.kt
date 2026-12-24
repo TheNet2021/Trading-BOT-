@@ -39,7 +39,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -67,7 +66,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import com.example.data.model.AiConfig
 import com.example.data.model.BinanceStatus
-import com.example.data.remote.AiProviderTestResultDto
 import com.example.data.remote.AiProvidersTestResponse
 import com.example.data.remote.AiTelemetryResponse
 import com.example.data.remote.BinanceBalanceDto
@@ -85,7 +83,6 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.DarkNavySurface
-import com.example.ui.theme.DeepBlack
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
 import com.example.ui.theme.LossCrimson
@@ -101,15 +98,15 @@ fun ControlHubScreen(
   onNavigate: (String) -> Unit
 ) {
   val items = listOf(
-    Triple("trading_center", "Trading Center", Icons.Default.CandlestickChart),
-    Triple("quick_trading", "AI Quick Trading", Icons.Default.Bolt),
-    Triple("signal_trading", "AI Signal Trading", Icons.Default.Radar),
-    Triple("micro_growth", "AI Micro Growth", Icons.AutoMirrored.Filled.TrendingUp),
-    Triple("autonomous_engine", "Autonomous AI Engine", Icons.Default.Psychology),
-    Triple("market_intelligence", "AI Market Intelligence", Icons.Default.Radar),
-    Triple("capital_protection", "Capital Protection", Icons.Default.Security),
-    Triple("profit_optimization", "Profit Optimization", Icons.AutoMirrored.Filled.TrendingUp),
-    Triple("self_learning", "AI Self-Learning", Icons.Default.Psychology),
+    Triple("trading_center", strings.tradingCenterLabel, Icons.Default.CandlestickChart),
+    Triple("quick_trading", strings.quickTradingLabel, Icons.Default.Bolt),
+    Triple("signal_trading", strings.signalTradingLabel, Icons.Default.Radar),
+    Triple("micro_growth", strings.microGrowthLabel, Icons.AutoMirrored.Filled.TrendingUp),
+    Triple("autonomous_engine", strings.autonomousEngineLabel, Icons.Default.Psychology),
+    Triple("market_intelligence", strings.marketIntelligenceLabel, Icons.Default.Radar),
+    Triple("capital_protection", strings.capitalProtectionLabel, Icons.Default.Security),
+    Triple("profit_optimization", strings.profitOptimizationLabel, Icons.AutoMirrored.Filled.TrendingUp),
+    Triple("self_learning", strings.selfLearningLabel, Icons.Default.Psychology),
     Triple("performance", strings.screenAiPerformance, Icons.Default.Analytics),
     Triple("strategies", strings.screenStrategies, Icons.AutoMirrored.Filled.TrendingUp),
     Triple("tools", strings.screenTools, Icons.Default.Build),
@@ -130,27 +127,27 @@ fun ControlHubScreen(
   ) {
     item {
       Column {
-        Text("Control & Trading Suite", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
-        Text("Strategies, 15 Quant Tools, Binance USD-M Futures Security & AI Configuration.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        Text(strings.controlSuiteTitle, style = MaterialTheme.typography.headlineMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2)
+        Text(strings.controlSuiteSub, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
       }
     }
     items(items, key = { it.first }) { (route, title, icon) ->
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .height(60.dp)
-          .clip(RoundedCornerShape(16.dp))
+          .heightIn(min = 64.dp)
+          .clip(RoundedCornerShape(20.dp))
           .background(DarkNavySurface)
-          .border(1.dp, CardBorderNavy, RoundedCornerShape(16.dp))
+          .border(1.dp, CardBorderNavy, RoundedCornerShape(20.dp))
           .clickable { onNavigate(route) }
           .padding(horizontal = 16.dp)
           .testTag("hub_item_$route"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
       ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-          Icon(icon, contentDescription = title, tint = ElectricPurple, modifier = Modifier.size(22.dp))
-          Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
+          Icon(icon, contentDescription = title, tint = ElectricPurple, modifier = Modifier.size(24.dp))
+          Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold, maxLines = 2, modifier = Modifier.weight(1f))
         }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = TextSecondary)
       }
@@ -337,7 +334,7 @@ fun BinanceConnectionScreen(
                 modifier = Modifier
                   .fillMaxWidth()
                   .clip(RoundedCornerShape(10.dp))
-                  .background(DeepBlack.copy(alpha = 0.45f))
+                  .background(TextPrimary.copy(alpha = 0.40f))
                   .border(1.dp, statusColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
                   .padding(10.dp)
                   .testTag("diag_check_${chk.key}"),

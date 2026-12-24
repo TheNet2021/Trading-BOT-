@@ -8,10 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +27,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,8 +57,15 @@ import com.example.data.repository.OrderBookSnapshot
 import com.example.data.repository.PublicMarketTrade
 import com.example.domain.CandleBar
 import com.example.domain.IndicatorSnapshot
+import com.example.domain.AppStrings
 import com.example.domain.formatCryptoPrice
+import com.example.domain.stringsFor
 import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.GradientButton
+import com.example.ui.components.LtrContent
+import com.example.ui.components.RiskMeter
+import com.example.ui.components.StatusChip
+import com.example.ui.components.ltrIsolate
 import com.example.ui.components.MetricKeyValueRow
 import com.example.ui.components.OrderBookAndTradesPanel
 import com.example.ui.components.PremiumButton
@@ -69,9 +75,9 @@ import com.example.ui.components.PriceFlashText
 import com.example.ui.components.ProCandlestickChart
 import com.example.ui.components.SectionHeaderRow
 import com.example.ui.components.SegmentedTabRow
-import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.CardBorderNavy
+import com.example.ui.theme.OnHeroText
 import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
@@ -82,10 +88,10 @@ import com.example.ui.theme.ProfitEmerald
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import com.example.ui.theme.WarningAmber
 
 @Composable
 fun TradeTerminalScreen(
+  strings: AppStrings = stringsFor("ar"),
   selectedSymbol: String,
   selectedInterval: String,
   candles: List<CandleBar>,
@@ -168,7 +174,7 @@ fun TradeTerminalScreen(
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp)
+    verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
     item {
       TerminalCard(borderColor = ElectricPurple.copy(alpha = 0.45f)) {
@@ -179,21 +185,23 @@ fun TradeTerminalScreen(
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              Text(selectedSymbol, style = MaterialTheme.typography.headlineSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
+              LtrContent {
+                Text(selectedSymbol, style = MaterialTheme.typography.headlineSmall, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+              }
               val chg = activeTicker?.priceChangePercent ?: 0.0
-              StatusPill(
-                text = "${if (chg >= 0) "+" else ""}${"%.2f".format(chg)}%",
+              StatusChip(
+                text = ltrIsolate("${if (chg >= 0) "+" else ""}${"%.2f".format(chg)}%"),
                 color = if (chg >= 0) ProfitEmerald else LossCrimson
               )
             }
             PriceFlashText(
               price = markPrice,
-              formatted = if (markPrice > 0.0) formatCryptoPrice(markPrice) else "Syncing...",
+              formatted = if (markPrice > 0.0) formatCryptoPrice(markPrice) else strings.syncingLabel,
               style = MaterialTheme.typography.titleLarge
             )
             if (funding != null) {
               Text(
-                text = "8h Funding: ${if (funding.fundingRatePct >= 0) "+" else ""}${"%.4f".format(funding.fundingRatePct)}% • Mode: ${tradingConfig.tradingMode}",
+                text = "${strings.fundingLabel}: ${ltrIsolate((if (funding.fundingRatePct >= 0) "+" else "") + "%.4f".format(funding.fundingRatePct) + "%")} • ${strings.modeWordLabel}: ${ltrIsolate(tradingConfig.tradingMode)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = ElectricBlue
               )
@@ -207,10 +215,10 @@ fun TradeTerminalScreen(
               },
               modifier = Modifier.minimumInteractiveComponentSize().testTag("trade_alert_button")
             ) {
-              Icon(Icons.Default.AddAlert, contentDescription = "Create Price Alert", tint = ElectricBlue)
+              Icon(Icons.Default.AddAlert, contentDescription = strings.createPriceAlertLabel, tint = ElectricBlue)
             }
             PremiumOutlinedButton(
-              text = "Switch Pair",
+              text = strings.switchPairLabel,
               onClick = { showSymbolPicker = true },
               leadingIcon = Icons.Default.Search,
               accentColor = ElectricBlue,
@@ -228,7 +236,8 @@ fun TradeTerminalScreen(
               FilterChip(
                 selected = sym == selectedSymbol,
                 onClick = { onSelectSymbolAndInterval(sym, selectedInterval) },
-                label = { Text(sym) }
+                label = { LtrContent { Text(sym, maxLines = 1, softWrap = false) } },
+                modifier = Modifier.heightIn(min = 48.dp)
               )
             }
           }
@@ -265,12 +274,12 @@ fun TradeTerminalScreen(
     item {
       TerminalCard(borderColor = (if (side == "BUY") ProfitEmerald else LossCrimson).copy(alpha = 0.45f)) {
         SectionHeaderRow(
-          title = "USD-M Perpetual Order Ticket",
-          subtitle = "Avail Margin: $${"%.2f".format(availableMarginUsdt)} USDT • ${effLeverage}x $marginType"
+          title = strings.orderTicketTitle,
+          subtitle = "${strings.availMarginLabel}: ${ltrIsolate("$" + "%.2f".format(availableMarginUsdt) + " USDT")} • ${ltrIsolate(effLeverage.toString() + "x")} ${if (marginType == "CROSSED") strings.crossLabel else strings.isolatedLabel}"
         )
 
         SegmentedTabRow(
-          options = listOf("BUY" to "BUY / LONG", "SELL" to "SELL / SHORT"),
+          options = listOf("BUY" to strings.buyLongLabel, "SELL" to strings.sellShortLabel),
           selectedKey = side,
           onSelect = { side = it }
         )
@@ -284,19 +293,30 @@ fun TradeTerminalScreen(
             FilterChip(
               selected = orderType == ot,
               onClick = { orderType = ot },
-              label = { Text(ot.replace("_", " ")) },
-              modifier = Modifier.testTag("trade_order_type_${ot.lowercase()}")
+              label = {
+                Text(
+                  when (ot) {
+                    "MARKET" -> strings.marketOrderLabel
+                    "LIMIT" -> strings.limitOrderLabel
+                    else -> strings.stopLimitLabel
+                  },
+                  maxLines = 1
+                )
+              },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("trade_order_type_${ot.lowercase()}")
             )
           }
           FilterChip(
             selected = marginType == "ISOLATED",
             onClick = { marginType = "ISOLATED" },
-            label = { Text("Isolated") }
+            label = { Text(strings.isolatedLabel, maxLines = 1) },
+            modifier = Modifier.heightIn(min = 48.dp)
           )
           FilterChip(
             selected = marginType == "CROSSED",
             onClick = { marginType = "CROSSED" },
-            label = { Text("Cross") }
+            label = { Text(strings.crossLabel, maxLines = 1) },
+            modifier = Modifier.heightIn(min = 48.dp)
           )
         }
 
@@ -315,13 +335,13 @@ fun TradeTerminalScreen(
                 selected = effLeverage == lev,
                 enabled = !tradingConfig.noLeverageMode || lev == 1,
                 onClick = { leverage = lev },
-                label = { Text("${lev}x") },
-                modifier = Modifier.testTag("trade_lev_chip_${lev}x")
+                label = { LtrContent { Text("${lev}x", maxLines = 1, softWrap = false) } },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("trade_lev_chip_${lev}x")
               )
             }
           }
           PremiumOutlinedButton(
-            text = "Sync ${effLeverage}x",
+            text = strings.syncLeverageLabel.replace("{lev}", effLeverage.toString()),
             onClick = { onSetFuturesLeverage(selectedSymbol, effLeverage, marginType) },
             enabled = !isBusy,
             leadingIcon = Icons.Default.Tune,
@@ -330,8 +350,34 @@ fun TradeTerminalScreen(
           )
         }
 
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(strings.leverageLabel, style = MaterialTheme.typography.labelMedium, color = TextSecondary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            LtrContent {
+              Text(effLeverage.toString() + "x", style = MaterialTheme.typography.labelMedium, color = ElectricPurple, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+          }
+          Slider(
+            value = effLeverage.toFloat(),
+            onValueChange = { if (!tradingConfig.noLeverageMode) leverage = it.toInt().coerceIn(1, 20) },
+            valueRange = 1f..20f,
+            steps = 18,
+            enabled = !tradingConfig.noLeverageMode,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("trade_leverage_slider")
+          )
+          RiskMeter(
+            fraction = effLeverage / 20f,
+            label = strings.riskLabel,
+            valueLabel = effLeverage.toString() + "x / 20x"
+          )
+        }
+
         PremiumTextField(
-          label = "Order Notional (USDT)",
+          label = strings.orderNotionalLabel,
           value = notionalInput,
           onValueChange = { raw -> notionalInput = raw.filter { it.isDigit() || it == '.' } },
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -347,8 +393,8 @@ fun TradeTerminalScreen(
                   val target = (availableMarginUsdt * effLeverage * frac * 0.98).coerceAtLeast(0.0)
                   notionalInput = "%.2f".format(target)
                 },
-                label = { Text("${(frac * 100).toInt()}%") },
-                modifier = Modifier.weight(1f)
+                label = { LtrContent { Text("${(frac * 100).toInt()}%", maxLines = 1, softWrap = false) } },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
               )
             }
           }
@@ -358,7 +404,7 @@ fun TradeTerminalScreen(
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (orderType == "STOP_LIMIT") {
               PremiumTextField(
-                label = "Stop Trigger",
+                label = strings.stopTriggerLabel,
                 value = stopPriceInput,
                 onValueChange = { raw -> stopPriceInput = raw.filter { it.isDigit() || it == '.' } },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -366,7 +412,7 @@ fun TradeTerminalScreen(
               )
             }
             PremiumTextField(
-              label = "Limit Price",
+              label = strings.limitPriceLabel,
               value = limitPriceInput,
               onValueChange = { raw -> limitPriceInput = raw.filter { it.isDigit() || it == '.' } },
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -377,14 +423,14 @@ fun TradeTerminalScreen(
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           PremiumTextField(
-            label = "Stop Loss (Opt)",
+            label = strings.stopLossOptLabel,
             value = slInput,
             onValueChange = { raw -> slInput = raw.filter { it.isDigit() || it == '.' } },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.weight(1f)
           )
           PremiumTextField(
-            label = "Take Profit (Opt)",
+            label = strings.takeProfitOptLabel,
             value = tpInput,
             onValueChange = { raw -> tpInput = raw.filter { it.isDigit() || it == '.' } },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -397,7 +443,7 @@ fun TradeTerminalScreen(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text("Reduce-Only Order", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+          Text(strings.reduceOnlyLabel, style = MaterialTheme.typography.bodyMedium, color = TextSecondary, maxLines = 2, modifier = Modifier.weight(1f))
           Switch(checked = reduceOnly, onCheckedChange = { reduceOnly = it })
         }
 
@@ -406,11 +452,13 @@ fun TradeTerminalScreen(
         val estQty = if (refPx > 0.0) parsedNotional / refPx else 0.0
         val estMargin = parsedNotional / effLeverage.coerceAtLeast(1)
 
-        MetricKeyValueRow("Est. Contract Qty", "${"%.4f".format(estQty)} $selectedSymbol", TextPrimary)
-        MetricKeyValueRow("Required Margin + Fee", "$${"%.2f".format(estMargin + parsedNotional * 0.0008)} USDT", ElectricBlue)
+        MetricKeyValueRow(strings.estContractQtyLabel, "${"%.4f".format(estQty)} $selectedSymbol", TextPrimary)
+        MetricKeyValueRow(strings.requiredMarginFeeLabel, "$${"%.2f".format(estMargin + parsedNotional * 0.0008)} USDT", ElectricBlue)
 
-        PremiumButton(
-          text = if (side == "BUY") "Place LONG $selectedSymbol (${effLeverage}x)" else "Place SHORT $selectedSymbol (${effLeverage}x)",
+        GradientButton(
+          text = (if (side == "BUY") strings.placeLongLabel else strings.placeShortLabel)
+            .replace("{symbol}", selectedSymbol)
+            .replace("{lev}", effLeverage.toString()),
           onClick = {
             onPlaceOrder(
               selectedSymbol,
@@ -428,28 +476,33 @@ fun TradeTerminalScreen(
           },
           enabled = !isBusy && parsedNotional > 0.0,
           isLoading = isBusy,
-          accentColor = if (side == "BUY") ProfitEmerald else LossCrimson,
-          modifier = Modifier.fillMaxWidth().height(50.dp).testTag("trade_place_order_button")
+          gradient = if (side == "BUY") {
+            androidx.compose.ui.graphics.Brush.linearGradient(listOf(ProfitEmerald, ElectricPurple))
+          } else {
+            androidx.compose.ui.graphics.Brush.linearGradient(listOf(LossCrimson, LossCrimson.copy(alpha = 0.82f)))
+          },
+          contentColor = OnHeroText,
+          modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("trade_place_order_button")
         )
       }
     }
 
     item {
       TerminalCard {
-        SectionHeaderRow("Open Orders & Active Positions", subtitle = "${openOrders.size} orders • ${openPosForList.size} positions")
+        SectionHeaderRow(strings.openOrdersPositionsTitle, subtitle = "${openOrders.size} ${strings.ordersWord} • ${openPosForList.size} ${strings.positionsWord}")
         if (openOrders.isEmpty() && openPosForList.isEmpty()) {
           EmptyStatePanel(
-            title = "No open orders",
-            subtitle = "Submitted LIMIT, STOP, and active Futures positions appear here in real time."
+            title = strings.noOpenOrdersTitle,
+            subtitle = strings.noOpenOrdersSub
           )
         } else {
           openOrders.forEach { ord ->
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(ObsidianSurface)
-                .border(1.dp, CardBorderNavy, RoundedCornerShape(12.dp))
+                .border(1.dp, CardBorderNavy, RoundedCornerShape(16.dp))
                 .padding(10.dp),
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically
@@ -457,7 +510,7 @@ fun TradeTerminalScreen(
               Column(modifier = Modifier.weight(1f)) {
                 Text("${ord.symbol} • ${ord.side} ${ord.orderType} (${ord.leverage}x)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                 Text(
-                  "Qty ${"%.4f".format(ord.quantity)} @ ${formatCryptoPrice(ord.limitPrice.takeIf { it > 0.0 } ?: ord.stopPrice)}",
+                  "${strings.qtyLabel} ${ltrIsolate("%.4f".format(ord.quantity))} @ ${ltrIsolate(formatCryptoPrice(ord.limitPrice.takeIf { it > 0.0 } ?: ord.stopPrice))}",
                   style = MaterialTheme.typography.labelSmall,
                   color = TextMuted
                 )
@@ -466,7 +519,7 @@ fun TradeTerminalScreen(
                 onClick = { onCancelOrder(ord.id) },
                 modifier = Modifier.minimumInteractiveComponentSize().testTag("cancel_order_${ord.id}")
               ) {
-                Icon(Icons.Default.Close, contentDescription = "Cancel Order", tint = LossCrimson)
+                Icon(Icons.Default.Close, contentDescription = strings.cancelOrderLabel, tint = LossCrimson)
               }
             }
           }
@@ -475,17 +528,17 @@ fun TradeTerminalScreen(
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(ElevatedNavySurface)
                 .padding(10.dp),
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically
             ) {
-              Column {
-                Text("${pos.symbol} ${pos.positionSide} ${pos.leverage}x", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                Text("Entry ${formatCryptoPrice(pos.entryPrice)} • SL ${formatCryptoPrice(pos.stopLoss)} • TP ${formatCryptoPrice(pos.takeProfit)}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+              Column(modifier = Modifier.weight(1f)) {
+                Text("${ltrIsolate(pos.symbol)} ${ltrIsolate(pos.positionSide)} ${ltrIsolate(pos.leverage.toString() + "x")}", style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1)
+                Text("${strings.entryLabel} ${ltrIsolate(formatCryptoPrice(pos.entryPrice))} • SL ${ltrIsolate(formatCryptoPrice(pos.stopLoss))} • TP ${ltrIsolate(formatCryptoPrice(pos.takeProfit))}", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 2)
               }
-              StatusPill(
+              StatusChip(
                 text = "${if (pnlPos) "+" else ""}${"%.2f".format(pos.unrealizedPnlUsdt)} USDT",
                 color = if (pnlPos) ProfitEmerald else LossCrimson
               )
@@ -498,7 +551,7 @@ fun TradeTerminalScreen(
     if (trades.isNotEmpty()) {
       item {
         TerminalCard {
-          SectionHeaderRow("Recent Execution Fills", subtitle = "Last ${trades.take(5).size} trades")
+          SectionHeaderRow(strings.recentFillsTitle, subtitle = strings.lastTradesLabel.replace("{count}", trades.take(5).size.toString()))
           trades.take(5).forEach { tr ->
             MetricKeyValueRow(
               "${tr.side} ${tr.symbol} (${tr.orderType})",
@@ -522,11 +575,11 @@ fun TradeTerminalScreen(
     AlertDialog(
       onDismissRequest = { showSymbolPicker = false },
       containerColor = DarkNavySurface,
-      title = { Text("Select USD-M Perpetual", color = TextPrimary) },
+      title = { Text(strings.selectPairTitle, color = TextPrimary, fontWeight = FontWeight.Bold) },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           PremiumTextField(
-            label = "Search Pair (e.g. TRXUSDT, HOMEUSDT)",
+            label = strings.searchPairHint,
             value = symbolSearch,
             onValueChange = { symbolSearch = it },
             leadingIcon = Icons.Default.Search,
@@ -542,6 +595,7 @@ fun TradeTerminalScreen(
                   .fillMaxWidth()
                   .clip(RoundedCornerShape(10.dp))
                   .background(ObsidianSurface)
+                  .heightIn(min = 52.dp)
                   .clickable {
                     onSelectSymbolAndInterval(item.symbol, selectedInterval)
                     showSymbolPicker = false
@@ -558,7 +612,7 @@ fun TradeTerminalScreen(
         }
       },
       confirmButton = {
-        TextButton(onClick = { showSymbolPicker = false }) { Text("Close", color = TextSecondary) }
+        TextButton(onClick = { showSymbolPicker = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text(strings.closeLabel, color = TextSecondary, fontWeight = FontWeight.Bold) }
       }
     )
   }
@@ -567,12 +621,12 @@ fun TradeTerminalScreen(
     AlertDialog(
       onDismissRequest = { showAlertDialog = false },
       containerColor = DarkNavySurface,
-      title = { Text("Arm Price Alert ($selectedSymbol)", color = TextPrimary) },
+      title = { Text(strings.armPriceAlertTitle.replace("{symbol}", selectedSymbol), color = TextPrimary, fontWeight = FontWeight.Bold) },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text("Current Mark Price: ${formatCryptoPrice(markPrice)}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+          Text(strings.currentMarkPriceLabel.replace("{price}", formatCryptoPrice(markPrice)), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
           PremiumTextField(
-            label = "Target Price (USDT)",
+            label = strings.targetPriceLabel,
             value = alertPriceInput,
             onValueChange = { raw -> alertPriceInput = raw.filter { it.isDigit() || it == '.' } },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -582,7 +636,7 @@ fun TradeTerminalScreen(
       },
       confirmButton = {
         PremiumButton(
-          text = "Arm Alert",
+          text = strings.armAlertLabel,
           onClick = {
             val target = alertPriceInput.toDoubleOrNull() ?: 0.0
             if (target > 0.0) {
@@ -595,7 +649,7 @@ fun TradeTerminalScreen(
         )
       },
       dismissButton = {
-        TextButton(onClick = { showAlertDialog = false }) { Text("Cancel") }
+        TextButton(onClick = { showAlertDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text(strings.cancelLabel, fontWeight = FontWeight.Bold) }
       }
     )
   }

@@ -5,11 +5,11 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.repository.MarketDataRepository
 import com.example.domain.TechnicalIndicators
 import com.example.domain.formatCryptoPrice
-import com.example.modules.common.ModuleNotificationDto
 import com.example.modules.common.ModulePositionDto
 import com.example.modules.common.ModuleStateDto
 import com.example.modules.common.OpenSignalModuleRequest
 import com.example.modules.common.RealModulesDirectGateway
+import com.example.modules.common.postModuleNotification
 import com.example.modules.common.UpdateModuleConfigRequest
 import com.example.ui.notifications.TradeNotificationDispatcher
 import kotlinx.coroutines.CancellationException
@@ -157,24 +157,31 @@ class SignalTradingViewModel(
         stats = dto.stats
       )
     }
-    processBackendNotifications(dto.notifications)
+    processBackendNotifications(dto)
   }
 
-  private fun processBackendNotifications(notifs: List<ModuleNotificationDto>) {
-    val fresh = notifs.filter { !it.acknowledged && dispatchedNotifIds.add(it.id) }
+  private fun processBackendNotifications(state: ModuleStateDto) {
+    // Oldest first so an open is never announced after its close.
+    val fresh = state.notifications
+      .filter { !it.acknowledged && dispatchedNotifIds.add(it.id) }
+      .sortedBy { it.createdAtMs }
     if (fresh.isEmpty()) return
     val enabled = _uiState.value.riskConfig.notificationsEnabled
-    fresh.forEach { n ->
-      notificationDispatcher.postGenericNotification(
-        idKey = "real_signal_${n.id}",
-        title = n.title,
-        body = n.body,
+    val ackIds = fresh.filter { n ->
+      postModuleNotification(
+        dispatcher = notificationDispatcher,
+        notification = n,
+        state = state,
         notificationsEnabled = enabled,
-        highPriority = true
+        fallbackLeverage = _uiState.value.riskConfig.leverage,
+        source = "SIGNAL",
+        destination = TradeNotificationDispatcher.DEST_SIGNAL
       )
-    }
-    viewModelScope.launch(Dispatchers.IO) {
-      backendClient.ackNotifications("SIGNAL", fresh.map { it.id })
+    }.map { it.id }
+    if (ackIds.isNotEmpty()) {
+      viewModelScope.launch(Dispatchers.IO) {
+        backendClient.ackNotifications("SIGNAL", ackIds)
+      }
     }
   }
 
@@ -287,7 +294,8 @@ class SignalTradingViewModel(
           title = "AI Signal Trading • $dir Opportunity ${sig.symbol}",
           body = "Conf ${sig.confidence}% • Entry ${formatCryptoPrice(sig.entryPrice)} • Amt $${"%.2f".format(risk.orderNotionalUsdt)} • Status SIGNAL_DETECTED • SL ${formatCryptoPrice(sig.stopLoss)} / TP ${formatCryptoPrice(sig.takeProfit)}",
           notificationsEnabled = true,
-          highPriority = false
+          highPriority = false,
+          destination = TradeNotificationDispatcher.DEST_SIGNAL
         )
       }
   }
@@ -480,7 +488,8 @@ class SignalTradingViewModel(
           title = "AI Signal Trading • $side ${signal.symbol} Rejected",
           body = "Amount $${"%.2f".format(amount)} • Entry ${formatCryptoPrice(signal.entryPrice)} • Status FAILED • ${err.message ?: "Rejected"}",
           notificationsEnabled = state.riskConfig.notificationsEnabled,
-          highPriority = true
+          highPriority = true,
+          destination = TradeNotificationDispatcher.DEST_SIGNAL
         )
         // Reconcile state with Binance to prevent duplicate retries
         withContext(Dispatchers.IO) { backendClient.syncSignal() }.onSuccess { applyBackendState(it) }
@@ -520,7 +529,8 @@ class SignalTradingViewModel(
           title = "AI Signal Trading • Close Failed (${position.symbol})",
           body = "${position.side} • Entry ${formatCryptoPrice(position.entryPrice)} • Status CLOSE_FAILED • ${err.message}",
           notificationsEnabled = _uiState.value.riskConfig.notificationsEnabled,
-          highPriority = true
+          highPriority = true,
+          destination = TradeNotificationDispatcher.DEST_SIGNAL
         )
       }
     }

@@ -61,7 +61,6 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.DarkNavySurface
-import com.example.ui.theme.DeepBlack
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
 import com.example.ui.theme.LossCrimson
@@ -570,7 +569,7 @@ private fun PositionDetailSheetBody(
           modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(DeepBlack.copy(alpha = 0.55f))
+            .background(TextPrimary.copy(alpha = 0.45f))
             .border(1.dp, CardBorderNavy, RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
           horizontalArrangement = Arrangement.SpaceBetween,

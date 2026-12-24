@@ -922,6 +922,21 @@ data class WorkerTradeCloseEventDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class WorkerTradeOpenEventDto(
+  val symbol: String = "",
+  val positionSide: String = "LONG",
+  val leverage: Int = 1,
+  val mode: String = "TESTNET",
+  val entryPrice: Double = 0.0,
+  val quantity: Double = 0.0,
+  val stopLoss: Double = 0.0,
+  val takeProfit: Double = 0.0,
+  val orderId: String = "",
+  val stopLossVerified: Boolean = false,
+  val takeProfitVerified: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
 data class WorkerNotificationDto(
   val id: String = "",
   val category: String = "SYSTEM",
@@ -929,7 +944,8 @@ data class WorkerNotificationDto(
   val body: String = "",
   val symbol: String = "",
   val createdAtMs: Long = 0L,
-  val tradeClose: WorkerTradeCloseEventDto? = null
+  val tradeClose: WorkerTradeCloseEventDto? = null,
+  val tradeOpen: WorkerTradeOpenEventDto? = null
 )
 
 @JsonClass(generateAdapter = true)

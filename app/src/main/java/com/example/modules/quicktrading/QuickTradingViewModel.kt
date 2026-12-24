@@ -5,10 +5,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.repository.MarketDataRepository
 import com.example.domain.TechnicalIndicators
 import com.example.domain.formatCryptoPrice
-import com.example.modules.common.ModuleNotificationDto
 import com.example.modules.common.ModuleStateDto
 import com.example.modules.common.OpenQuickModuleRequest
 import com.example.modules.common.RealModulesDirectGateway
+import com.example.modules.common.postModuleNotification
 import com.example.modules.common.UpdateModuleConfigRequest
 import com.example.ui.notifications.TradeNotificationDispatcher
 import kotlinx.coroutines.CancellationException
@@ -211,24 +211,31 @@ class QuickTradingViewModel(
         stats = dto.stats
       )
     }
-    processBackendNotifications(dto.notifications)
+    processBackendNotifications(dto)
   }
 
-  private fun processBackendNotifications(notifs: List<ModuleNotificationDto>) {
-    val fresh = notifs.filter { !it.acknowledged && dispatchedNotifIds.add(it.id) }
+  private fun processBackendNotifications(state: ModuleStateDto) {
+    // Oldest first so an open is never announced after its close.
+    val fresh = state.notifications
+      .filter { !it.acknowledged && dispatchedNotifIds.add(it.id) }
+      .sortedBy { it.createdAtMs }
     if (fresh.isEmpty()) return
     val enabled = _uiState.value.config.notificationsEnabled
-    fresh.forEach { n ->
-      notificationDispatcher.postGenericNotification(
-        idKey = "real_quick_${n.id}",
-        title = n.title,
-        body = n.body,
+    val ackIds = fresh.filter { n ->
+      postModuleNotification(
+        dispatcher = notificationDispatcher,
+        notification = n,
+        state = state,
         notificationsEnabled = enabled,
-        highPriority = true
+        fallbackLeverage = _uiState.value.config.leverage,
+        source = "QUICK",
+        destination = TradeNotificationDispatcher.DEST_QUICK
       )
-    }
-    viewModelScope.launch(Dispatchers.IO) {
-      backendClient.ackNotifications("QUICK", fresh.map { it.id })
+    }.map { it.id }
+    if (ackIds.isNotEmpty()) {
+      viewModelScope.launch(Dispatchers.IO) {
+        backendClient.ackNotifications("QUICK", ackIds)
+      }
     }
   }
 
@@ -405,7 +412,8 @@ class QuickTradingViewModel(
           title = "AI Quick Trading • $sideLabel $symbol Rejected",
           body = "Amount $${"%.2f".format(amount)} • Entry ${formatCryptoPrice(entryPrice)} • Status FAILED • ${err.message ?: "Rejected"}",
           notificationsEnabled = config.notificationsEnabled,
-          highPriority = true
+          highPriority = true,
+          destination = TradeNotificationDispatcher.DEST_QUICK
         )
         // Reconcile state in case order succeeded before network timeout
         withContext(Dispatchers.IO) { backendClient.syncQuick() }.onSuccess { applyBackendState(it) }
@@ -448,7 +456,8 @@ class QuickTradingViewModel(
           title = "AI Quick Trading • Close Failed (${active.symbol})",
           body = "${active.side} • Entry ${formatCryptoPrice(active.entryPrice)} • Status CLOSE_FAILED • ${err.message}",
           notificationsEnabled = _uiState.value.config.notificationsEnabled,
-          highPriority = true
+          highPriority = true,
+          destination = TradeNotificationDispatcher.DEST_QUICK
         )
       }
     }
@@ -520,7 +529,8 @@ class QuickTradingViewModel(
       title = "AI Quick Trading • Opportunity $dirLabel ${signal.symbol}",
       body = "Conf ${signal.confidence}% • Entry ${formatCryptoPrice(entryPrice)} • Amt $${"%.2f".format(cfg.defaultAmountUsdt)} • Status SIGNAL_DETECTED • ${signal.rationale}",
       notificationsEnabled = cfg.notificationsEnabled,
-      highPriority = false
+      highPriority = false,
+      destination = TradeNotificationDispatcher.DEST_QUICK
     )
   }
 

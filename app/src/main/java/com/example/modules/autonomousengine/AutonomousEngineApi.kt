@@ -78,7 +78,7 @@ interface AutonomousSpotRetrofitApi {
  * Zero Binance API credentials are ever stored, loaded, or transmitted from Android.
  */
 class AutonomousEngineBackendClient(
-  private val prefsStore: AppPreferencesStore,
+  val prefsStore: AppPreferencesStore,
   private val currentUserId: String
 ) {
   private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()

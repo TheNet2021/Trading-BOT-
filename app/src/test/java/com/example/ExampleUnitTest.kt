@@ -2297,8 +2297,8 @@ class ExampleUnitTest {
     )
     val aiTitle = com.example.ui.notifications.TradeOpenSummary.buildTitle(aiSummary)
     val aiBody = com.example.ui.notifications.TradeOpenSummary.buildDetailedBody(aiSummary)
-    assertEquals("AI TESTNET TAKEUSDT LONG 20x Opened", aiTitle)
-    assertTrue(aiBody.contains("Qty 1388.0000"))
+    assertEquals("Trade opened • TAKEUSDT LONG 20x", aiTitle)
+    assertTrue(aiBody.contains("Qty 1388"))
     assertTrue(aiBody.contains("✓"))
     assertTrue(aiBody.contains("Order ID: 275576170"))
 
@@ -2318,7 +2318,7 @@ class ExampleUnitTest {
     )
     val manualTitle = com.example.ui.notifications.TradeOpenSummary.buildTitle(manualSummary)
     val manualBody = com.example.ui.notifications.TradeOpenSummary.buildDetailedBody(manualSummary)
-    assertEquals("MANUAL LIVE BTCUSDT SHORT 10x Opened", manualTitle)
+    assertEquals("Trade opened • BTCUSDT SHORT 10x", manualTitle)
     assertFalse(manualBody.contains("✓"))
     assertTrue(manualBody.contains("Order ID: 987654321"))
   }

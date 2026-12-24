@@ -309,6 +309,19 @@ export interface StoredNotificationEvent {
   body: string;
   symbol: string;
   createdAtMs: number;
+  tradeOpen?: {
+    symbol: string;
+    positionSide: string;
+    leverage: number;
+    mode: string;
+    entryPrice: number;
+    quantity: number;
+    stopLoss: number;
+    takeProfit: number;
+    orderId: string;
+    stopLossVerified: boolean;
+    takeProfitVerified: boolean;
+  };
   tradeClose?: {
     symbol: string;
     positionSide: string;

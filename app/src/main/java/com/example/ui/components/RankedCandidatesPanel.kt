@@ -40,7 +40,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.RankedCandidateDto
 import com.example.data.remote.RankedSelectionReportDto
+import com.example.domain.AppStrings
 import com.example.domain.ScannerCategory
+import com.example.domain.stringsFor
 import com.example.domain.SelfDiagnosisBuilder
 import com.example.domain.SelfDiagnosisUiModel
 import com.example.domain.formatCryptoPrice
@@ -59,6 +61,7 @@ import com.example.ui.theme.WarningAmber
 
 @Composable
 fun RankedCandidatesPanel(
+  strings: AppStrings = stringsFor("ar"),
   report: RankedSelectionReportDto?,
   isBusy: Boolean,
   onScanNow: () -> Unit,
@@ -87,15 +90,15 @@ fun RankedCandidatesPanel(
     ) {
       Column(modifier = Modifier.weight(1f)) {
         Text(
-          text = "Multi-Candidate AI Selection Queue",
+          text = strings.rankedQueueTitle,
           style = MaterialTheme.typography.titleMedium,
           color = TextPrimary
         )
         Text(
           text = if (report != null) {
-            "${ScannerCategory.label(report.scannerCategory)} • ${report.totalMarketsAnalyzed} scanned • ${report.deepAnalyzedCount} ranked"
+            "${ScannerCategory.label(report.scannerCategory, strings.isArabic)} • ${report.totalMarketsAnalyzed} ${strings.scannedWordLabel} • ${report.deepAnalyzedCount} ${strings.rankedWordLabel}"
           } else {
-            "Ranks 4-layer setups & advances past rejected pairs automatically"
+            strings.rankedSubtitleLabel
           },
           style = MaterialTheme.typography.labelSmall,
           color = ElectricBlue
@@ -107,7 +110,7 @@ fun RankedCandidatesPanel(
       ) {
         if (report != null) {
           StatusPill(
-            text = executionStatusLabel(report.executionStatus),
+            text = executionStatusLabel(strings, report.executionStatus),
             color = execColor
           )
         }
@@ -120,7 +123,7 @@ fun RankedCandidatesPanel(
         ) {
           Icon(
             imageVector = Icons.Default.Refresh,
-            contentDescription = "Rescan Ranked Candidates",
+            contentDescription = strings.rescanLabel,
             tint = ElectricBlue
           )
         }
@@ -129,7 +132,7 @@ fun RankedCandidatesPanel(
 
     if (report == null) {
       Text(
-        text = "Tap Scan or START AI to analyze active scanner markets, compute 4-layer quality scores, and rank candidates #1..#N.",
+        text = strings.rankedQueueHint,
         style = MaterialTheme.typography.bodySmall,
         color = TextMuted
       )
@@ -140,31 +143,31 @@ fun RankedCandidatesPanel(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .clip(RoundedCornerShape(12.dp))
+        .clip(RoundedCornerShape(16.dp))
         .background(ObsidianSurface)
         .padding(horizontal = 10.dp, vertical = 8.dp),
       horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
       SummaryStatCell(
-        label = "Analyzed",
+        label = strings.analyzedLabel,
         value = "${report.totalMarketsAnalyzed}",
         color = ElectricBlue,
         modifier = Modifier.weight(1f).testTag("ranked_stat_analyzed")
       )
       SummaryStatCell(
-        label = "Valid LONG",
+        label = strings.validLongLabel,
         value = "${report.validLongCount}",
         color = if (report.validLongCount > 0) ProfitEmerald else TextMuted,
         modifier = Modifier.weight(1f).testTag("ranked_stat_long")
       )
       SummaryStatCell(
-        label = "Valid SHORT",
+        label = strings.validShortLabel,
         value = "${report.validShortCount}",
         color = if (report.validShortCount > 0) LossCrimson else TextMuted,
         modifier = Modifier.weight(1f).testTag("ranked_stat_short")
       )
       SummaryStatCell(
-        label = "Rejected",
+        label = strings.rejectedLabel,
         value = "${report.rejectedCount}",
         color = if (report.rejectedCount > 0) WarningAmber else ProfitEmerald,
         modifier = Modifier.weight(1f).testTag("ranked_stat_rejected")
@@ -174,6 +177,7 @@ fun RankedCandidatesPanel(
     val effectiveDiagnosis = selfDiagnosis ?: SelfDiagnosisBuilder.fromWorkerDto(report.diagnosis)
     if (effectiveDiagnosis != null && !effectiveDiagnosis.isReady) {
       SelfDiagnosisCard(
+        strings = strings,
         diagnosis = effectiveDiagnosis,
         onFixAction = onFixDiagnosis
       )
@@ -187,9 +191,9 @@ fun RankedCandidatesPanel(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .clip(RoundedCornerShape(10.dp))
+        .clip(RoundedCornerShape(14.dp))
         .background(bannerTint.copy(alpha = 0.12f))
-        .border(1.dp, bannerTint.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+        .border(1.dp, bannerTint.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
         .padding(10.dp)
         .testTag("ranked_selection_banner"),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -204,9 +208,9 @@ fun RankedCandidatesPanel(
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
           text = if (report.selectedSymbol != null) {
-            "Selected: ${report.selectedSymbol} (${report.selectedDirection ?: "--"})"
+            "${strings.selectedCandidateLabel}: ${ltrIsolate(report.selectedSymbol)} (${ltrIsolate(report.selectedDirection ?: "--")})"
           } else {
-            "No Candidate Executed (${report.executionStatus})"
+            "${strings.noCandidateLabel} (${ltrIsolate(report.executionStatus)})"
           },
           style = MaterialTheme.typography.labelMedium,
           color = bannerTint,
@@ -228,7 +232,7 @@ fun RankedCandidatesPanel(
     val visibleCandidates = if (expandedList) sortedCandidates else sortedCandidates.take(4)
 
     visibleCandidates.forEach { item ->
-      RankedCandidateRow(candidate = item)
+      RankedCandidateRow(strings = strings, candidate = item)
     }
 
     if (sortedCandidates.size > 4) {
@@ -241,9 +245,9 @@ fun RankedCandidatesPanel(
       ) {
         Text(
           text = if (expandedList) {
-            "Show Fewer Candidates"
+            strings.showFewerCandidatesLabel
           } else {
-            "Show All ${sortedCandidates.size} Ranked Candidates"
+            strings.showAllCandidatesLabel.replace("{count}", sortedCandidates.size.toString())
           },
           color = ElectricBlue
         )
@@ -269,7 +273,7 @@ private fun SummaryStatCell(
 }
 
 @Composable
-private fun RankedCandidateRow(candidate: RankedCandidateDto) {
+private fun RankedCandidateRow(strings: AppStrings, candidate: RankedCandidateDto) {
   var showDetails by remember(candidate.symbol, candidate.rank) {
     mutableStateOf(candidate.status == "SELECTED" || candidate.status == "EXECUTED")
   }
@@ -297,7 +301,7 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(12.dp))
+      .clip(RoundedCornerShape(16.dp))
       .background(ElevatedNavySurface)
       .border(1.dp, statusColor.copy(alpha = 0.32f), RoundedCornerShape(12.dp))
       .clickable { showDetails = !showDetails }
@@ -317,7 +321,7 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
       ) {
         Box(
           modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(999.dp))
             .background(ElectricPurple.copy(alpha = 0.18f))
             .padding(horizontal = 6.dp, vertical = 2.dp)
         ) {
@@ -347,10 +351,10 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
       ) {
-        StatusPill(text = candidateStatusLabel(candidate.status), color = statusColor)
+        StatusChip(text = candidateStatusLabel(strings, candidate.status), color = statusColor)
         Icon(
           imageVector = if (showDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-          contentDescription = if (showDetails) "Collapse candidate details" else "Expand candidate details",
+          contentDescription = if (showDetails) strings.collapseLabel else strings.expandLabel,
           tint = TextMuted,
           modifier = Modifier.size(18.dp)
         )
@@ -373,7 +377,7 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
         if (candidate.breakoutSignal == "BULL_BREAKOUT" || candidate.breakoutSignal == "BEAR_BREAKOUT") {
           val bStr = formatScoreDisplay(candidate.breakoutStrength)
           StatusPill(
-            text = if (candidate.breakoutSignal == "BULL_BREAKOUT") "BULL BREAKOUT $bStr" else "BEAR BREAKOUT $bStr",
+            text = (if (candidate.breakoutSignal == "BULL_BREAKOUT") strings.bullBreakoutLabel else strings.bearBreakoutLabel) + " " + ltrIsolate(bStr),
             color = if (candidate.breakoutSignal == "BULL_BREAKOUT") ProfitEmerald else LossCrimson
           )
         }
@@ -412,7 +416,7 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
       )
     } else if (candidate.status == "SELECTED" || candidate.status == "EXECUTED") {
       Text(
-        text = "Quality $qScoreText/100 • R:R 1:${"%.2f".format(candidate.riskRewardRatio)} • ${candidate.recommendedLeverage}x • ${candidate.source}",
+        text = "${strings.qualityLabel} ${ltrIsolate(qScoreText + "/100")} • R:R ${ltrIsolate("1:" + "%.2f".format(candidate.riskRewardRatio))} • ${ltrIsolate(candidate.recommendedLeverage.toString() + "x")} • ${ltrIsolate(candidate.source)}",
         style = MaterialTheme.typography.labelSmall,
         color = ProfitEmerald
       )
@@ -429,33 +433,33 @@ private fun RankedCandidateRow(candidate: RankedCandidateDto) {
       ) {
         if (candidate.entryPrice > 0.0) {
           Text(
-            text = "Entry ${formatCryptoPrice(candidate.entryPrice)} • SL ${formatCryptoPrice(candidate.stopLoss)} • TP ${formatCryptoPrice(candidate.takeProfit)}",
+            text = "${strings.entryLabel} ${ltrIsolate(formatCryptoPrice(candidate.entryPrice))} • SL ${ltrIsolate(formatCryptoPrice(candidate.stopLoss))} • TP ${ltrIsolate(formatCryptoPrice(candidate.takeProfit))}",
             style = MaterialTheme.typography.labelSmall,
             color = TextPrimary
           )
         }
         if (candidate.priorSupport > 0.0 && candidate.priorResistance > 0.0) {
           Text(
-            text = "Prior S/R: ${formatCryptoPrice(candidate.priorSupport)} / ${formatCryptoPrice(candidate.priorResistance)} • Breakout: ${candidate.breakoutSignal}",
+            text = "${strings.priorSrLabel}: ${ltrIsolate(formatCryptoPrice(candidate.priorSupport))} / ${ltrIsolate(formatCryptoPrice(candidate.priorResistance))} • ${strings.breakoutLabel}: ${ltrIsolate(candidate.breakoutSignal)}",
             style = MaterialTheme.typography.labelSmall,
             color = ElectricBlue
           )
         }
         Text(
-          text = "Tech: ${candidate.technicalReason.ifBlank { candidate.technicalSummary }}",
+          text = "${strings.techLabel}: ${candidate.technicalReason.ifBlank { candidate.technicalSummary }}",
           style = MaterialTheme.typography.labelSmall,
           color = TextSecondary
         )
         if (candidate.strategyReason.isNotBlank()) {
           Text(
-            text = "Strategy: ${candidate.strategyReason}",
+            text = "${strings.strategyWordLabel}: ${candidate.strategyReason}",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary
           )
         }
         if (candidate.eligibilityReason.isNotBlank()) {
           Text(
-            text = "Eligibility: ${candidate.eligibilityReason}",
+            text = "${strings.eligibilityWordLabel}: ${candidate.eligibilityReason}",
             style = MaterialTheme.typography.labelSmall,
             color = TextMuted
           )
@@ -474,9 +478,9 @@ private fun GateMiniBadge(
   val tint = if (passed) ProfitEmerald else LossCrimson
   Row(
     modifier = modifier
-      .clip(RoundedCornerShape(6.dp))
+      .clip(RoundedCornerShape(999.dp))
       .background(tint.copy(alpha = 0.11f))
-      .border(1.dp, tint.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
+      .border(1.dp, tint.copy(alpha = 0.25f), RoundedCornerShape(999.dp))
       .padding(horizontal = 6.dp, vertical = 3.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -496,21 +500,21 @@ private fun GateMiniBadge(
   }
 }
 
-private fun executionStatusLabel(raw: String): String = when (raw) {
-  "EXECUTED" -> "EXECUTED"
-  "SELECTED_FOR_EXECUTION" -> "SELECTED"
-  "READY_AWAITING_START" -> "READY"
-  "NO_VALID_CANDIDATE" -> "NO TRADE"
+private fun executionStatusLabel(strings: AppStrings, raw: String): String = when (raw) {
+  "EXECUTED" -> strings.executedLabel
+  "SELECTED_FOR_EXECUTION" -> strings.selectedWordLabel
+  "READY_AWAITING_START" -> strings.readyWordLabel
+  "NO_VALID_CANDIDATE" -> strings.noTradeLabel
   else -> raw
 }
 
-private fun candidateStatusLabel(raw: String): String = when (raw) {
-  "EXECUTED" -> "EXECUTED"
-  "SELECTED" -> "SELECTED"
-  "STANDBY_VALID" -> "BACKUP VALID"
-  "REJECTED_TECHNICAL" -> "NO SIGNAL"
-  "REJECTED_STRATEGY" -> "STRAT FAIL"
-  "REJECTED_ELIGIBILITY" -> "ELIG FAIL"
-  "REJECTED_RISK" -> "RISK FAIL"
+private fun candidateStatusLabel(strings: AppStrings, raw: String): String = when (raw) {
+  "EXECUTED" -> strings.executedLabel
+  "SELECTED" -> strings.selectedWordLabel
+  "STANDBY_VALID" -> strings.backupValidLabel
+  "REJECTED_TECHNICAL" -> strings.noSignalLabel
+  "REJECTED_STRATEGY" -> strings.strategyFailLabel
+  "REJECTED_ELIGIBILITY" -> strings.eligibilityFailLabel
+  "REJECTED_RISK" -> strings.riskFailLabel
   else -> raw
 }

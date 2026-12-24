@@ -2,6 +2,9 @@ package com.example.modules.capitalprotection
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ui.notifications.TradeCloseSummary
+import com.example.ui.notifications.TradeNotificationDispatcher
+import com.example.ui.notifications.TradeOpenSummary
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,8 +18,107 @@ class CapitalProtectionViewModel(
   private val _uiState = MutableStateFlow(CapitalProtectionUiState())
   val uiState: StateFlow<CapitalProtectionUiState> = _uiState.asStateFlow()
 
+  private val notificationDispatcher by lazy {
+    TradeNotificationDispatcher(client.prefsStore.applicationContext())
+  }
+  private val notifiedOpenIds = mutableSetOf<String>()
+  private val notifiedCloseIds = mutableSetOf<String>()
+  @Volatile private var notificationsEnabled = true
+
   init {
+    viewModelScope.launch {
+      client.prefsStore.notificationsEnabledFlow.collect { notificationsEnabled = it }
+    }
+    viewModelScope.launch {
+      _uiState.collect { notifyTradeTransitions(it.state) }
+    }
     refreshState(silent = true)
+  }
+
+  /**
+   * Opens/closes are discovered from state snapshots (execute, reconcile
+   * and refresh all funnel through here), including the first sync after
+   * the app was closed. Persistent dedupe in the dispatcher keeps each
+   * event to exactly one notification.
+   */
+  private fun notifyTradeTransitions(state: CpStateDto) {
+    val now = System.currentTimeMillis()
+    state.activePosition?.let { pos ->
+      val key = pos.executionId.ifBlank { "${pos.symbol}|${pos.openedAtMs}" }
+      if (notifiedOpenIds.add(key)) {
+        notificationDispatcher.postOrderOpenedNotification(
+          TradeOpenSummary(
+            symbol = pos.symbol,
+            positionSide = "LONG",
+            leverage = 1,
+            mode = "SPOT",
+            source = "CAPITAL_PROTECTION",
+            entryPrice = pos.entryPrice,
+            quantity = pos.sellableQty.takeIf { it > 0.0 } ?: pos.filledBuyQty,
+            stopLoss = pos.stopLoss.takeIf { it > 0.0 },
+            takeProfit = pos.takeProfit.takeIf { it > 0.0 },
+            orderId = pos.buyOrderId.takeIf { it.isNotBlank() },
+            stopLossVerified = pos.slVerified,
+            takeProfitVerified = pos.tpVerified,
+            eventKey = "capital|open|$key",
+            openedAtMs = pos.openedAtMs,
+            destination = TradeNotificationDispatcher.DEST_CAPITAL_PROTECTION
+          ),
+          notificationsEnabled = notificationsEnabled
+        )
+      }
+    }
+    state.closedTrades
+      .filter { it.closedAtMs > 0L && now - it.closedAtMs <= RECENT_CLOSE_WINDOW_MS }
+      .sortedBy { it.closedAtMs }
+      .takeLast(5)
+      .forEach { trade ->
+        val key = trade.executionId.ifBlank { "${trade.symbol}|${trade.openedAtMs}" }
+        if (!notifiedCloseIds.add(key)) return@forEach
+        if (notifiedOpenIds.add(key)) {
+          notificationDispatcher.postOrderOpenedNotification(
+            TradeOpenSummary(
+              symbol = trade.symbol,
+              positionSide = "LONG",
+              leverage = 1,
+              mode = "SPOT",
+              source = "CAPITAL_PROTECTION",
+              entryPrice = trade.entryPrice,
+              quantity = trade.quantity,
+              eventKey = "capital|open|$key",
+              openedAtMs = trade.openedAtMs,
+              destination = TradeNotificationDispatcher.DEST_CAPITAL_PROTECTION
+            ),
+            notificationsEnabled = notificationsEnabled
+          )
+        }
+        val invested = trade.entryPrice * trade.quantity
+        notificationDispatcher.postTradeClosedNotification(
+          TradeCloseSummary(
+            symbol = trade.symbol,
+            positionSide = "LONG",
+            leverage = 1,
+            mode = "SPOT",
+            entryPrice = trade.entryPrice,
+            exitPrice = trade.exitPrice,
+            quantity = trade.quantity,
+            netPnlUsdt = trade.netRealizedPnlUsdt,
+            roePct = if (invested > 0.0) trade.netRealizedPnlUsdt / invested * 100.0 else 0.0,
+            totalFeesUsdt = trade.tradingFeesUsdt,
+            durationMs = (trade.closedAtMs - trade.openedAtMs).coerceAtLeast(0L),
+            closingReason = trade.exitReason.ifBlank { "Position Closed" },
+            eventKey = "capital|close|$key",
+            openedAtMs = trade.openedAtMs,
+            closedAtMs = trade.closedAtMs,
+            destination = TradeNotificationDispatcher.DEST_CAPITAL_PROTECTION
+          ),
+          notificationsEnabled = notificationsEnabled
+        )
+      }
+  }
+
+  private companion object {
+    const val RECENT_CLOSE_WINDOW_MS: Long = 48L * 60L * 60L * 1000L
   }
 
   fun clearBanner() {

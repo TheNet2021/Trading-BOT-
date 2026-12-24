@@ -137,6 +137,8 @@ fun QuickTradingScreen(
   onEmergencyStopAll: (() -> Unit)? = null
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
+  // Fresh analysis on entering/returning to this screen.
+  LaunchedEffect(Unit) { viewModel.refreshAnalysisNow() }
   var selectedTab by remember { mutableStateOf("trade") }
   var showAllCoins by remember { mutableStateOf(false) }
   var showMainnetConfirm by remember { mutableStateOf(false) }
@@ -570,6 +572,7 @@ fun QuickTradingScreen(
                 ConfidenceRing(
                   fraction = (sig.confidence / 100f).coerceIn(0f, 1f),
                   color = dirColor,
+                  centerLabel = sig.confidence.toString() + "%",
                   caption = strings.confidenceLabel
                 )
                 Column(
@@ -583,13 +586,29 @@ fun QuickTradingScreen(
                     lowColor = dirColor,
                     highColor = dirColor
                   )
-                  Text(sig.rationale, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                  val ageSec = com.example.data.remote.OrderSafetyPolicy.analysisAgeSec(
+                    state.lastAnalysisAtMs, state.nowMs
+                  ).coerceAtLeast(0L)
+                  val stale = com.example.data.remote.OrderSafetyPolicy.isAnalysisStale(
+                    state.lastAnalysisAtMs, state.nowMs, state.analysisStale
+                  )
+                  Text(
+                    (if (stale) strings.analysisStaleLabel else strings.analysisUpdatedAgoLabel)
+                      .replace("{sec}", ageSec.toString()),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (stale) WarningAmber else TextSecondary,
+                    fontWeight = if (stale) FontWeight.SemiBold else FontWeight.Normal
+                  )
                 }
               }
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuickStatChip("RSI 14", "%.1f".format(sig.rsi14), CyanGlow, Modifier.weight(1f))
                 QuickStatChip("EMA", sig.emaTrend, ElectricPurple, Modifier.weight(1f))
-                QuickStatChip(strings.volumeWordLabel, "${"%.1f".format(sig.volumeRatio)}x", TextPrimary, Modifier.weight(1f))
+                QuickStatChip(
+                  strings.volumeWordLabel,
+                  if (sig.volumeRatio > 0.0) "${"%.1f".format(sig.volumeRatio)}x" else "—",
+                  TextPrimary, Modifier.weight(1f)
+                )
               }
               sig.ensemble?.let { ens ->
                 Spacer(modifier = Modifier.height(8.dp))
@@ -620,7 +639,7 @@ fun QuickTradingScreen(
                   )
                 }
                 if (ens.abstainReasons.isNotEmpty()) {
-                  val reasonsText = ens.abstainReasons.joinToString(" • ") { reason ->
+                  val reasonsText = ens.abstainReasons.map { reason ->
                     when (reason) {
                       QuickAbstainReason.TIMEFRAME_CONFLICT, QuickAbstainReason.BTC_CONFLICT -> strings.quickAbstainConflict
                       QuickAbstainReason.COSTS_TOO_HIGH -> strings.quickAbstainCosts
@@ -630,7 +649,7 @@ fun QuickTradingScreen(
                       QuickAbstainReason.INSUFFICIENT_DATA, QuickAbstainReason.STALE_DATA -> strings.quickAbstainData
                       QuickAbstainReason.SPREAD_UNKNOWN -> strings.quickAbstainSpreadUnknown
                     }
-                  }
+                  }.distinct().joinToString(" • ")
                   Text(
                     "${strings.quickAbstainLabel}: $reasonsText",
                     style = MaterialTheme.typography.bodySmall, color = WarningAmber, fontWeight = FontWeight.SemiBold

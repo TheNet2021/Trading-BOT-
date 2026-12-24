@@ -176,6 +176,14 @@ object OrderSafetyPolicy {
     return "signal_rej_${symbol.uppercase()}_${side.uppercase()}_$cls"
   }
 
+  /** Age of the last successful AI analysis; -1 when never computed. */
+  fun analysisAgeSec(lastAnalysisAtMs: Long, nowMs: Long): Long =
+    if (lastAnalysisAtMs <= 0L) -1L else ((nowMs - lastAnalysisAtMs) / 1000L).coerceAtLeast(0L)
+
+  /** Analysis is stale when a fetch failed or nothing fresh for 30s. */
+  fun isAnalysisStale(lastAnalysisAtMs: Long, nowMs: Long, fetchFailed: Boolean): Boolean =
+    fetchFailed || analysisAgeSec(lastAnalysisAtMs, nowMs) > 30L
+
   /** Auto-retry backoff after repeated Signal failures: 5m, 15m, then 45m. */
   fun signalFailureBackoffMs(consecutiveFailures: Int): Long = when {
     consecutiveFailures <= 1 -> 5 * 60_000L

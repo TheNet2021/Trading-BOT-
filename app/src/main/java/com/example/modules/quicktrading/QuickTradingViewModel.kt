@@ -382,6 +382,11 @@ class QuickTradingViewModel(
     }
   }
 
+  /** Force a fresh AI direction analysis (screen entry / resume). */
+  fun refreshAnalysisNow() {
+    viewModelScope.launch { refreshSelectedChartInternal(showSpinner = false) }
+  }
+
   fun refreshAllNow() {
     viewModelScope.launch {
       refreshMarkets(silent = true)
@@ -995,21 +1000,24 @@ class QuickTradingViewModel(
             livePrices = updatedPrices,
             isLoadingChart = false,
             lastFeedSyncMs = System.currentTimeMillis(),
+            lastAnalysisAtMs = System.currentTimeMillis(),
+            analysisStale = false,
             errorMessage = null
           )
         }
         maybeNotifyOpportunity(signal, lastClose)
         maybeExecuteAutoTrade(signal)
       } else {
+        // Keep the last analysis visible but explicitly stale, never frozen silently.
         _uiState.update {
-          it.copy(isLoadingChart = false, errorMessage = "No live 1m candles returned for $symbol.")
+          it.copy(isLoadingChart = false, analysisStale = true)
         }
       }
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
       _uiState.update {
-        it.copy(isLoadingChart = false, errorMessage = e.message ?: "Unable to fetch live candles.")
+        it.copy(isLoadingChart = false, analysisStale = true)
       }
     }
   }

@@ -121,6 +121,8 @@ data class QuickTradingUiState(
   val bestCandidateProbability: Int = 0,
   val bestCandidateTradable: Boolean = false,
   val lastScanAtMs: Long = 0L,
+  val lastAnalysisAtMs: Long = 0L,
+  val analysisStale: Boolean = false,
   val protectiveStopPrice: Double = 0.0,
   val protectiveTargetPrice: Double = 0.0,
   val bannerMessage: String? = null,

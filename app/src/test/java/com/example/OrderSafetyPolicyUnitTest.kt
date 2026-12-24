@@ -480,4 +480,14 @@ class OrderSafetyPolicyUnitTest {
     assertEquals(45 * 60_000L, OrderSafetyPolicy.signalFailureBackoffMs(3))
     assertEquals(45 * 60_000L, OrderSafetyPolicy.signalFailureBackoffMs(9))
   }
+
+  @Test
+  fun analysisStaleness_ageAndFailure() {
+    assertEquals(-1L, OrderSafetyPolicy.analysisAgeSec(0L, 100_000L))
+    assertEquals(10L, OrderSafetyPolicy.analysisAgeSec(90_000L, 100_000L))
+    assertFalse(OrderSafetyPolicy.isAnalysisStale(90_000L, 100_000L, fetchFailed = false))
+    assertTrue(OrderSafetyPolicy.isAnalysisStale(60_000L, 100_000L, fetchFailed = false))
+    assertTrue(OrderSafetyPolicy.isAnalysisStale(99_000L, 100_000L, fetchFailed = true))
+    assertTrue(OrderSafetyPolicy.isAnalysisStale(0L, 100_000L, fetchFailed = false))
+  }
 }

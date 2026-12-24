@@ -125,3 +125,23 @@ markets are probabilistic, and the measured gross edge was ~0.
   and HFT-style signals a phone cannot execute profitably after fees.
   https://www.hft.guru/pdf/perp-microstructure.pdf
   https://www.quantscopex.com/research/strategy/bitcoin-order-flow-statistical-evaluation
+
+## Improvement loop 2 (longer horizons + signal inversion)
+
+Tested ensemble B at 15/30/60m and mechanically inverting the old
+signal at 5m, same data/costs/splits:
+
+| Variant | Validation trades | PF | Avg net/trade |
+|---|---|---|---|
+| Ensemble 15m, cost gate 2.5x | 2,247 | 0.55 | -0.123% |
+| Ensemble 30m, cost gate 2.5x | 2,180 | 0.67 | -0.091% |
+| Ensemble 60m, cost gate 2.5x | 1,464 | 0.79 | -0.077% |
+| Inverted old signal 5m | 17,923 | 0.27 | -0.120% |
+
+Longer horizons improve profit factor (costs amortize) but remain
+negative in train and validation; mechanical inversion has no edge
+either (gross ~0). Both ideas are therefore rejected as profit claims;
+longer durations stay available for Testnet experimentation, and auto
+remains Testnet-only. Next highest-impact step: collect 50+ live
+Testnet auto trades with recorded factors, then recalibrate probability
+and re-run walk-forward before any Mainnet auto consideration.

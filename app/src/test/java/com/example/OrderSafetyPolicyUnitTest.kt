@@ -428,4 +428,35 @@ class OrderSafetyPolicyUnitTest {
       OrderSafetyPolicy.emergencyResultNotificationKey(OrderSafetyPolicy.EmergencyOutcome.PENDING_EXIT, listOf("initusdt"))
     )
   }
+
+  // --- Portfolio Testnet close / mark price (2026-12-24 screenshot) ---
+
+  @Test
+  fun positionMode_adoptedTestnetPositionIgnoresPaperSelector() {
+    assertEquals("TESTNET", OrderSafetyPolicy.resolvePositionMode("TESTNET", "TESTNET"))
+    assertEquals("TESTNET", OrderSafetyPolicy.resolvePositionMode("", "TESTNET"))
+    assertEquals("LIVE", OrderSafetyPolicy.resolvePositionMode("MAINNET", "MAINNET"))
+    assertNull(OrderSafetyPolicy.resolvePositionMode("", ""))
+    assertNull(OrderSafetyPolicy.resolvePositionMode("PAPER", "PAPER"))
+    assertTrue(OrderSafetyPolicy.isDeviceOnlyMode("TESTNET"))
+    assertFalse(OrderSafetyPolicy.isDeviceOnlyMode("LIVE"))
+    // Cross-environment execution stays refused.
+    assertFalse(OrderSafetyPolicy.environmentMatches("TESTNET", "MAINNET"))
+    assertFalse(OrderSafetyPolicy.environmentMatches("LIVE", "TESTNET"))
+    assertTrue(OrderSafetyPolicy.environmentMatches("TESTNET", "TESTNET"))
+  }
+
+  @Test
+  fun deriveMarkPrice_fromSignedNotionalWhenMarkMissing() {
+    // INITUSDT screenshot shape: entry 0.1929, qty 123, exchange PnL +1.26
+    // implies mark ~0.2031, not entry. notional = 123 * 0.2031.
+    val mark = OrderSafetyPolicy.deriveMarkPrice(0.1929, 0.0, 123.0 * 0.2031, 123.0)
+    assertEquals(0.2031, mark, 1e-9)
+    val pnl = OrderSafetyPolicy.impliedUnrealizedPnl(0.1929, mark, 123.0)
+    assertEquals(1.2546, pnl, 1e-6)
+    // Real markPrice wins; short signed notional derives positive mark.
+    assertEquals(0.21, OrderSafetyPolicy.deriveMarkPrice(0.1929, 0.21, 24.98, 123.0), 1e-9)
+    assertEquals(0.19, OrderSafetyPolicy.deriveMarkPrice(0.20, 0.0, -123.0 * 0.19, -123.0), 1e-9)
+    assertEquals(0.20, OrderSafetyPolicy.deriveMarkPrice(0.20, 0.0, 0.0, 123.0), 1e-9)
+  }
 }

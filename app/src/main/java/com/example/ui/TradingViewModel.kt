@@ -378,6 +378,31 @@ class TradingViewModel(
 
   private fun localCredsOrNull(): LocalBinanceCredentials? = secureBinanceVault?.getCredentials(currentUserId)
 
+  /** Device keys for exactly one mode's environment; never the other slot. */
+  private fun credsForMode(mode: String?): LocalBinanceCredentials? =
+    when (mode?.trim()?.uppercase()) {
+      "TESTNET" -> secureBinanceVault?.getCredentials(
+        currentUserId, com.example.data.remote.BinanceEnvironment.TESTNET
+      )
+      "LIVE", "MAINNET" -> secureBinanceVault?.getCredentials(
+        currentUserId, com.example.data.remote.BinanceEnvironment.MAINNET
+      )
+      else -> null
+    }
+
+  /** Stamp every synced position with the account's actual environment. */
+  private fun stampAccountPositions(acc: BinanceFuturesAccountResponse): BinanceFuturesAccountResponse {
+    val env = acc.environment.trim().uppercase()
+    if (env.isBlank()) return acc
+    return acc.copy(positions = acc.positions.map {
+      if (it.environment.isBlank()) it.copy(environment = env) else it
+    })
+  }
+
+  private fun setFuturesAccount(acc: BinanceFuturesAccountResponse?) {
+    _futuresAccount.value = acc?.let { stampAccountPositions(it) }
+  }
+
   /**
    * C6: direct mutations are allowed only when the device key environment
    * exactly matches the configured trading mode (TESTNET never becomes
@@ -1795,7 +1820,7 @@ class TradingViewModel(
           directWithdrawalsDisabled = verified.restrictions?.withdrawalsDisabled ?: true
           directFuturesEnabled = verified.restrictions?.futuresEnabled ?: (futAcc?.canTrade == true)
           if (futAcc != null && (futAcc.assets.isNotEmpty() || futAcc.totalWalletBalance > 0.0)) {
-            _futuresAccount.value = futAcc
+            setFuturesAccount(futAcc)
             _binanceBalances.value = verified.balances
           }
           val usdtAsset = futAcc?.assets?.firstOrNull { it.asset.equals("USDT", true) }
@@ -2574,7 +2599,16 @@ class TradingViewModel(
     try {
       val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
       val prof = (profileState.value as? UiState.Success)?.data
-      if (cfg.tradingMode == "LIVE" && prof?.liveModeUnlocked != true) {
+      // The position's own environment decides — a real Demo position must
+      // close as TESTNET even when the global selector says PAPER.
+      val posMode = OrderSafetyPolicy.resolvePositionMode(
+        pos.environment, _futuresAccount.value?.environment
+      )
+      if (posMode == null) {
+        _actionBanner.value = stringsFor(languageState.value).positionEnvUnknownBody
+        return@launch
+      }
+      if (posMode == "LIVE" && prof?.liveModeUnlocked != true) {
         _actionBanner.value = "Unlock Live Mode in Capital Management before closing Live Futures positions."
         return@launch
       }
@@ -2597,7 +2631,7 @@ class TradingViewModel(
             null, "manual-close-${pos.symbol}-${pos.positionSide}-${abs(pos.positionAmt)}", "NMMCLS"
           )
         ),
-        cfg.tradingMode
+        posMode
       )
       val liveKey = "${pos.symbol}_${pos.positionSide}"
       val tracked = trackedLivePositions.remove(liveKey)
@@ -2676,7 +2710,15 @@ class TradingViewModel(
         refreshLiveOpenOrdersNow(pos.symbol)
         fetchBalancesInternal(false)
       } else {
-        _actionBanner.value = formatNetworkThrowable(e)
+        val strings = stringsFor(languageState.value)
+        _actionBanner.value = when {
+          raw.contains("Environment mismatch", ignoreCase = true) -> strings.positionEnvUnknownBody
+          raw.contains("HTTP 502") || raw.contains("HTTP 503") || raw.contains("Worker error", ignoreCase = true) ->
+            strings.workerUnavailableBody.replace(
+              "{code}", Regex("HTTP \\d{3}").find(raw)?.value ?: "502"
+            )
+          else -> formatNetworkThrowable(e)
+        }
       }
     } finally { _isBusy.value = false }
   }
@@ -2694,17 +2736,22 @@ class TradingViewModel(
     appCheck: String?,
     symbol: String? = null
   ) {
-    val localCreds = localCredsOrNull()
+    val accountMode = OrderSafetyPolicy.resolvePositionMode(null, _futuresAccount.value?.environment)
+    val localCreds = if (accountMode != null) credsForMode(accountMode) else localCredsOrNull()
     val binConnected = ((binanceStatusState.value as? UiState.Success)?.data?.connected == true) || localCreds != null
     if (!binConnected && api == null) return
     val orders = runCatching {
-      if (api != null && bearer != null) {
+      if (OrderSafetyPolicy.isDeviceOnlyMode(accountMode)) {
+        // Testnet orders (SL/TP visibility) come straight from Demo.
+        val creds = localCreds ?: throw IllegalStateException("No Testnet keys")
+        directBinanceClient.getOpenOrders(creds.apiKey, creds.apiSecret, creds.environment, symbol)
+      } else if (api != null && bearer != null) {
         api.getBinanceOpenOrders(bearer, appCheck, symbol = symbol, market = "FUTURES").orders
       } else {
         throw IllegalStateException("No Worker")
       }
     }.recoverCatching { err ->
-      if (localCreds != null && (api == null || bearer == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err) || err is IllegalStateException)) {
+      if (localCreds != null && (accountMode == null || OrderSafetyPolicy.environmentMatches(accountMode, localCreds.environment)) && (api == null || bearer == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err) || err is IllegalStateException)) {
         directBinanceClient.getOpenOrders(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, symbol)
       } else {
         throw err
@@ -2772,9 +2819,11 @@ class TradingViewModel(
         return@launch
       }
 
-      val api = NetworkFactory.createBackendApi(currentBackendUrl())
+      val accountMode = OrderSafetyPolicy.resolvePositionMode(null, _futuresAccount.value?.environment)
+      val api = if (OrderSafetyPolicy.isDeviceOnlyMode(accountMode)) null
+        else NetworkFactory.createBackendApi(currentBackendUrl())
       val authPair = if (api != null) runCatching { authTokens() }.getOrNull() else null
-      val localCreds = localCredsOrNull()
+      val localCreds = if (accountMode != null) credsForMode(accountMode) else localCredsOrNull()
       val req = UpdateFuturesProtectionRequest(
         symbol = symbol.uppercase(),
         positionSide = positionSide.uppercase(),
@@ -2789,7 +2838,7 @@ class TradingViewModel(
         }
       }.recoverCatching { err ->
         if (err is CancellationException) throw err
-        if (localCreds != null && directEnvMatchesMode(localCreds) && (api == null || authPair == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
+        if (localCreds != null && (accountMode == null || OrderSafetyPolicy.environmentMatches(accountMode, localCreds.environment)) && (api == null || authPair == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
           directBinanceClient.updateFuturesProtection(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, req)
         } else {
           throw err
@@ -2838,9 +2887,11 @@ class TradingViewModel(
     _isBusy.value = true
     try {
       val cleanSym = symbol.uppercase()
-      val api = NetworkFactory.createBackendApi(currentBackendUrl())
+      val accountMode = OrderSafetyPolicy.resolvePositionMode(null, _futuresAccount.value?.environment)
+      val api = if (OrderSafetyPolicy.isDeviceOnlyMode(accountMode)) null
+        else NetworkFactory.createBackendApi(currentBackendUrl())
       val authPair = if (api != null) runCatching { authTokens() }.getOrNull() else null
-      val localCreds = localCredsOrNull()
+      val localCreds = if (accountMode != null) credsForMode(accountMode) else localCredsOrNull()
       runCatching {
         if (api != null && authPair != null) {
           api.cancelBinanceOrder(authPair.first, authPair.second, cleanSym, orderId, "FUTURES")
@@ -2849,7 +2900,7 @@ class TradingViewModel(
         }
       }.recoverCatching { err ->
         if (err is CancellationException) throw err
-        if (localCreds != null && directEnvMatchesMode(localCreds) && (api == null || authPair == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
+        if (localCreds != null && (accountMode == null || OrderSafetyPolicy.environmentMatches(accountMode, localCreds.environment)) && (api == null || authPair == null || DirectBinanceFuturesClient.isWorkerEdgeBlocked(err))) {
           directBinanceClient.cancelOrder(localCreds.apiKey, localCreds.apiSecret, localCreds.environment, cleanSym, orderId)
         } else {
           throw err
@@ -3270,7 +3321,8 @@ class TradingViewModel(
     requestedMode: String,
     requireStopLoss: Boolean = false
   ): PlaceBinanceOrderResponse {
-    val localCreds = localCredsOrNull()
+    val localCreds = credsForMode(requestedMode) ?: localCredsOrNull()
+      ?.takeIf { OrderSafetyPolicy.environmentMatches(requestedMode, it.environment) }
     val isSpot = req.marketCategory.equals("SPOT", ignoreCase = true)
 
     suspend fun executeDirect(creds: LocalBinanceCredentials): PlaceBinanceOrderResponse {
@@ -3314,6 +3366,13 @@ class TradingViewModel(
       return resp
     }
 
+    // Testnet/Demo never touches the Worker: device keys go straight to
+    // demo-fapi.binance.com, with no cross-environment fallback.
+    if (OrderSafetyPolicy.isDeviceOnlyMode(requestedMode)) {
+      val creds = credsForMode(requestedMode)
+        ?: throw IllegalStateException(stringsFor(languageState.value).testnetKeysMissingBody)
+      return executeDirect(creds)
+    }
     if (api != null) {
       try {
         val (b, ac) = authTokens()
@@ -3374,7 +3433,7 @@ class TradingViewModel(
       }
 
       _binanceBalances.value = res.balances
-      if (res.futuresAccount != null) _futuresAccount.value = res.futuresAccount
+      if (res.futuresAccount != null) setFuturesAccount(res.futuresAccount)
       val walletBal = res.futuresAccount?.totalWalletBalance ?: res.balances.sumOf { it.walletBalance }
       val availMargin = res.futuresAccount?.availableBalance ?: (res.balances.find { it.asset.equals("USDT", ignoreCase = true) }?.free ?: 0.0)
       val curCfg = (tradingConfigState.value as? UiState.Success)?.data
@@ -3429,8 +3488,11 @@ class TradingViewModel(
   }
 
   private suspend fun fetchBalancesInternal(showBanner: Boolean) {
-    val api = NetworkFactory.createBackendApi(currentBackendUrl())
-    val localCreds = localCredsOrNull()
+    val syncedMode = OrderSafetyPolicy.resolvePositionMode(null, _futuresAccount.value?.environment)
+    val testnetOnly = OrderSafetyPolicy.isDeviceOnlyMode(syncedMode) ||
+      (credsForMode("TESTNET") != null && credsForMode("LIVE") == null && syncedMode == null)
+    val api = if (testnetOnly) null else NetworkFactory.createBackendApi(currentBackendUrl())
+    val localCreds = if (testnetOnly) credsForMode("TESTNET") else localCredsOrNull()
     try {
       var usedDirectFallback = false
       var authPair: Pair<String, String?>? = null
@@ -3478,7 +3540,7 @@ class TradingViewModel(
         } else null
       }.getOrNull()
       if (futAcc != null) {
-        _futuresAccount.value = futAcc
+        setFuturesAccount(futAcc)
         reconcileLivePositionsForNotifications(
           api = if (usedDirectFallback) null else api,
           bearer = authPair?.first,

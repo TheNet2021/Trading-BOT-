@@ -142,6 +142,7 @@ export interface BinanceFuturesPositionDto {
   marginType: string;
   isolatedMargin: number;
   notional: number;
+  environment?: string;
 }
 
 export interface BinanceFuturesAccountSummary {
@@ -1328,10 +1329,18 @@ export class BinanceFuturesClient {
       .map((p) => {
         const amt = Number(p.positionAmt || 0);
         const entry = Number(p.entryPrice || 0);
-        const mark = Number(p.markPrice || entry);
+        // /fapi/v2/account positions carry no markPrice; notional is signed
+        // amt * mark, so derive the real mark instead of echoing entry.
+        const rawNotional = Number(p.notional || 0);
+        const mark =
+          Number(p.markPrice || 0) > 0
+            ? Number(p.markPrice)
+            : amt !== 0 && rawNotional !== 0
+            ? Math.abs(rawNotional / amt)
+            : entry;
         const lev = Math.max(1, Number(p.leverage || 1));
         const upnl = Number(p.unrealizedProfit || 0);
-        const notional = Math.abs(Number(p.notional || amt * mark));
+        const notional = Math.abs(rawNotional !== 0 ? rawNotional : amt * mark);
         const usedMargin =
           Number(p.isolatedMargin || 0) > 0
             ? Number(p.isolatedMargin || 0)
@@ -1358,6 +1367,7 @@ export class BinanceFuturesClient {
           marginType: p.isolated ? "ISOLATED" : "CROSSED",
           isolatedMargin: usedMargin,
           notional,
+          environment: env,
         };
       });
 
@@ -1698,6 +1708,7 @@ export class BinanceFuturesClient {
           marginType: String(p.marginType || "isolated").toUpperCase() === "CROSS" ? "CROSSED" : "ISOLATED",
           isolatedMargin: margin,
           notional,
+          environment: env,
         };
       });
   }

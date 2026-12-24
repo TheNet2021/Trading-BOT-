@@ -532,8 +532,16 @@ fun PortfolioAssetScreen(
                 verticalAlignment = Alignment.CenterVertically
               ) {
                 StatusPill(
-                  text = if (hasFullProtection) strings.slTpActiveLabel else strings.manageSlTpLabel,
-                  color = if (hasFullProtection) ProfitEmerald else ElectricBlue
+                  text = when {
+                    hasFullProtection -> strings.slTpActiveLabel
+                    slOrder == null && tpOrder == null -> strings.noProtectionWarningLabel
+                    else -> strings.manageSlTpLabel
+                  },
+                  color = when {
+                    hasFullProtection -> ProfitEmerald
+                    slOrder == null && tpOrder == null -> LossCrimson
+                    else -> ElectricBlue
+                  }
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                   Text(

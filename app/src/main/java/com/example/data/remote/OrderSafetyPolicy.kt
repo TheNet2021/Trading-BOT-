@@ -292,6 +292,43 @@ object OrderSafetyPolicy {
     return deviceEnvironment?.trim()?.uppercase() == required
   }
 
+  /**
+   * Trading mode for acting on an EXISTING exchange position, derived from
+   * the position's own stamped environment (falling back to the account
+   * environment that synced it) — never from the global PAPER/TESTNET/LIVE
+   * selector. A real Demo position synced while the selector says PAPER is
+   * still TESTNET. Unknown environment returns null (fail-closed).
+   */
+  fun resolvePositionMode(positionEnvironment: String?, accountEnvironment: String?): String? =
+    when ((positionEnvironment?.takeIf { it.isNotBlank() } ?: accountEnvironment)?.trim()?.uppercase()) {
+      "TESTNET" -> "TESTNET"
+      "MAINNET", "LIVE" -> "LIVE"
+      else -> null
+    }
+
+  /** Testnet/Demo orders execute on-device only; the Worker is never used. */
+  fun isDeviceOnlyMode(mode: String?): Boolean =
+    mode?.trim()?.uppercase() == "TESTNET"
+
+  /**
+   * Real mark price for display/PnL consistency. Binance /fapi/v2/account
+   * positions carry no markPrice; falling back to entryPrice made Entry and
+   * Mark look identical while exchange PnL was non-zero. notional is
+   * signed positionAmt * markPrice, so the mark is recoverable exactly.
+   */
+  fun deriveMarkPrice(entryPrice: Double, markPrice: Double, notional: Double, positionAmt: Double): Double {
+    if (markPrice > 0.0 && markPrice.isFinite()) return markPrice
+    if (positionAmt != 0.0 && notional != 0.0 && notional.isFinite()) {
+      val derived = kotlin.math.abs(notional / positionAmt)
+      if (derived > 0.0 && derived.isFinite()) return derived
+    }
+    return entryPrice
+  }
+
+  /** Unrealized PnL implied by entry/mark/qty; must agree with exchange PnL. */
+  fun impliedUnrealizedPnl(entryPrice: Double, markPrice: Double, positionAmt: Double): Double =
+    if (entryPrice > 0.0 && markPrice > 0.0) (markPrice - entryPrice) * positionAmt else 0.0
+
   data class FallbackDecision(val allowed: Boolean, val reason: String)
 
   /**

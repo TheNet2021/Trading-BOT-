@@ -379,10 +379,15 @@ class DirectBinanceFuturesClient {
         val amt = p.optString("positionAmt", "0").toDoubleOrNull() ?: 0.0
         if (abs(amt) <= 0.0) continue
         val entry = p.optString("entryPrice", "0").toDoubleOrNull() ?: 0.0
-        val mark = p.optString("markPrice", "").toDoubleOrNull() ?: entry
+        // /fapi/v2/account positions have no markPrice: derive it from the
+        // signed notional (amt * mark) instead of showing entry as mark.
+        val rawNotional = p.optString("notional", "").toDoubleOrNull() ?: 0.0
+        val mark = OrderSafetyPolicy.deriveMarkPrice(
+          entry, p.optString("markPrice", "").toDoubleOrNull() ?: 0.0, rawNotional, amt
+        )
         val lev = max(1, p.optString("leverage", "1").toDoubleOrNull()?.roundToInt() ?: 1)
         val upnl = p.optString("unrealizedProfit", "0").toDoubleOrNull() ?: 0.0
-        val notional = abs(p.optString("notional", "").toDoubleOrNull() ?: (amt * mark))
+        val notional = abs(if (rawNotional != 0.0) rawNotional else amt * mark)
         val isoMargin = p.optString("isolatedMargin", "0").toDoubleOrNull() ?: 0.0
         val initMargin = p.optString("initialMargin", "0").toDoubleOrNull() ?: 0.0
         val usedMargin = when {
@@ -406,7 +411,8 @@ class DirectBinanceFuturesClient {
             leverage = lev,
             marginType = if (p.optBoolean("isolated", false)) "ISOLATED" else "CROSSED",
             isolatedMargin = usedMargin,
-            notional = notional
+            notional = notional,
+            environment = normEnv
           )
         )
       }
@@ -788,7 +794,8 @@ class DirectBinanceFuturesClient {
           unrealizedProfit = upnl,
           leverage = lev,
           marginType = if (p.optString("marginType", "").equals("isolated", true)) "ISOLATED" else "CROSSED",
-          notional = abs(amt * mark)
+          notional = abs(amt * mark),
+          environment = normEnv
         )
       )
     }

@@ -377,7 +377,11 @@ data class BinanceFuturesPositionDto(
   val leverage: Int = 5,
   val marginType: String = "ISOLATED",
   val isolatedMargin: Double = 0.0,
-  val notional: Double = 0.0
+  val notional: Double = 0.0,
+  /** Actual environment this position lives in: TESTNET or MAINNET.
+   * Stamped by the account sync that produced it; never inferred from the
+   * global PAPER/TESTNET/LIVE selector. Blank = unknown (fail-closed). */
+  val environment: String = ""
 )
 
 @JsonClass(generateAdapter = true)

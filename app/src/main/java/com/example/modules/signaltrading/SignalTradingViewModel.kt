@@ -40,6 +40,9 @@ class SignalTradingViewModel(
   private val lastSignalNotifAtMs = mutableMapOf<String, Long>()
   private val lastSymbolEntryAtMs = mutableMapOf<String, Long>()
   private val executedSignalIds = mutableSetOf<String>()
+  // symbol|side -> (consecutive failures, next auto-retry time). Signal ids
+  // are regenerated every scan, so failure state must key on symbol+side.
+  private val autoFailureBackoff = mutableMapOf<String, Pair<Int, Long>>()
 
   init {
     val strategy = store.loadStrategyConfig()
@@ -296,7 +299,8 @@ class SignalTradingViewModel(
         lastSignalNotifAtMs[sig.symbol] = nowMs
         val dir = if (sig.action == SignalAction.BUY) "LONG" else "SHORT"
         notificationDispatcher.postGenericNotification(
-          idKey = "sig_opp_${sig.symbol}_${sig.timeframe.interval}_${nowMs / 60_000L}",
+          // 6h bucket + persistent dispatcher dedupe: no repeat after restart.
+          idKey = "sig_opp_${sig.symbol}_${sig.timeframe.interval}_${nowMs / (6 * 3_600_000L)}",
           title = "AI Signal Trading • $dir Opportunity ${sig.symbol}",
           body = "Conf ${sig.confidence}% • Entry ${formatCryptoPrice(sig.entryPrice)} • Amt $${"%.2f".format(risk.orderNotionalUsdt)} • Status SIGNAL_DETECTED • SL ${formatCryptoPrice(sig.stopLoss)} / TP ${formatCryptoPrice(sig.takeProfit)}",
           notificationsEnabled = true,
@@ -311,8 +315,10 @@ class SignalTradingViewModel(
     if (!state.strategyConfig.autoTradeEnabled) return
     if (state.isExecuting) return
     val candidate = signals.firstOrNull { sig ->
+      val sideKey = "${sig.symbol.uppercase()}|${if (sig.action == SignalAction.BUY) "LONG" else "SHORT"}"
       sig.action != SignalAction.HOLD &&
         sig.id !in executedSignalIds &&
+        (autoFailureBackoff[sideKey]?.second ?: 0L) <= nowMs &&
         SignalScannerEngine.validateRealExecution(
           signal = sig,
           strategy = state.strategyConfig,
@@ -483,16 +489,26 @@ class SignalTradingViewModel(
           _uiState.update { it.copy(account = acc, accountError = acc.blockerReason) }
         }
       }.onFailure { err ->
+        val strings = stringsFor(notificationDispatcher.currentLanguage())
+        val raw = err.message.orEmpty()
+        val code = Regex("-\\d{3,4}").find(raw)?.value
+          ?: if (raw.contains("HTTP 502") || raw.contains("HTTP 503")) "HTTP 502" else "FAILED"
+        if (source == "AI_AUTO") {
+          val sideKey = "${signal.symbol.uppercase()}|$side"
+          val failures = (autoFailureBackoff[sideKey]?.first ?: 0) + 1
+          autoFailureBackoff[sideKey] =
+            failures to (System.currentTimeMillis() + OrderSafetyPolicy.signalFailureBackoffMs(failures))
+        }
+        val body = strings.signalRejectedBody
+          .replace("{side}", side).replace("{symbol}", signal.symbol).replace("{code}", code)
         _uiState.update {
-          it.copy(
-            isExecuting = false,
-            bannerMessage = "Signal order rejected: ${err.message ?: "Binance execution failed"}"
-          )
+          it.copy(isExecuting = false, bannerMessage = body)
         }
         notificationDispatcher.postGenericNotification(
-          idKey = "signal_rej_$clientOrderId",
-          title = "AI Signal Trading • $side ${signal.symbol} Rejected",
-          body = "Amount $${"%.2f".format(amount)} • Entry ${formatCryptoPrice(signal.entryPrice)} • Status FAILED • ${err.message ?: "Rejected"}",
+          // Stable per symbol/side/cause — never the random clientOrderId.
+          idKey = OrderSafetyPolicy.signalFailureNotificationKey(signal.symbol, side, raw),
+          title = strings.signalRejectedTitle.replace("{symbol}", signal.symbol),
+          body = body,
           notificationsEnabled = state.riskConfig.notificationsEnabled,
           highPriority = true,
           destination = TradeNotificationDispatcher.DEST_SIGNAL

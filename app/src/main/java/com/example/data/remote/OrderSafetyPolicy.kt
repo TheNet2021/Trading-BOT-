@@ -157,6 +157,32 @@ object OrderSafetyPolicy {
     return "${module.lowercase()}_close_err_${environment.uppercase()}_${positionId}_$cls"
   }
 
+  /**
+   * Stable key for a Signal auto-execution failure: same symbol/side/cause
+   * always maps to one notification, however often the scanner regenerates
+   * the signal or a fresh clientOrderId. Volatile numbers/ids in the error
+   * text are stripped; only a Binance code or a coarse cause class remains.
+   */
+  fun signalFailureNotificationKey(symbol: String, side: String, errorText: String?): String {
+    val raw = errorText.orEmpty()
+    val code = Regex("-\\d{3,4}").find(raw)?.value
+    val cls = code ?: when {
+      raw.contains("insufficient", true) || raw.contains("balance", true) -> "balance"
+      raw.contains("HTTP 502") || raw.contains("HTTP 503") || raw.contains("Worker", true) -> "worker"
+      raw.contains("environment", true) || raw.contains("TESTNET", true) -> "environment"
+      raw.contains("duplicate", true) || raw.contains("already", true) -> "duplicate"
+      else -> "rejected"
+    }
+    return "signal_rej_${symbol.uppercase()}_${side.uppercase()}_$cls"
+  }
+
+  /** Auto-retry backoff after repeated Signal failures: 5m, 15m, then 45m. */
+  fun signalFailureBackoffMs(consecutiveFailures: Int): Long = when {
+    consecutiveFailures <= 1 -> 5 * 60_000L
+    consecutiveFailures == 2 -> 15 * 60_000L
+    else -> 45 * 60_000L
+  }
+
   enum class RevokeDecision { DELETE, DELETE_WITH_OPEN_POSITION_WARNING }
 
   /**

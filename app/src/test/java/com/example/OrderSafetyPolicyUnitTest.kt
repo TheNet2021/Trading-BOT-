@@ -459,4 +459,25 @@ class OrderSafetyPolicyUnitTest {
     assertEquals(0.19, OrderSafetyPolicy.deriveMarkPrice(0.20, 0.0, -123.0 * 0.19, -123.0), 1e-9)
     assertEquals(0.20, OrderSafetyPolicy.deriveMarkPrice(0.20, 0.0, 0.0, 123.0), 1e-9)
   }
+
+  @Test
+  fun signalFailureKey_stableAcrossRegeneratedIdsAndVolatileNumbers() {
+    val a = OrderSafetyPolicy.signalFailureNotificationKey(
+      "ETHUSDT", "LONG", "Worker error: HTTP 502 order NMSO_abc123 amount 5.00"
+    )
+    val b = OrderSafetyPolicy.signalFailureNotificationKey(
+      "ETHUSDT", "LONG", "Worker error: HTTP 503 order NMSO_xyz999 amount 7.50"
+    )
+    assertEquals(a, b)
+    assertEquals(
+      OrderSafetyPolicy.signalFailureNotificationKey("INITUSDT", "LONG", "Binance -4131 PERCENT_PRICE"),
+      OrderSafetyPolicy.signalFailureNotificationKey("INITUSDT", "LONG", "rejected -4131 again 123.45")
+    )
+    assertNotEquals(a, OrderSafetyPolicy.signalFailureNotificationKey("BTCUSDT", "LONG", "HTTP 502"))
+    assertNotEquals(a, OrderSafetyPolicy.signalFailureNotificationKey("ETHUSDT", "SHORT", "HTTP 502"))
+    assertEquals(5 * 60_000L, OrderSafetyPolicy.signalFailureBackoffMs(1))
+    assertEquals(15 * 60_000L, OrderSafetyPolicy.signalFailureBackoffMs(2))
+    assertEquals(45 * 60_000L, OrderSafetyPolicy.signalFailureBackoffMs(3))
+    assertEquals(45 * 60_000L, OrderSafetyPolicy.signalFailureBackoffMs(9))
+  }
 }

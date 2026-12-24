@@ -174,6 +174,18 @@ function pushNotification(
   title: string,
   body: string
 ): StoredModuleNotification[] {
+  // One unacknowledged notification per module/event/symbol/direction/title:
+  // a scanner retrying the same failing order must not stack identical
+  // error notifications with fresh ids every cycle.
+  const duplicate = state.notifications.some(
+    (x) =>
+      !x.acknowledged &&
+      x.eventType === eventType &&
+      x.symbol === symbol &&
+      x.direction === direction &&
+      x.title === title
+  );
+  if (duplicate) return state.notifications;
   const n: StoredModuleNotification = {
     id: makeId("mnotif"),
     module: state.module,

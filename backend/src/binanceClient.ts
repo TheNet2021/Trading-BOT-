@@ -749,7 +749,9 @@ export class BinanceFuturesClient {
           }
           return {
             host,
-            ok: res.ok,
+            // HTTP 202 with an empty body is an Edge WAF challenge, not a
+            // Binance success: only a 200 carrying serverTime counts.
+            ok: res.status === 200 && serverTimeDiffMs !== null,
             httpStatus: res.status,
             geoRestricted451: res.status === 451,
             latencyMs,
@@ -759,8 +761,10 @@ export class BinanceFuturesClient {
                 ? "HTTP 451: Binance Futures geo-restricted this Cloudflare edge location."
                 : res.status === 403
                 ? "HTTP 403: Binance Edge WAF blocked Cloudflare PoP egress IP."
-                : res.ok
-                ? "USD-M Futures reachable"
+                : res.status === 202
+                ? "HTTP 202 empty body: Edge WAF challenge, not a Binance success."
+                : res.status === 200 && serverTimeDiffMs !== null
+                ? "USD-M Futures reachable via Worker"
                 : `HTTP ${res.status}`,
           };
         } catch (err) {

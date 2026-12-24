@@ -135,6 +135,20 @@ class DirectBinanceFuturesClient {
         try {
           val (code, body) = executeHttp(url, method, apiKey, formBody)
           if (code in 200..299) {
+            if (OrderSafetyPolicy.isEmptyOrNonJsonBody(body)) {
+              // Edge WAF can answer HTTP 202 with an empty body. That is NOT
+              // a Binance JSON success: the outcome is ambiguous. Order
+              // POSTs must not be re-sent to another host; the caller
+              // reconciles by clientOrderId. Reads may try the next host.
+              val emptyErr = java.io.IOException(
+                "AMBIGUOUS_EMPTY_RESPONSE HTTP $code empty/non-JSON body from $host"
+              )
+              val isOrderPost = method.equals("POST", true) &&
+                (pathAndQuery.contains("/order") || pathAndQuery.contains("algoOrder"))
+              if (isOrderPost || !safeToRetry) throw emptyErr
+              lastError = emptyErr
+              break
+            }
             return body
           }
           if ((code == 429 || code == 418) && safeToRetry) {

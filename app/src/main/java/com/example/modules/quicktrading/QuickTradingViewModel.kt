@@ -554,6 +554,16 @@ class QuickTradingViewModel(
   }
 
   fun toggleAutoTrade(enabled: Boolean) {
+    // Hard rule: auto execution is Testnet/Demo-only (no proven edge after
+    // fees). The switch cannot even be enabled on Mainnet; manual Mainnet
+    // trading remains available.
+    if (enabled && environment != BinanceEnvironment.TESTNET) {
+      updateConfigLocal { it.copy(autoTradeEnabled = false) }
+      _uiState.update {
+        it.copy(bannerMessage = stringsFor(notificationDispatcher.currentLanguage()).quickAutoMainnetRestricted)
+      }
+      return
+    }
     if (enabled && _uiState.value.account.blockerReason != null) {
       _uiState.update {
         it.copy(bannerMessage = "Cannot enable Auto-Trade: ${_uiState.value.account.blockerReason}")
@@ -668,6 +678,30 @@ class QuickTradingViewModel(
 
     viewModelScope.launch {
       _uiState.update { it.copy(isSubmittingOrder = true, bannerMessage = null) }
+      // Fresh pre-send check: balance/margin/environment from a just-fetched
+      // account, so a stale snapshot cannot send an unaffordable order.
+      // Amount is NOTIONAL: $20 at 5x needs ~$4.02 margin+fees, which fits
+      // a $4.55 balance; at 1x it is rejected here, locally, in-language.
+      val freshAccount = withContext(Dispatchers.IO) { backendClient.fetchAccount(env) }.getOrNull()
+      if (freshAccount != null) {
+        _uiState.update { it.copy(account = freshAccount, accountError = freshAccount.blockerReason) }
+        val freshRejection = QuickTradingEngine.validateRealEntry(
+          config = config.copy(leverage = effectiveLeverage),
+          account = freshAccount,
+          activePosition = _uiState.value.activePosition,
+          stats = _uiState.value.stats,
+          direction = direction,
+          amountUsdt = amount,
+          entryPrice = entryPrice,
+          environment = env,
+          marketOption = marketOption,
+          strings = stringsFor(notificationDispatcher.currentLanguage())
+        )
+        if (freshRejection != null) {
+          _uiState.update { it.copy(isSubmittingOrder = false, bannerMessage = freshRejection) }
+          return@launch
+        }
+      }
       val res = withContext(Dispatchers.IO) {
         backendClient.openQuick(
           OpenQuickModuleRequest(
@@ -732,22 +766,45 @@ class QuickTradingViewModel(
         }
       }.onFailure { err ->
         val sideLabel = if (direction == QuickDirection.DOWN) "SHORT" else "LONG"
+        // Reconcile BEFORE declaring failure: an empty/202/non-JSON reply
+        // (or timeout) is ambiguous — the order may exist. Sync positions
+        // first; never re-send the order.
+        val reconciled = withContext(Dispatchers.IO) { backendClient.syncQuick(env) }.getOrNull()
+        if (reconciled != null) applyBackendState(reconciled)
+        val adopted = reconciled?.activePositions?.firstOrNull {
+          it.symbol.equals(symbol, ignoreCase = true)
+        }
+        val strings = stringsFor(notificationDispatcher.currentLanguage())
+        if (adopted != null) {
+          _uiState.update {
+            it.copy(
+              isSubmittingOrder = false,
+              bannerMessage = "${env.badge} ${adopted.side} ${adopted.symbol} OPENED (#${adopted.openOrderId}) @ ${formatCryptoPrice(adopted.entryPrice)}"
+            )
+          }
+          return@onFailure
+        }
+        val userMessage = if (OrderSafetyPolicy.isAmbiguousEmptyResponse(err) ||
+          OrderSafetyPolicy.isAmbiguousOrderOutcome(err)
+        ) {
+          strings.quickAmbiguousEmptyResponse
+        } else {
+          err.message ?: "Binance execution failed"
+        }
         _uiState.update {
           it.copy(
             isSubmittingOrder = false,
-            bannerMessage = "Order rejected: ${err.message ?: "Binance execution failed"}"
+            bannerMessage = userMessage
           )
         }
         notificationDispatcher.postGenericNotification(
           idKey = "quick_rej_${env.name}_$clientOrderId",
           title = "${if (env.isTestnet) "[TESTNET] " else ""}AI Quick Trading • $sideLabel $symbol Rejected",
-          body = "Amount $${"%.2f".format(amount)} • Entry ${formatCryptoPrice(entryPrice)} • Status FAILED • ${err.message ?: "Rejected"}",
+          body = "Amount $${"%.2f".format(amount)} • Entry ${formatCryptoPrice(entryPrice)} • Status FAILED • $userMessage",
           notificationsEnabled = config.notificationsEnabled,
           highPriority = true,
           destination = TradeNotificationDispatcher.DEST_QUICK
         )
-        // Reconcile state in case order succeeded before network timeout
-        withContext(Dispatchers.IO) { backendClient.syncQuick(env) }.onSuccess { applyBackendState(it) }
       }
     }
   }

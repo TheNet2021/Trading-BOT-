@@ -283,8 +283,30 @@ object OrderSafetyPolicy {
    * (incl. Worker 502/503/504), 429, and I/O failures after sending. Such an
    * outcome must be reconciled, never retried as a fresh order.
    */
+  /**
+   * Empty / non-JSON success body (e.g. Binance Edge WAF HTTP 202 with no
+   * body, Moshi/org.json "End of input at character 0"). The request may or
+   * may not have executed, so this is AMBIGUOUS: never re-send blindly,
+   * reconcile by clientOrderId / positions first.
+   */
+  fun isAmbiguousEmptyResponse(err: Throwable): Boolean {
+    val chain = errorChain(err)
+    if (chain.any { it.javaClass.simpleName in setOf("EOFException", "JSONException", "JsonDataException", "JsonEncodingException") }) return true
+    val text = combinedErrorText(err)
+    return text.contains("AMBIGUOUS_EMPTY_RESPONSE") ||
+      text.contains("End of input at character 0", ignoreCase = true) ||
+      text.contains("HTTP 202")
+  }
+
+  /** True when a 2xx body cannot be a Binance JSON payload. */
+  fun isEmptyOrNonJsonBody(body: String?): Boolean {
+    val t = body?.trim().orEmpty()
+    return t.isEmpty() || !(t.startsWith("{") || t.startsWith("["))
+  }
+
   fun isAmbiguousOrderOutcome(err: Throwable): Boolean {
     if (isCancellation(err)) return true
+    if (isAmbiguousEmptyResponse(err)) return true
     val chain = errorChain(err)
     if (chain.any { it is SocketTimeoutException || it is IOException }) return true
     val code = httpStatusCode(err)

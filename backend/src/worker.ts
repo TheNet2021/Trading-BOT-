@@ -1882,15 +1882,15 @@ export default {
             {
               key: "CLOUDFLARE_CONNECTED",
               label: "CLOUDFLARE_CONNECTED",
-              ok: true,
-              status: "PASS",
+              ok: Boolean(env.NEMOTRADE_KV),
+              status: env.NEMOTRADE_KV ? "PASS" : "WARN",
               component: "CLOUDFLARE_WORKER",
               httpStatus: 200,
               binanceCode: null,
               message: `Worker OK • PoP ${colo} • Auth=${uid === "worker_owner" ? "WORKER_TOKEN" : "FIREBASE"} • KV=${env.NEMOTRADE_KV ? "Bound" : "Ephemeral"} • ${diagLatencyMs}ms`,
               recommendedAction: env.NEMOTRADE_KV
                 ? "Ready"
-                : "Ready (bind NEMOTRADE_KV namespace optionally for cron Keep Tracking durability).",
+                : "NEMOTRADE_KV is NOT bound (KV=Ephemeral): Worker state is temporary and Autonomous LIVE trading is refused. Bind a KV namespace named NEMOTRADE_KV in Cloudflare Dashboard > Workers & Pages > trading-bot > Settings > Bindings. This does not mean Workers Builds succeeded.",
             },
             {
               key: "BINANCE_AUTHENTICATED",
@@ -2053,6 +2053,7 @@ export default {
             aiProvidersHealthyCount: gatewayReadiness.healthyCount,
             aiTelemetry,
             lastCycleSummary: engineRuntime.lastActionSummary,
+            kvBound: Boolean(env.NEMOTRADE_KV),
             overallReady: !nonAiCriticalFail && aiGatewayReady,
             summary: `${checks.filter((c) => c.status === "PASS").length}/10 checks passed`,
             checks,

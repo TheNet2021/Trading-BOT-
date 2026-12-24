@@ -166,6 +166,19 @@ class QuickAndSignalTradingUnitTest {
         cfg, readyMainnetAccount(5.0), null, emptyStats, QuickDirection.UP, 50.0, 50_000.0
       )
     )
+    // $20 is NOTIONAL: at 5x margin+fees ~$4.02 fits a $4.55 balance
+    // (the TRXUSDT screenshot case); at 1x it must be rejected locally.
+    assertNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(4.55), null, emptyStats, QuickDirection.UP, 20.0, 0.2863
+      )
+    )
+    assertNotNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg.copy(leverage = 1), readyMainnetAccount(4.55), null, emptyStats,
+        QuickDirection.UP, 20.0, 0.2863
+      )
+    )
     // Small-balance support: $4.50 configured on a $4.55 balance is accepted;
     // execution raises it to the ~$5 Binance minimum (margin+fees ~$1.01 at 5x).
     assertNull(

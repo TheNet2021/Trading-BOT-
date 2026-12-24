@@ -312,6 +312,9 @@ data class BinanceDiagnosticsResponse(
   val aiTelemetry: AiTelemetryResponse? = null,
   val lastCycleSummary: String? = null,
   val overallReady: Boolean = false,
+  // Default true so an older deployed Worker without the field does not
+  // false-warn; the KV=Ephemeral check message is also honoured in UI.
+  val kvBound: Boolean = true,
   val summary: String = "",
   val checks: List<DiagnosticCheckDto> = emptyList(),
   val hosts: List<BinanceDiagnosticHostDto> = emptyList()

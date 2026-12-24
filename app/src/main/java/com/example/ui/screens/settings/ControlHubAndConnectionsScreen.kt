@@ -317,7 +317,27 @@ fun BinanceConnectionScreen(
               color = WarningAmber
             )
           }
-          diagnostics.hosts.forEach { host ->
+          Text(
+            strings.diagHostsViaWorker,
+            style = MaterialTheme.typography.labelMedium,
+            color = TextSecondary
+          )
+          if (!diagnostics.kvBound ||
+            diagnostics.checks.any { it.message.contains("KV=Ephemeral") }
+          ) {
+            Text(
+              strings.diagKvEphemeralWarning,
+              style = MaterialTheme.typography.labelMedium,
+              color = WarningAmber
+            )
+          }
+          // One row per host (older Workers probed twice): prefer the
+          // successful probe, otherwise the latest status.
+          diagnostics.hosts
+            .groupBy { it.host }
+            .values
+            .map { rows -> rows.firstOrNull { it.ok } ?: rows.last() }
+            .forEach { host ->
             MetricKeyValueRow(
               host.host.removePrefix("https://"),
               "HTTP ${host.httpStatus} • ${host.latencyMs}ms",

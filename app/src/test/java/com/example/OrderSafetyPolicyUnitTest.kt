@@ -500,4 +500,30 @@ class OrderSafetyPolicyUnitTest {
     assertFalse(OrderSafetyPolicy.isValidSnapshotCandles(80, 100.0, now - 4 * 3_600_000L, now, 3_600_000L))
     assertFalse(OrderSafetyPolicy.isValidSnapshotCandles(80, Double.NaN, now, now, 3_600_000L))
   }
+
+  @Test
+  fun emptyOr202Response_isAmbiguousNeverBlindRetry() {
+    // Moshi / org.json empty-body parse error, as in the TRXUSDT screenshot.
+    val eof = IllegalStateException("End of input at character 0 of ")
+    assertTrue(OrderSafetyPolicy.isAmbiguousEmptyResponse(eof))
+    assertTrue(OrderSafetyPolicy.isAmbiguousOrderOutcome(eof))
+    assertTrue(
+      OrderSafetyPolicy.isAmbiguousEmptyResponse(
+        java.io.IOException("AMBIGUOUS_EMPTY_RESPONSE HTTP 202 empty/non-JSON body")
+      )
+    )
+    assertFalse(
+      OrderSafetyPolicy.canFallbackOrderToDirect(eof, "LIVE", "MAINNET").allowed
+    )
+    assertTrue(OrderSafetyPolicy.isEmptyOrNonJsonBody(""))
+    assertTrue(OrderSafetyPolicy.isEmptyOrNonJsonBody("   "))
+    assertTrue(OrderSafetyPolicy.isEmptyOrNonJsonBody("<html>challenge</html>"))
+    assertFalse(OrderSafetyPolicy.isEmptyOrNonJsonBody("{\"orderId\":1}"))
+    assertFalse(OrderSafetyPolicy.isEmptyOrNonJsonBody("[1]"))
+    assertFalse(
+      OrderSafetyPolicy.isAmbiguousEmptyResponse(
+        IllegalStateException("Binance Futures API error (400/-2019): Margin is insufficient")
+      )
+    )
+  }
 }

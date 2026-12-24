@@ -1,5 +1,7 @@
 package com.example.modules.quicktrading
 
+import com.example.data.remote.BinanceEnvironment
+import com.example.data.repository.QuickMarketOption
 import com.example.domain.CandleBar
 import com.example.domain.IndicatorSnapshot
 import com.example.modules.common.ModuleAuditEntryDto
@@ -26,8 +28,19 @@ enum class QuickDirection {
   NEUTRAL
 }
 
-enum class QuickExecutionMode(val badge: String) {
-  BINANCE_MAINNET("MAINNET LIVE")
+enum class QuickExecutionMode(val badge: String, val environment: BinanceEnvironment) {
+  BINANCE_MAINNET("MAINNET LIVE", BinanceEnvironment.MAINNET),
+  BINANCE_TESTNET("TESTNET", BinanceEnvironment.TESTNET);
+
+  companion object {
+    fun of(env: BinanceEnvironment): QuickExecutionMode =
+      if (env == BinanceEnvironment.TESTNET) BINANCE_TESTNET else BINANCE_MAINNET
+  }
+}
+
+/** Environment switching is blocked while a position is active. */
+object QuickEnvironmentPolicy {
+  fun canSwitch(hasActivePosition: Boolean): Boolean = !hasActivePosition
 }
 
 val DEFAULT_QUICK_PAIRS = listOf(
@@ -73,6 +86,13 @@ data class QuickMarketSignal(
 
 data class QuickTradingUiState(
   val executionMode: QuickExecutionMode = QuickExecutionMode.BINANCE_MAINNET,
+  /** All tradable perpetuals of the active environment (hundreds). */
+  val markets: List<QuickMarketOption> = emptyList(),
+  val isLoadingMarkets: Boolean = false,
+  val marketsError: String? = null,
+  /** Masked saved Testnet key (first4****last4), null when none saved. */
+  val testnetKeyMasked: String? = null,
+  val isSavingTestnetKeys: Boolean = false,
   val config: QuickTradingConfig = QuickTradingConfig(),
   val account: ModulesAccountSummaryDto = ModulesAccountSummaryDto(),
   val activePosition: ModulePositionDto? = null,

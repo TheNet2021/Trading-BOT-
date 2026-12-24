@@ -162,13 +162,36 @@ class AppPreferencesStore(context: Context) {
   companion object {
     const val UI_PREFS_NAME = "nemotrade_ui_prefs"
     const val UI_PREFS_LANGUAGE_KEY = "language"
+    const val UI_PREFS_THEME_MODE_KEY = "theme_mode"
     const val DEFAULT_LANGUAGE = "ar"
+    const val DEFAULT_THEME_MODE = "LIGHT"
   }
+
+  private fun mirrorThemeModeToUiPrefs(mode: String) {
+    runCatching {
+      appContext.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(UI_PREFS_THEME_MODE_KEY, mode)
+        .apply()
+    }
+  }
+
+  private fun mirroredThemeMode(): String? = runCatching {
+    appContext.getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(UI_PREFS_THEME_MODE_KEY, null)
+  }.getOrNull()
+
+  /** Synchronous theme-mode read for first composition (no light flash). */
+  fun mirroredThemeModeOrDefault(): String =
+    mirroredThemeMode()?.trim()?.uppercase()
+      ?.takeIf { it in setOf("LIGHT", "DARK", "SYSTEM") }
+      ?: DEFAULT_THEME_MODE
   private val keyLanguage = stringPreferencesKey("language")
   private val keyBackendUrl = stringPreferencesKey("backend_url")
   private val keyWorkerToken = stringPreferencesKey("worker_access_token")
   private val keyCapitalResetMigrated = booleanPreferencesKey("stale_capital_reset_v2")
   private val keyAccentPreset = stringPreferencesKey("theme_accent_preset")
+  private val keyThemeMode = stringPreferencesKey("theme_mode")
   private val keyCurrencyDisplay = stringPreferencesKey("currency_display")
   private val keyNotificationsEnabled = booleanPreferencesKey("notifications_enabled")
   private val keyKeepTrackingEnabled = booleanPreferencesKey("keep_tracking_enabled")
@@ -195,6 +218,14 @@ class AppPreferencesStore(context: Context) {
   val workerTokenFlow: Flow<String> = appContext.dataStore.data.map { it[keyWorkerToken] ?: "" }
   val capitalResetMigratedFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyCapitalResetMigrated] ?: false }
   val accentPresetFlow: Flow<String> = appContext.dataStore.data.map { it[keyAccentPreset] ?: "CYBER_VIOLET" }
+  val themeModeFlow: Flow<String> = appContext.dataStore.data.map { prefs ->
+    val stored = prefs[keyThemeMode]?.trim()?.uppercase()
+      ?.takeIf { it in setOf("LIGHT", "DARK", "SYSTEM") }
+    if (stored != null && mirroredThemeMode() != stored) {
+      mirrorThemeModeToUiPrefs(stored)
+    }
+    stored ?: mirroredThemeModeOrDefault()
+  }
   val currencyDisplayFlow: Flow<String> = appContext.dataStore.data.map { it[keyCurrencyDisplay] ?: "USDT" }
   val notificationsEnabledFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyNotificationsEnabled] ?: true }
   val keepTrackingEnabledFlow: Flow<Boolean> = appContext.dataStore.data.map { it[keyKeepTrackingEnabled] ?: true }
@@ -244,6 +275,13 @@ class AppPreferencesStore(context: Context) {
 
   suspend fun setAccentPreset(preset: String) {
     appContext.dataStore.edit { it[keyAccentPreset] = preset }
+  }
+
+  suspend fun setThemeMode(mode: String) {
+    val normalized = mode.trim().uppercase()
+      .takeIf { it in setOf("LIGHT", "DARK", "SYSTEM") } ?: DEFAULT_THEME_MODE
+    mirrorThemeModeToUiPrefs(normalized)
+    appContext.dataStore.edit { it[keyThemeMode] = normalized }
   }
 
   suspend fun setCurrencyDisplay(currency: String) {

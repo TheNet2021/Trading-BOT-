@@ -141,7 +141,7 @@ class MicroGrowthGateway(
   }
 
   private fun loadMainnetDirectCreds(): Pair<LocalBinanceCredentials?, String?> {
-    val creds = secureBinanceVault.getCredentials(userId)
+    val creds = secureBinanceVault.getCredentials(userId, com.example.data.remote.BinanceEnvironment.MAINNET)
     if (creds == null) {
       return null to "Worker blocked by Binance WAF (HTTP 403). Save your Binance MAINNET Spot trading-only API key in Binance Connection to enable encrypted direct execution."
     }
@@ -195,7 +195,7 @@ class MicroGrowthGateway(
   private fun <T> orderFallbackGate(err: Throwable): Result<T>? {
     throwIfCancellation(err)
     if (isWorkerAuthOrConfigMissing(err)) return null
-    val deviceEnv = secureBinanceVault.getCredentials(userId)?.environment
+    val deviceEnv = secureBinanceVault.getCredentials(userId, com.example.data.remote.BinanceEnvironment.MAINNET)?.environment
     val decision = OrderSafetyPolicy.canFallbackOrderToDirect(err, "LIVE", deviceEnv)
     if (decision.allowed) {
       markWorkerBlocked(err)

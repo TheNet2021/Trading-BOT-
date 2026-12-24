@@ -134,13 +134,14 @@ class DirectBinanceFuturesClient {
           val parsedErr = parseBinanceErrorMessage(code, body)
           val err = IllegalStateException(parsedErr)
           lastError = err
-          val retryableHostError = safeToRetry && (code == 403 || code == 451 || code >= 500 || code == 429)
+          val retryableHostError = safeToRetry && (code == 401 || code == 403 || code == 451 || code >= 500 || code == 429)
           if (retryableHostError) break else throw err
         } catch (e: CancellationException) {
           throw e
         } catch (e: Exception) {
           if (!safeToRetry) throw e
           if (e is IllegalStateException && e.message?.contains("Binance Futures") == true &&
+            !e.message.orEmpty().contains("(401)") &&
             !e.message.orEmpty().contains("(403)") &&
             !e.message.orEmpty().contains("(451)") &&
             !e.message.orEmpty().contains("(5")
@@ -1986,13 +1987,9 @@ class DirectBinanceFuturesClient {
     const val DEFAULT_RECV_WINDOW_MS = 15_000L
     const val SAFE_BEHIND_BUFFER_MS = 400L
 
-    val MAINNET_HOSTS = listOf(
-      "https://fapi.binance.com",
-      "https://fapi1.binance.com",
-      "https://fapi2.binance.com",
-      "https://fapi3.binance.com"
-    )
-    val TESTNET_HOSTS = listOf("https://testnet.binancefuture.com")
+    val MAINNET_HOSTS = BinanceEnvironment.MAINNET.futuresHosts
+    // Allowlist only: classic testnet + Demo Trading host. Never production.
+    val TESTNET_HOSTS = BinanceEnvironment.TESTNET.futuresHosts
     val SPOT_MAINNET_HOSTS = listOf(
       "https://api.binance.com",
       "https://api1.binance.com",
@@ -2002,8 +1999,12 @@ class DirectBinanceFuturesClient {
     val SPOT_TESTNET_HOSTS = listOf("https://testnet.binance.vision")
     val SAPI_HOSTS = listOf("https://api.binance.com", "https://api1.binance.com")
 
-    fun normalizeEnv(env: String): String =
-      if (env.equals("MAINNET", ignoreCase = true)) "MAINNET" else "TESTNET"
+    /**
+     * Strict environment parsing: an unknown value is rejected outright
+     * instead of silently becoming TESTNET, so a key can never be sent to
+     * the wrong environment's hosts by accident.
+     */
+    fun normalizeEnv(env: String): String = BinanceEnvironment.requireStrict(env).name
 
     private fun spotHostsFor(env: String): List<String> =
       if (normalizeEnv(env) == "TESTNET") SPOT_TESTNET_HOSTS else SPOT_MAINNET_HOSTS

@@ -66,6 +66,8 @@ import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.CyanGlow
 import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.DeepBlack
+import com.example.ui.theme.VwapAmber
+import com.example.ui.theme.OnAccent
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
 import com.example.ui.theme.LossCrimson
@@ -284,7 +286,7 @@ private fun ProChartBody(
                 text = tf,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                color = if (active) androidx.compose.ui.graphics.Color.White else TextSecondary,
+                color = if (active) OnAccent else TextSecondary,
                 maxLines = 1,
                 softWrap = false,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -498,7 +500,7 @@ private fun ProChartBody(
             drawLineSeries(sma20All, CyanGlow, 2.0f)
           }
           if (showVwap) {
-            drawLineSeries(vwapAll, Color(0xFFB45309), 2.2f)
+            drawLineSeries(vwapAll, VwapAmber, 2.2f)
           }
           if (showBoll && bollAll.size >= endIdx) {
             drawLineSeries(bollAll.map { it.upper }, ElectricBlue.copy(alpha = 0.55f), 1.6f)

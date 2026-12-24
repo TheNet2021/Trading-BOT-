@@ -244,6 +244,7 @@ class TradingViewModel(
   val backendUrlState = prefsStore.backendUrlFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
   val workerTokenState = prefsStore.workerTokenFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
   val accentPresetState = prefsStore.accentPresetFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "CYBER_VIOLET")
+  val themeModeState = prefsStore.themeModeFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), prefsStore.mirroredThemeModeOrDefault())
   val currencyDisplayState = prefsStore.currencyDisplayFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "USDT")
   val notificationsEnabledState = prefsStore.notificationsEnabledFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
   val keepTrackingEnabledState = prefsStore.keepTrackingEnabledFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
@@ -1392,6 +1393,7 @@ class TradingViewModel(
   fun showBannerMessage(msg: String) { _actionBanner.value = msg }
   fun setLanguage(lang: String) = viewModelScope.launch { prefsStore.setLanguage(lang); tradingRepo.updateUserSettings(currentUserId, language = lang) }
   fun setAccentPreset(preset: String) = viewModelScope.launch { prefsStore.setAccentPreset(preset) }
+  fun setThemeMode(mode: String) = viewModelScope.launch { prefsStore.setThemeMode(mode) }
   fun setCurrencyDisplay(curr: String) = viewModelScope.launch { prefsStore.setCurrencyDisplay(curr) }
   fun setNotificationsEnabled(enabled: Boolean) = viewModelScope.launch { prefsStore.setNotificationsEnabled(enabled) }
   fun setKeepTrackingEnabled(enabled: Boolean) = viewModelScope.launch {
@@ -3301,7 +3303,7 @@ class TradingViewModel(
     try {
       val cleanKey = apiKey.trim()
       val cleanSecret = apiSecret.trim()
-      val normEnv = if (env.equals("MAINNET", ignoreCase = true)) "MAINNET" else "TESTNET"
+      val normEnv = com.example.data.remote.BinanceEnvironment.requireStrict(env).name
       val api = NetworkFactory.createBackendApi(currentBackendUrl())
       var usedDirectFallback = false
       val res = if (api != null) {

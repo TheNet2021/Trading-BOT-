@@ -30,21 +30,30 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,10 +65,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.remote.BinanceEnvironment
+import com.example.data.repository.QuickMarketOption
 import com.example.domain.AppStrings
 import com.example.domain.formatCryptoPrice
 import com.example.domain.stringsFor
@@ -90,6 +102,7 @@ import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.CreamBackground
 import com.example.ui.theme.GoldGradient
 import com.example.ui.theme.InkGreen
+import com.example.ui.theme.OnGold
 import com.example.ui.theme.OnHeroGold
 import com.example.ui.theme.OnHeroMuted
 import com.example.ui.theme.OnHeroText
@@ -103,11 +116,17 @@ import com.example.ui.theme.ProfitEmerald
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.OnAccent
 import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.WarningAmberBg
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuickTradingScreen(
   strings: AppStrings = stringsFor("ar"),
@@ -117,12 +136,19 @@ fun QuickTradingScreen(
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   var selectedTab by remember { mutableStateOf("trade") }
+  var showAllCoins by remember { mutableStateOf(false) }
+  var showMainnetConfirm by remember { mutableStateOf(false) }
 
   val symbol = state.config.selectedSymbol
   val livePrice = state.livePrices[symbol] ?: state.candles.lastOrNull()?.close ?: 0.0
   val changePct = state.liveChangePct[symbol] ?: 0.0
   val acc = state.account
-  val isReady = acc.connected && acc.isMainnet && acc.futuresEnabled && acc.withdrawalsDisabled
+  val environment = state.executionMode.environment
+  val isTestnet = environment == BinanceEnvironment.TESTNET
+  val isReady = acc.connected &&
+    acc.environment.equals(environment.name, ignoreCase = true) &&
+    acc.futuresEnabled && acc.withdrawalsDisabled
+  val selectedOption = state.markets.firstOrNull { it.symbol == symbol }
 
   LazyColumn(
     modifier = Modifier
@@ -142,9 +168,24 @@ fun QuickTradingScreen(
           Column(modifier = Modifier.weight(1f)) {
             ChipFlowRow {
               StatusChip(
-                text = if (acc.viaDirectBypass) strings.directMainnetLabel else strings.binanceMainnetLabel,
-                color = if (isReady) OnHeroGold else androidx.compose.ui.graphics.Color(0xFFFFB3BC)
+                text = if (isTestnet) {
+                  strings.quickTestnetLabel
+                } else if (acc.viaDirectBypass) {
+                  strings.directMainnetLabel
+                } else {
+                  strings.binanceMainnetLabel
+                },
+                color = if (isTestnet) {
+                  androidx.compose.ui.graphics.Color(0xFFF2C14E)
+                } else if (isReady) {
+                  OnHeroGold
+                } else {
+                  androidx.compose.ui.graphics.Color(0xFFFFB3BC)
+                }
               )
+              if (isTestnet) {
+                StatusChip(strings.quickTestnetVirtualLabel, androidx.compose.ui.graphics.Color(0xFFF2C14E))
+              }
               StatusChip(strings.timedFuturesLabel, OnHeroText)
             }
             Spacer(modifier = Modifier.height(6.dp))
@@ -157,7 +198,13 @@ fun QuickTradingScreen(
               overflow = TextOverflow.Ellipsis
             )
             Text(
-              text = if (acc.viaDirectBypass) strings.quickHeroSubDirect else strings.quickHeroSub,
+              text = if (isTestnet) {
+                strings.quickTestnetDeviceOnlyNote
+              } else if (acc.viaDirectBypass) {
+                strings.quickHeroSubDirect
+              } else {
+                strings.quickHeroSub
+              },
               style = MaterialTheme.typography.bodySmall,
               color = OnHeroMuted
             )
@@ -181,7 +228,7 @@ fun QuickTradingScreen(
         ) {
           Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
             Text(
-              text = strings.availableUsdtRealLabel,
+              text = if (isTestnet) strings.quickAvailableVirtualLabel else strings.availableUsdtRealLabel,
               style = MaterialTheme.typography.labelSmall,
               color = OnHeroMuted,
               maxLines = 2,
@@ -204,12 +251,12 @@ fun QuickTradingScreen(
             }
           }
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!isReady) {
+            if (!isReady && !isTestnet) {
               GradientButton(
                 text = strings.keysLabel,
                 onClick = onOpenBinanceConnection,
                 gradient = GoldGradient,
-                contentColor = InkGreen,
+                contentColor = OnGold,
                 modifier = Modifier.testTag("quick_connect_binance_btn")
               )
             }
@@ -247,7 +294,44 @@ fun QuickTradingScreen(
       }
     }
 
-    // Account blocker warning if not ready for real Mainnet execution
+    // Environment switcher: MAINNET LIVE <-> TESTNET (virtual funds)
+    item {
+      QuickEnvironmentSwitcher(
+        strings = strings,
+        environment = environment,
+        enabled = state.activePosition == null,
+        onSelect = { target ->
+          when {
+            target == environment -> Unit
+            state.activePosition != null -> viewModel.switchEnvironment(target)
+            target == BinanceEnvironment.MAINNET -> showMainnetConfirm = true
+            else -> viewModel.switchEnvironment(target)
+          }
+        }
+      )
+      if (state.activePosition != null) {
+        Text(
+          text = strings.quickEnvSwitchBlockedLabel,
+          style = MaterialTheme.typography.labelSmall,
+          color = WarningAmber,
+          modifier = Modifier.padding(top = 6.dp)
+        )
+      }
+    }
+
+    if (isTestnet) {
+      item {
+        TestnetKeysCard(
+          strings = strings,
+          savedKeyMasked = state.testnetKeyMasked,
+          isSaving = state.isSavingTestnetKeys,
+          onSave = { key, secret -> viewModel.saveTestnetKeys(key, secret) },
+          onDelete = { viewModel.deleteTestnetKeys() }
+        )
+      }
+    }
+
+    // Account blocker warning if not ready for execution
     if (!state.accountError.isNullOrBlank()) {
       item {
         TerminalCard(
@@ -264,12 +348,14 @@ fun QuickTradingScreen(
               modifier = Modifier.weight(1f)
             )
           }
-          PremiumOutlinedButton(
-            text = strings.openBinanceConnectionLabel,
-            onClick = onOpenBinanceConnection,
-            accentColor = WarningAmber,
-            modifier = Modifier.fillMaxWidth()
-          )
+          if (!isTestnet) {
+            PremiumOutlinedButton(
+              text = strings.openBinanceConnectionLabel,
+              onClick = onOpenBinanceConnection,
+              accentColor = WarningAmber,
+              modifier = Modifier.fillMaxWidth()
+            )
+          }
         }
       }
     }
@@ -319,7 +405,7 @@ fun QuickTradingScreen(
               .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
-            state.config.favoritePairs.forEach { pair ->
+            (listOf(symbol) + state.config.favoritePairs).distinct().forEach { pair ->
               val selected = pair == symbol
               val px = state.livePrices[pair] ?: 0.0
               val chg = state.liveChangePct[pair] ?: 0.0
@@ -348,14 +434,58 @@ fun QuickTradingScreen(
                 }
               }
             }
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              color = WarningAmberBg,
+              border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.65f)),
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { showAllCoins = true }
+                .testTag("quick_all_coins_btn")
+            ) {
+              Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                  Icon(
+                    Icons.Default.Search,
+                    contentDescription = strings.quickAllCoinsLabel,
+                    tint = WarningAmber,
+                    modifier = Modifier.size(16.dp)
+                  )
+                  Text(
+                    strings.quickAllCoinsLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                  )
+                }
+                Text(
+                  text = if (state.isLoadingMarkets && state.markets.isEmpty()) {
+                    strings.quickMarketsLoadingLabel
+                  } else {
+                    strings.quickCoinsCountLabel.replace("{count}", state.markets.size.toString())
+                  },
+                  style = MaterialTheme.typography.labelSmall,
+                  color = TextSecondary,
+                  maxLines = 1,
+                  softWrap = false
+                )
+              }
+            }
           }
         }
 
-        // Active real timed position (max 1)
+        // Active timed position (max 1)
         state.activePosition?.let { pos ->
           item {
             ActiveRealQuickPositionCard(
               strings = strings,
+              isTestnet = isTestnet,
               position = pos,
               livePrice = state.livePrices[pos.symbol] ?: pos.lastMarkPrice,
               nowMs = state.nowMs,
@@ -486,7 +616,7 @@ fun QuickTradingScreen(
               accentColor = CyanGlow,
               modifier = Modifier.fillMaxWidth().testTag("quick_amount_input")
             )
-            val effectiveNotional = QuickTradingEngine.effectiveNotionalUsdt(state.config.defaultAmountUsdt)
+            val effectiveNotional = QuickTradingEngine.effectiveNotionalUsdt(state.config.defaultAmountUsdt, selectedOption)
             val estMargin = effectiveNotional / state.config.leverage.coerceAtLeast(1) + effectiveNotional * 0.001
             MetricKeyValueRow(
               label = strings.estMarginFeesLabel
@@ -495,7 +625,7 @@ fun QuickTradingScreen(
               value = "$${"%.2f".format(estMargin)} USDT",
               valueColor = if (acc.connected && estMargin <= acc.availableUsdt) ProfitEmerald else WarningAmber
             )
-            if (state.config.defaultAmountUsdt < QuickTradingEngine.TYPICAL_MIN_NOTIONAL_USDT) {
+            if (state.config.defaultAmountUsdt < effectiveNotional) {
               Text(
                 text = strings.smallBalanceNote,
                 style = MaterialTheme.typography.labelSmall,
@@ -503,13 +633,30 @@ fun QuickTradingScreen(
               )
             }
 
+            if (isTestnet) {
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = WarningAmberBg,
+                border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth()
+              ) {
+                Text(
+                  text = "${strings.quickTestnetLabel} • ${strings.quickTestnetVirtualLabel}",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = WarningAmber,
+                  fontWeight = FontWeight.ExtraBold,
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                  maxLines = 2
+                )
+              }
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
               Button(
                 onClick = { viewModel.placeQuickTrade(QuickDirection.UP) },
                 enabled = !state.isSubmittingOrder && state.activePosition == null,
                 modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("quick_trade_up_btn"),
                 shape = RoundedCornerShape(18.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = ProfitEmerald, contentColor = OnHeroText)
+                colors = ButtonDefaults.buttonColors(containerColor = ProfitEmerald, contentColor = OnAccent)
               ) {
                 Icon(Icons.Default.ArrowUpward, contentDescription = strings.upLongLabel, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -520,7 +667,7 @@ fun QuickTradingScreen(
                 enabled = !state.isSubmittingOrder && state.activePosition == null,
                 modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("quick_trade_down_btn"),
                 shape = RoundedCornerShape(18.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = LossCrimson, contentColor = OnHeroText)
+                colors = ButtonDefaults.buttonColors(containerColor = LossCrimson, contentColor = OnAccent)
               ) {
                 Icon(Icons.Default.ArrowDownward, contentDescription = strings.downShortLabel, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -618,11 +765,57 @@ fun QuickTradingScreen(
 
     item { Spacer(modifier = Modifier.height(16.dp)) }
   }
+
+  if (showAllCoins) {
+    AllCoinsSheet(
+      strings = strings,
+      markets = state.markets,
+      isLoading = state.isLoadingMarkets,
+      marketsError = state.marketsError,
+      selectedSymbol = symbol,
+      favoritePairs = state.config.favoritePairs,
+      amountUsdt = state.config.defaultAmountUsdt,
+      maxTradeAmountUsdt = state.config.maxTradeAmountUsdt,
+      leverage = state.config.leverage,
+      availableUsdt = acc.availableUsdt,
+      accountConnected = acc.connected,
+      onDismiss = { showAllCoins = false },
+      onSelect = { picked ->
+        viewModel.selectSymbol(picked)
+        showAllCoins = false
+      },
+      onToggleFavorite = { viewModel.toggleFavorite(it) },
+      onRetry = { viewModel.refreshMarketsNow() }
+    )
+  }
+
+  if (showMainnetConfirm) {
+    AlertDialog(
+      onDismissRequest = { showMainnetConfirm = false },
+      title = { Text(strings.quickSwitchToMainnetTitle) },
+      text = { Text(strings.quickSwitchToMainnetBody) },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showMainnetConfirm = false
+            viewModel.switchEnvironment(BinanceEnvironment.MAINNET)
+          },
+          modifier = Modifier.testTag("quick_confirm_mainnet_btn")
+        ) { Text(strings.quickConfirmLabel) }
+      },
+      dismissButton = {
+        TextButton(onClick = { showMainnetConfirm = false }) {
+          Text(strings.cancelLabel)
+        }
+      }
+    )
+  }
 }
 
 @Composable
 private fun ActiveRealQuickPositionCard(
   strings: AppStrings,
+  isTestnet: Boolean = false,
   position: ModulePositionDto,
   livePrice: Double,
   nowMs: Long,
@@ -638,6 +831,9 @@ private fun ActiveRealQuickPositionCard(
   TerminalCard(containerColor = ObsidianSurface, borderColor = accent.copy(alpha = 0.65f), padding = 14.dp) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (isTestnet) {
+          StatusPill(strings.quickTestnetLabel, WarningAmber)
+        }
         StatusPill("${position.side} ${position.leverage}x", if (position.side == "LONG") ProfitEmerald else LossCrimson)
         StatusPill(position.orderStatus, CyanGlow)
         Text(position.symbol, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
@@ -850,4 +1046,433 @@ private fun formatQuickTimer(totalSec: Long): String {
   val m = totalSec / 60L
   val s = totalSec % 60L
   return "%02d:%02d".format(m, s)
+}
+
+@Composable
+private fun QuickEnvironmentSwitcher(
+  strings: AppStrings,
+  environment: BinanceEnvironment,
+  enabled: Boolean,
+  onSelect: (BinanceEnvironment) -> Unit
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(20.dp))
+      .background(ObsidianSurface)
+      .border(1.dp, CardBorderNavy, RoundedCornerShape(20.dp))
+      .padding(4.dp),
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    listOf(
+      BinanceEnvironment.MAINNET to strings.quickMainnetLiveLabel,
+      BinanceEnvironment.TESTNET to strings.quickTestnetLabel
+    ).forEach { (env, label) ->
+      val selected = environment == env
+      val selectedColor = if (env == BinanceEnvironment.TESTNET) WarningAmber else ElectricPurple
+      Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) selectedColor else DarkNavySurface,
+        border = BorderStroke(1.dp, if (selected) selectedColor else CardBorderNavy),
+        modifier = Modifier
+          .weight(1f)
+          .heightIn(min = 52.dp)
+          .clip(RoundedCornerShape(16.dp))
+          .clickable(enabled = enabled || selected) { onSelect(env) }
+          .testTag("quick_env_${env.name}")
+      ) {
+        Column(
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+          LtrContent {
+            Text(
+              text = label,
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.ExtraBold,
+              color = if (selected) OnAccent else TextSecondary,
+              maxLines = 1,
+              softWrap = false
+            )
+          }
+          if (env == BinanceEnvironment.TESTNET) {
+            Text(
+              text = strings.quickTestnetVirtualLabel,
+              style = MaterialTheme.typography.labelSmall,
+              color = if (selected) OnAccent else WarningAmber,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun TestnetKeysCard(
+  strings: AppStrings,
+  savedKeyMasked: String?,
+  isSaving: Boolean,
+  onSave: (String, String) -> Unit,
+  onDelete: () -> Unit
+) {
+  var apiKeyInput by remember { mutableStateOf("") }
+  var apiSecretInput by remember { mutableStateOf("") }
+  var showDeleteConfirm by remember { mutableStateOf(false) }
+
+  TerminalCard(
+    containerColor = WarningAmberBg,
+    borderColor = WarningAmber.copy(alpha = 0.7f),
+    padding = 14.dp
+  ) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Icon(Icons.Default.Shield, contentDescription = null, tint = WarningAmber, modifier = Modifier.size(20.dp))
+      Text(
+        strings.quickTestnetKeysTitle,
+        style = MaterialTheme.typography.titleMedium,
+        color = TextPrimary,
+        fontWeight = FontWeight.Bold,
+        maxLines = 2,
+        modifier = Modifier.weight(1f)
+      )
+      StatusPill(strings.quickTestnetLabel, WarningAmber)
+    }
+    Text(strings.quickWhereGetKeysLabel, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+    Text(strings.quickTestnetKeysHint, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+    Text(
+      text = if (savedKeyMasked != null) {
+        strings.quickSavedKeyLabel.replace("{masked}", savedKeyMasked)
+      } else {
+        strings.quickNoTestnetKeyLabel
+      },
+      style = MaterialTheme.typography.labelMedium,
+      color = if (savedKeyMasked != null) ProfitEmerald else TextSecondary,
+      fontWeight = FontWeight.SemiBold
+    )
+    PremiumTextField(
+      label = strings.quickApiKeyLabel,
+      value = apiKeyInput,
+      onValueChange = { apiKeyInput = it },
+      modifier = Modifier.fillMaxWidth().testTag("quick_testnet_api_key_input"),
+      accentColor = WarningAmber
+    )
+    PremiumTextField(
+      label = strings.quickApiSecretLabel,
+      value = apiSecretInput,
+      onValueChange = { apiSecretInput = it },
+      visualTransformation = PasswordVisualTransformation(),
+      modifier = Modifier.fillMaxWidth().testTag("quick_testnet_api_secret_input"),
+      accentColor = WarningAmber
+    )
+    PremiumButton(
+      text = strings.quickTestAndSaveLabel,
+      onClick = {
+        val key = apiKeyInput
+        val secret = apiSecretInput
+        // Clear the fields immediately; secrets never linger in UI state.
+        apiKeyInput = ""
+        apiSecretInput = ""
+        onSave(key, secret)
+      },
+      isLoading = isSaving,
+      accentColor = WarningAmber,
+      modifier = Modifier.fillMaxWidth().testTag("quick_testnet_save_btn")
+    )
+    if (savedKeyMasked != null) {
+      PremiumOutlinedButton(
+        text = strings.quickDeleteTestnetKeyLabel,
+        onClick = { showDeleteConfirm = true },
+        accentColor = LossCrimson,
+        leadingIcon = Icons.Default.Close,
+        modifier = Modifier.fillMaxWidth().testTag("quick_testnet_delete_btn")
+      )
+    }
+  }
+
+  if (showDeleteConfirm) {
+    AlertDialog(
+      onDismissRequest = { showDeleteConfirm = false },
+      title = { Text(strings.quickDeleteTestnetConfirmTitle) },
+      text = { Text(strings.quickDeleteTestnetConfirmBody) },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showDeleteConfirm = false
+            onDelete()
+          },
+          modifier = Modifier.testTag("quick_testnet_delete_confirm_btn")
+        ) { Text(strings.quickConfirmLabel) }
+      },
+      dismissButton = {
+        TextButton(onClick = { showDeleteConfirm = false }) {
+          Text(strings.cancelLabel)
+        }
+      }
+    )
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AllCoinsSheet(
+  strings: AppStrings,
+  markets: List<QuickMarketOption>,
+  isLoading: Boolean,
+  marketsError: String?,
+  selectedSymbol: String,
+  favoritePairs: List<String>,
+  amountUsdt: Double,
+  maxTradeAmountUsdt: Double,
+  leverage: Int,
+  availableUsdt: Double,
+  accountConnected: Boolean,
+  onDismiss: () -> Unit,
+  onSelect: (String) -> Unit,
+  onToggleFavorite: (String) -> Unit,
+  onRetry: () -> Unit
+) {
+  var query by remember { mutableStateOf("") }
+  var debouncedQuery by remember { mutableStateOf("") }
+  var displayLimit by remember { mutableStateOf(80) }
+  var sorted by remember {
+    mutableStateOf<List<Pair<QuickMarketOption, QuickEligibility>>>(emptyList())
+  }
+
+  LaunchedEffect(query) {
+    delay(250L)
+    debouncedQuery = query
+    displayLimit = 80
+  }
+  LaunchedEffect(
+    markets, debouncedQuery, amountUsdt, maxTradeAmountUsdt,
+    leverage, availableUsdt, accountConnected
+  ) {
+    sorted = withContext(Dispatchers.Default) {
+      QuickMarketCatalog.sortForPicker(
+        QuickMarketCatalog.filterByQuery(markets, debouncedQuery)
+      ) { option ->
+        QuickMarketCatalog.eligibility(
+          option = option,
+          amountUsdt = amountUsdt,
+          maxTradeAmountUsdt = maxTradeAmountUsdt,
+          leverage = leverage,
+          availableUsdt = availableUsdt,
+          accountConnected = accountConnected
+        )
+      }
+    }
+  }
+
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    containerColor = DarkNavySurface
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(
+          strings.quickAllCoinsLabel,
+          style = MaterialTheme.typography.titleLarge,
+          color = TextPrimary,
+          fontWeight = FontWeight.Bold,
+          maxLines = 1
+        )
+        Text(
+          strings.quickCoinsCountLabel.replace("{count}", markets.size.toString()),
+          style = MaterialTheme.typography.labelMedium,
+          color = TextSecondary,
+          maxLines = 1
+        )
+      }
+      PremiumTextField(
+        label = strings.quickSearchCoinHint,
+        value = query,
+        onValueChange = { query = it },
+        leadingIcon = Icons.Default.Search,
+        modifier = Modifier.fillMaxWidth().testTag("quick_coin_search_input"),
+        accentColor = CyanGlow
+      )
+      when {
+        isLoading && markets.isEmpty() -> {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(vertical = 24.dp)
+          ) {
+            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+            Text(strings.quickMarketsLoadingLabel, color = TextSecondary)
+          }
+        }
+        markets.isEmpty() -> {
+          Text(
+            text = marketsError ?: strings.quickMarketsErrorLabel,
+            style = MaterialTheme.typography.bodyMedium,
+            color = LossCrimson
+          )
+          PremiumOutlinedButton(
+            text = strings.refreshBalanceLabel,
+            onClick = onRetry,
+            accentColor = CyanGlow,
+            modifier = Modifier.fillMaxWidth().testTag("quick_coins_retry_btn")
+          )
+        }
+        sorted.isEmpty() -> {
+          Text(
+            strings.quickNoCoinsFoundLabel,
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary,
+            modifier = Modifier.padding(vertical = 24.dp)
+          )
+        }
+        else -> {
+          LazyColumn(
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(max = 520.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 16.dp)
+          ) {
+            items(sorted.take(displayLimit), key = { it.first.symbol }) { (option, eligibility) ->
+              QuickCoinRow(
+                strings = strings,
+                option = option,
+                eligibility = eligibility,
+                selected = option.symbol == selectedSymbol,
+                isFavorite = option.symbol in favoritePairs,
+                onSelect = { onSelect(option.symbol) },
+                onToggleFavorite = { onToggleFavorite(option.symbol) }
+              )
+            }
+            if (sorted.size > displayLimit) {
+              item {
+                PremiumOutlinedButton(
+                  text = "${strings.quickShowMoreCoinsLabel} (${sorted.size - displayLimit})",
+                  onClick = { displayLimit += 80 },
+                  accentColor = CyanGlow,
+                  modifier = Modifier.fillMaxWidth().testTag("quick_coins_show_more_btn")
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun QuickCoinRow(
+  strings: AppStrings,
+  option: QuickMarketOption,
+  eligibility: QuickEligibility,
+  selected: Boolean,
+  isFavorite: Boolean,
+  onSelect: () -> Unit,
+  onToggleFavorite: () -> Unit
+) {
+  val badgeColor = when (eligibility.kind) {
+    QuickEligibilityKind.ELIGIBLE -> ProfitEmerald
+    QuickEligibilityKind.UNKNOWN -> TextMuted
+    else -> WarningAmber
+  }
+  val badgeText = when (eligibility.kind) {
+    QuickEligibilityKind.ELIGIBLE -> strings.quickEligibleLabel
+    QuickEligibilityKind.NEEDS_AMOUNT -> strings.quickNeedsAmountLabel
+      .replace("{amount}", "%.2f".format(eligibility.requiredUsdt))
+    QuickEligibilityKind.NEEDS_BALANCE -> strings.quickNeedsBalanceLabel
+      .replace("{amount}", "%.2f".format(eligibility.requiredUsdt))
+    QuickEligibilityKind.EXCEEDS_MAX_TRADE -> strings.quickExceedsMaxLabel
+    QuickEligibilityKind.UNKNOWN -> strings.quickMinOrderLabel
+      .replace("{amount}", "%.2f".format(eligibility.minNotionalUsdt))
+  }
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = if (selected) ElectricPurple.copy(alpha = 0.14f) else ObsidianSurface,
+    border = BorderStroke(
+      1.dp,
+      if (selected) ElectricPurple else CardBorderNavy
+    ),
+    modifier = Modifier
+      .fillMaxWidth()
+      .heightIn(min = 56.dp)
+      .clip(RoundedCornerShape(16.dp))
+      .clickable { onSelect() }
+      .testTag("quick_coin_${option.symbol}")
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        LtrContent {
+          Text(
+            option.symbol.removeSuffix("USDT") + "/USDT",
+            style = MaterialTheme.typography.labelLarge,
+            color = TextPrimary,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
+        Text(
+          text = strings.quickMinOrderLabel
+            .replace("{amount}", "%.2f".format(eligibility.minNotionalUsdt)),
+          style = MaterialTheme.typography.labelSmall,
+          color = TextMuted,
+          maxLines = 1
+        )
+      }
+      Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        LtrContent {
+          Text(
+            if (option.lastPrice > 0.0) formatCryptoPrice(option.lastPrice) else "--",
+            style = MaterialTheme.typography.labelMedium,
+            color = TextPrimary,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
+        LtrContent {
+          Text(
+            "${if (option.changePct >= 0) "+" else ""}${"%.1f".format(option.changePct)}%",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (option.changePct >= 0) ProfitEmerald else LossCrimson,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
+      }
+      StatusPill(badgeText, badgeColor)
+      IconButton(
+        onClick = onToggleFavorite,
+        modifier = Modifier.size(48.dp).testTag("quick_fav_${option.symbol}")
+      ) {
+        Icon(
+          imageVector = if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+          contentDescription = if (isFavorite) {
+            strings.quickRemoveFavoriteLabel
+          } else {
+            strings.quickAddFavoriteLabel
+          },
+          tint = if (isFavorite) WarningAmber else TextMuted,
+          modifier = Modifier.size(22.dp)
+        )
+      }
+    }
+  }
 }

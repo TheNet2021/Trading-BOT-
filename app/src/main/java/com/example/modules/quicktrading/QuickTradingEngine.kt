@@ -1,5 +1,7 @@
 package com.example.modules.quicktrading
 
+import com.example.data.remote.BinanceEnvironment
+import com.example.data.repository.QuickMarketOption
 import com.example.domain.CandleBar
 import com.example.domain.IndicatorSnapshot
 import com.example.modules.common.ModulePositionDto
@@ -22,6 +24,11 @@ object QuickTradingEngine {
    */
   fun effectiveNotionalUsdt(amountUsdt: Double): Double =
     maxOf(amountUsdt, TYPICAL_MIN_NOTIONAL_USDT)
+
+  /** Effective notional for a concrete symbol (step-aligned minimum). */
+  fun effectiveNotionalUsdt(amountUsdt: Double, option: QuickMarketOption?): Double =
+    if (option == null) effectiveNotionalUsdt(amountUsdt)
+    else maxOf(amountUsdt, QuickMarketCatalog.effectiveMinNotionalUsdt(option))
 
   fun analyzeDirection(
     symbol: String,
@@ -186,15 +193,23 @@ object QuickTradingEngine {
     stats: ModuleRealizedStatsDto,
     direction: QuickDirection,
     amountUsdt: Double,
-    entryPrice: Double
+    entryPrice: Double,
+    environment: BinanceEnvironment = BinanceEnvironment.MAINNET,
+    marketOption: QuickMarketOption? = null
   ): String? {
     if (direction == QuickDirection.NEUTRAL) {
       return "Select UP (LONG) or DOWN (SHORT)."
     }
     if (!account.connected) {
-      return account.blockerReason ?: "Connect Binance Mainnet API keys on the backend first."
+      return account.blockerReason
+        ?: "Connect Binance ${environment.name} API keys first."
     }
-    if (!account.isMainnet) {
+    // Unknown or mismatched environment blocks execution — never guessed.
+    if (!account.environment.equals(environment.name, ignoreCase = true)) {
+      return "Environment mismatch: Quick Trading is set to ${environment.name} but the connected " +
+        "account reports '${account.environment.ifBlank { "UNKNOWN" }}'. Refusing to trade."
+    }
+    if (environment == BinanceEnvironment.MAINNET && !account.isMainnet) {
       return "Real-money mode requires Binance MAINNET keys (current key is ${account.environment})."
     }
     if (!account.withdrawalsDisabled) {
@@ -212,14 +227,23 @@ object QuickTradingEngine {
     if (amountUsdt < MIN_CONFIGURABLE_AMOUNT_USDT || !amountUsdt.isFinite()) {
       return "Trade amount must be at least $${"%.2f".format(MIN_CONFIGURABLE_AMOUNT_USDT)} USDT."
     }
-    val effectiveNotional = effectiveNotionalUsdt(amountUsdt)
+    val symbolMinNotional = marketOption?.let { QuickMarketCatalog.effectiveMinNotionalUsdt(it) }
+    if (symbolMinNotional != null &&
+      amountUsdt < symbolMinNotional &&
+      symbolMinNotional > QuickMarketCatalog.SMALL_ACCOUNT_BUMP_MAX_NOTIONAL_USDT
+    ) {
+      return "Order notional $${"%.2f".format(amountUsdt)} is below Binance MIN_NOTIONAL " +
+        "($${"%.2f".format(symbolMinNotional)}) for ${marketOption.symbol}, which is too large " +
+        "to auto-raise for a small balance. Increase the amount."
+    }
+    val effectiveNotional = effectiveNotionalUsdt(amountUsdt, marketOption)
     if (effectiveNotional > config.maxTradeAmountUsdt) {
       return "Effective order notional $${"%.2f".format(effectiveNotional)} (Binance minimum) exceeds Quick Trading max trade limit ($${"%.2f".format(config.maxTradeAmountUsdt)})."
     }
     val requiredMarginAndFees = effectiveNotional / config.leverage.coerceAtLeast(1) +
       effectiveNotional * 0.001 // round-trip taker fee estimate
     if (requiredMarginAndFees > account.availableUsdt) {
-      return "Insufficient real Binance USDT available margin ($${"%.2f".format(account.availableUsdt)} free, need $${"%.2f".format(requiredMarginAndFees)} margin+fees for $${"%.2f".format(effectiveNotional)} notional)."
+      return "Insufficient Binance ${environment.name} USDT available margin ($${"%.2f".format(account.availableUsdt)} free, need $${"%.2f".format(requiredMarginAndFees)} margin+fees for $${"%.2f".format(effectiveNotional)} notional)."
     }
     if (config.maxDailyLossUsdt > 0.0 && stats.todayRealizedPnlUsdt <= -config.maxDailyLossUsdt) {
       return "Daily loss limit reached ($${"%.2f".format(stats.todayRealizedPnlUsdt)}). Trading paused for safety."
@@ -234,7 +258,9 @@ object QuickTradingEngine {
     activePosition: ModulePositionDto?,
     stats: ModuleRealizedStatsDto,
     lastAutoTradeAtMs: Long,
-    nowMs: Long
+    nowMs: Long,
+    environment: BinanceEnvironment = BinanceEnvironment.MAINNET,
+    marketOption: QuickMarketOption? = null
   ): Boolean {
     if (!config.autoTradeEnabled || signal == null) return false
     if (signal.direction == QuickDirection.NEUTRAL) return false
@@ -248,7 +274,9 @@ object QuickTradingEngine {
       stats = stats,
       direction = signal.direction,
       amountUsdt = config.defaultAmountUsdt,
-      entryPrice = 1.0
+      entryPrice = marketOption?.lastPrice?.takeIf { it > 0.0 } ?: 1.0,
+      environment = environment,
+      marketOption = marketOption
     ) == null
   }
 

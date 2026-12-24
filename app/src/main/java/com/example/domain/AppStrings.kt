@@ -486,9 +486,68 @@ class AppStrings(val isArabic: Boolean) {
   var rankedWordLabel: String = ""
   var controlSuiteTitle: String = ""
   var controlSuiteSub: String = ""
+  var themeModeTitle: String = ""
+  var themeLightLabel: String = ""
+  var themeDarkLabel: String = ""
+  var themeSystemLabel: String = ""
+  var themeModeHint: String = ""
+  var quickAllCoinsLabel: String = ""
+  var quickSearchCoinHint: String = ""
+  var quickCoinsCountLabel: String = ""
+  var quickEligibleLabel: String = ""
+  var quickNeedsAmountLabel: String = ""
+  var quickNeedsBalanceLabel: String = ""
+  var quickMinOrderLabel: String = ""
+  var quickExceedsMaxLabel: String = ""
+  var quickNoCoinsFoundLabel: String = ""
+  var quickShowMoreCoinsLabel: String = ""
+  var quickMarketsLoadingLabel: String = ""
+  var quickMarketsErrorLabel: String = ""
+  var quickMainnetLiveLabel: String = ""
+  var quickTestnetLabel: String = ""
+  var quickTestnetVirtualLabel: String = ""
+  var quickAvailableVirtualLabel: String = ""
+  var quickTestnetKeysTitle: String = ""
+  var quickTestnetKeysHint: String = ""
+  var quickApiKeyLabel: String = ""
+  var quickApiSecretLabel: String = ""
+  var quickTestAndSaveLabel: String = ""
+  var quickDeleteTestnetKeyLabel: String = ""
+  var quickDeleteTestnetConfirmTitle: String = ""
+  var quickDeleteTestnetConfirmBody: String = ""
+  var quickSavedKeyLabel: String = ""
+  var quickNoTestnetKeyLabel: String = ""
+  var quickSwitchToMainnetTitle: String = ""
+  var quickSwitchToMainnetBody: String = ""
+  var quickConfirmLabel: String = ""
+  var quickEnvSwitchBlockedLabel: String = ""
+  var quickTestnetDeviceOnlyNote: String = ""
+  var quickWhereGetKeysLabel: String = ""
+  var quickFavoriteLabel: String = ""
+  var quickAddFavoriteLabel: String = ""
+  var quickRemoveFavoriteLabel: String = ""
 }
 
+// One cached instance per language: rebuilding ~500 strings on every
+// recomposition broke Compose skipping across the whole shell.
+@Volatile
+private var cachedArabicStrings: AppStrings? = null
+
+@Volatile
+private var cachedEnglishStrings: AppStrings? = null
+
 fun stringsFor(lang: String): AppStrings {
+  if (lang == "ar") {
+    cachedArabicStrings?.let { return it }
+  } else {
+    cachedEnglishStrings?.let { return it }
+  }
+  val built = buildStrings(lang)
+  if (lang == "ar") cachedArabicStrings = built else cachedEnglishStrings = built
+  return built
+}
+
+private fun buildStrings(lang: String): AppStrings {
   return if (lang == "ar") {
     AppStrings(isArabic = true).apply {
       appName = "NEMOTRADE AI"
@@ -964,6 +1023,46 @@ fun stringsFor(lang: String): AppStrings {
       rankedWordLabel = "مرتبة"
       controlSuiteTitle = "مركز التحكم والتداول"
       controlSuiteSub = "الاستراتيجيات وأدوات التحليل وأمان Binance وإعدادات الذكاء الاصطناعي."
+      themeModeTitle = "وضع المظهر"
+      themeLightLabel = "فاتح"
+      themeDarkLabel = "داكن"
+      themeSystemLabel = "حسب النظام"
+      themeModeHint = "يُطبَّق فوراً على كل الشاشات ويُحفظ على الجهاز."
+      quickAllCoinsLabel = "كل العملات"
+      quickSearchCoinHint = "ابحث عن عملة… مثال BTC"
+      quickCoinsCountLabel = "{count} عملة متاحة"
+      quickEligibleLabel = "مؤهلة"
+      quickNeedsAmountLabel = "تحتاج مبلغ ${amount}"
+      quickNeedsBalanceLabel = "تحتاج رصيد ${amount}"
+      quickMinOrderLabel = "حد أدنى ${amount}"
+      quickExceedsMaxLabel = "تتجاوز حد الصفقة"
+      quickNoCoinsFoundLabel = "لا توجد عملة مطابقة لبحثك."
+      quickShowMoreCoinsLabel = "عرض المزيد"
+      quickMarketsLoadingLabel = "جارٍ جلب كل الأسواق…"
+      quickMarketsErrorLabel = "تعذّر جلب قائمة الأسواق. تحقق من الاتصال وحاول مجدداً."
+      quickMainnetLiveLabel = "MAINNET LIVE"
+      quickTestnetLabel = "TESTNET"
+      quickTestnetVirtualLabel = "أموال افتراضية — للتجربة فقط"
+      quickAvailableVirtualLabel = "USDT الافتراضي المتاح (Testnet)"
+      quickTestnetKeysTitle = "مفاتيح Testnet الخاصة"
+      quickTestnetKeysHint = "تُحفظ مشفّرة على هذا الجهاز فقط ولا تُرسل إلى الخادم أبداً. التداول التجريبي يعمل ما دام التطبيق حياً."
+      quickApiKeyLabel = "مفتاح API (Testnet)"
+      quickApiSecretLabel = "المفتاح السري (Testnet)"
+      quickTestAndSaveLabel = "اختبار الاتصال والحفظ"
+      quickDeleteTestnetKeyLabel = "حذف مفاتيح Testnet"
+      quickDeleteTestnetConfirmTitle = "حذف مفاتيح Testnet؟"
+      quickDeleteTestnetConfirmBody = "سيُحذف مفتاح Testnet من هذا الجهاز فقط. مفاتيح Mainnet لن تتأثر."
+      quickSavedKeyLabel = "المفتاح المحفوظ: {masked}"
+      quickNoTestnetKeyLabel = "لا توجد مفاتيح Testnet محفوظة بعد."
+      quickSwitchToMainnetTitle = "العودة إلى التداول الحقيقي؟"
+      quickSwitchToMainnetBody = "ستعود إلى MAINNET LIVE بأموال حقيقية. تأكد قبل المتابعة."
+      quickConfirmLabel = "تأكيد"
+      quickEnvSwitchBlockedLabel = "أغلق المركز النشط أولاً قبل تبديل البيئة."
+      quickTestnetDeviceOnlyNote = "تنفيذ Testnet يتم مباشرة من جهازك إلى Binance Testnet دون المرور بالخادم."
+      quickWhereGetKeysLabel = "احصل على مفاتيح تجريبية مجانية من demo.binance.com أو testnet.binancefuture.com ثم الصقها هنا."
+      quickFavoriteLabel = "المفضلة"
+      quickAddFavoriteLabel = "إضافة للمفضلة"
+      quickRemoveFavoriteLabel = "إزالة من المفضلة"
     }
   } else {
     AppStrings(isArabic = false).apply {
@@ -1440,6 +1539,46 @@ fun stringsFor(lang: String): AppStrings {
       rankedWordLabel = "ranked"
       controlSuiteTitle = "Control & trading suite"
       controlSuiteSub = "Strategies, quant tools, Binance security & AI configuration."
+      themeModeTitle = "Appearance mode"
+      themeLightLabel = "Light"
+      themeDarkLabel = "Dark"
+      themeSystemLabel = "System"
+      themeModeHint = "Applies instantly to every screen and is saved on this device."
+      quickAllCoinsLabel = "All coins"
+      quickSearchCoinHint = "Search a coin… e.g. BTC"
+      quickCoinsCountLabel = "{count} coins available"
+      quickEligibleLabel = "Eligible"
+      quickNeedsAmountLabel = "Needs ${amount} amount"
+      quickNeedsBalanceLabel = "Needs ${amount} balance"
+      quickMinOrderLabel = "Min ${amount}"
+      quickExceedsMaxLabel = "Above trade limit"
+      quickNoCoinsFoundLabel = "No coin matches your search."
+      quickShowMoreCoinsLabel = "Show more"
+      quickMarketsLoadingLabel = "Loading all markets…"
+      quickMarketsErrorLabel = "Could not load the market list. Check your connection and retry."
+      quickMainnetLiveLabel = "MAINNET LIVE"
+      quickTestnetLabel = "TESTNET"
+      quickTestnetVirtualLabel = "Virtual funds — practice only"
+      quickAvailableVirtualLabel = "Available virtual USDT (Testnet)"
+      quickTestnetKeysTitle = "Your Testnet keys"
+      quickTestnetKeysHint = "Stored encrypted on this device only and never sent to the server. Practice trading runs while the app is alive."
+      quickApiKeyLabel = "API key (Testnet)"
+      quickApiSecretLabel = "API secret (Testnet)"
+      quickTestAndSaveLabel = "Test connection & save"
+      quickDeleteTestnetKeyLabel = "Delete Testnet keys"
+      quickDeleteTestnetConfirmTitle = "Delete Testnet keys?"
+      quickDeleteTestnetConfirmBody = "Your Testnet key will be removed from this device only. Mainnet keys are not affected."
+      quickSavedKeyLabel = "Saved key: {masked}"
+      quickNoTestnetKeyLabel = "No Testnet keys saved yet."
+      quickSwitchToMainnetTitle = "Return to real trading?"
+      quickSwitchToMainnetBody = "You are switching back to MAINNET LIVE with real funds. Confirm to continue."
+      quickConfirmLabel = "Confirm"
+      quickEnvSwitchBlockedLabel = "Close the active position before switching environment."
+      quickTestnetDeviceOnlyNote = "Testnet execution goes directly from your device to Binance Testnet, never through the server."
+      quickWhereGetKeysLabel = "Get free practice keys from demo.binance.com or testnet.binancefuture.com, then paste them here."
+      quickFavoriteLabel = "Favorites"
+      quickAddFavoriteLabel = "Add to favorites"
+      quickRemoveFavoriteLabel = "Remove from favorites"
     }
   }
 }

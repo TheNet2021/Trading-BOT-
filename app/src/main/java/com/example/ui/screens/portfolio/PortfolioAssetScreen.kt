@@ -81,6 +81,7 @@ import com.example.ui.components.TerminalCard
 import com.example.ui.theme.CyanGlow
 import com.example.ui.theme.GoldGradient
 import com.example.ui.theme.InkGreen
+import com.example.ui.theme.OnGold
 import com.example.ui.theme.OnHeroGold
 import com.example.ui.theme.OnHeroMuted
 import com.example.ui.theme.OnHeroText
@@ -327,7 +328,7 @@ fun PortfolioAssetScreen(
               modifier = Modifier.weight(1f).testTag("portfolio_sync_binance_btn"),
               leadingIcon = Icons.Default.Sync,
               gradient = GoldGradient,
-              contentColor = InkGreen
+              contentColor = OnGold
             )
           } else {
             GradientButton(
@@ -336,7 +337,7 @@ fun PortfolioAssetScreen(
               modifier = Modifier.weight(1f).testTag("portfolio_link_binance_btn"),
               leadingIcon = Icons.Default.Hub,
               gradient = GoldGradient,
-              contentColor = InkGreen
+              contentColor = OnGold
             )
           }
           GradientButton(

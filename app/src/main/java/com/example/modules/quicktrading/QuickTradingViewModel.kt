@@ -2,6 +2,7 @@ package com.example.modules.quicktrading
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.remote.BinanceEnvironment
 import com.example.data.repository.MarketDataRepository
 import com.example.domain.TechnicalIndicators
 import com.example.domain.formatCryptoPrice
@@ -37,21 +38,187 @@ class QuickTradingViewModel(
   private var closeAttemptedForPosId: String? = null
   private var lastOpportunityNotifAtMs = 0L
 
+  private val environment: BinanceEnvironment
+    get() = _uiState.value.executionMode.environment
+
   init {
-    val cfg = store.loadConfig()
-    _uiState.update { it.copy(config = cfg, nowMs = System.currentTimeMillis()) }
+    val env = store.loadEnvironment()
+    val cfg = store.loadConfig(env).copy(autoTradeEnabled = false)
+    _uiState.update {
+      it.copy(
+        executionMode = QuickExecutionMode.of(env),
+        config = cfg,
+        testnetKeyMasked = backendClient.savedTestnetKeyMasked(),
+        nowMs = System.currentTimeMillis()
+      )
+    }
 
     startCountdownAndAutoExpiryLoop()
     startTickerLoop()
     startKlineLoop()
     startBackendSyncLoop()
+    startMarketsLoop()
     observeLiveStreamTicks()
+  }
+
+  /**
+   * Switches MAINNET LIVE <-> TESTNET. Blocked while a position is active;
+   * Auto-Trade is always switched off by a switch; each environment keeps
+   * its own saved Quick settings.
+   */
+  fun switchEnvironment(target: BinanceEnvironment) {
+    val current = environment
+    if (target == current) return
+    if (!QuickEnvironmentPolicy.canSwitch(_uiState.value.activePosition != null)) {
+      _uiState.update {
+        it.copy(bannerMessage = "Close the active ${current.name} position before switching environment.")
+      }
+      return
+    }
+    store.saveConfig(_uiState.value.config.copy(autoTradeEnabled = false), current)
+    store.saveEnvironment(target)
+    val cfg = store.loadConfig(target).copy(autoTradeEnabled = false)
+    closeAttemptedForPosId = null
+    _uiState.update {
+      it.copy(
+        executionMode = QuickExecutionMode.of(target),
+        config = cfg,
+        account = com.example.modules.common.ModulesAccountSummaryDto(environment = target.name),
+        activePosition = null,
+        history = emptyList(),
+        auditLog = emptyList(),
+        stats = com.example.modules.common.ModuleRealizedStatsDto(),
+        livePrices = emptyMap(),
+        liveChangePct = emptyMap(),
+        candles = emptyList(),
+        indicatorSnapshot = null,
+        aiSignal = null,
+        markets = emptyList(),
+        marketsError = null,
+        testnetKeyMasked = backendClient.savedTestnetKeyMasked(),
+        accountError = null,
+        bannerMessage = if (target == BinanceEnvironment.TESTNET) {
+          "TESTNET • Virtual funds only. Execution runs directly from this device."
+        } else {
+          "MAINNET LIVE • Real funds."
+        }
+      )
+    }
+    viewModelScope.launch {
+      refreshMarkets()
+      refreshAccountAndState()
+      refreshSelectedChartInternal(showSpinner = true)
+    }
+  }
+
+  /** Verifies + saves Testnet keys (device vault only, after verification). */
+  fun saveTestnetKeys(apiKey: String, apiSecret: String) {
+    if (_uiState.value.isSavingTestnetKeys) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isSavingTestnetKeys = true, bannerMessage = null) }
+      val res = withContext(Dispatchers.IO) {
+        backendClient.verifyAndSaveTestnetKeys(apiKey, apiSecret)
+      }
+      res.onSuccess { summary ->
+        _uiState.update { cur ->
+          cur.copy(
+            isSavingTestnetKeys = false,
+            testnetKeyMasked = backendClient.savedTestnetKeyMasked(),
+            account = if (environment == BinanceEnvironment.TESTNET) summary else cur.account,
+            accountError = if (environment == BinanceEnvironment.TESTNET) summary.blockerReason else cur.accountError,
+            bannerMessage = "TESTNET keys verified and saved on this device. Virtual balance $" +
+              "%.2f".format(summary.availableUsdt) + " USDT."
+          )
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isSavingTestnetKeys = false,
+            bannerMessage = "Testnet key verification failed: ${err.message ?: "check the keys and retry"}"
+          )
+        }
+      }
+    }
+  }
+
+  fun deleteTestnetKeys() {
+    if (environment == BinanceEnvironment.TESTNET && _uiState.value.activePosition != null) {
+      _uiState.update {
+        it.copy(bannerMessage = "Close the active TESTNET position before deleting its keys.")
+      }
+      return
+    }
+    backendClient.deleteTestnetKeys()
+    _uiState.update { cur ->
+      cur.copy(
+        testnetKeyMasked = null,
+        account = if (environment == BinanceEnvironment.TESTNET) {
+          com.example.modules.common.ModulesAccountSummaryDto(
+            environment = BinanceEnvironment.TESTNET.name,
+            blockerReason = "Add your Binance Testnet/Demo API keys to practice with virtual funds."
+          )
+        } else {
+          cur.account
+        },
+        bannerMessage = "Testnet keys deleted from this device. Mainnet keys were not touched."
+      )
+    }
+  }
+
+  private fun startMarketsLoop() {
+    viewModelScope.launch {
+      refreshMarkets()
+      while (isActive) {
+        delay(60_000L)
+        refreshMarkets(silent = true)
+      }
+    }
+  }
+
+  fun refreshMarketsNow() {
+    viewModelScope.launch { refreshMarkets() }
+  }
+
+  private suspend fun refreshMarkets(silent: Boolean = false) {
+    val env = environment
+    if (!silent) _uiState.update { it.copy(isLoadingMarkets = true) }
+    val res = withContext(Dispatchers.IO) {
+      marketRepo.fetchQuickMarkets(testnet = env.isTestnet)
+    }
+    // Ignore a stale response if the user switched environment meanwhile.
+    if (environment != env) return
+    res.onSuccess { options ->
+      _uiState.update { cur ->
+        val watched = (cur.config.favoritePairs + cur.config.selectedSymbol +
+          listOfNotNull(cur.activePosition?.symbol)).toSet()
+        val seedPrices = options
+          .filter { it.symbol in watched && it.lastPrice > 0.0 }
+          .associate { it.symbol to it.lastPrice }
+        val seedChange = options
+          .filter { it.symbol in watched }
+          .associate { it.symbol to it.changePct }
+        cur.copy(
+          markets = options,
+          isLoadingMarkets = false,
+          marketsError = null,
+          livePrices = cur.livePrices + seedPrices,
+          liveChangePct = cur.liveChangePct + seedChange
+        )
+      }
+    }.onFailure { err ->
+      _uiState.update {
+        it.copy(
+          isLoadingMarkets = false,
+          marketsError = err.message ?: "Could not load the market list."
+        )
+      }
+    }
   }
 
   private fun observeLiveStreamTicks() {
     viewModelScope.launch {
       marketRepo.mainnetTickers.collect { entities ->
-        if (entities.isEmpty()) return@collect
+        if (entities.isEmpty() || environment != BinanceEnvironment.MAINNET) return@collect
         val priceUpdates = mutableMapOf<String, Double>()
         val pctUpdates = mutableMapOf<String, Double>()
         entities.forEach { entity ->
@@ -85,10 +252,12 @@ class QuickTradingViewModel(
   private fun startTickerLoop() {
     viewModelScope.launch {
       while (isActive) {
-        val pairs = _uiState.value.config.favoritePairs
+        val st = _uiState.value
+        val pairs = (st.config.favoritePairs + st.config.selectedSymbol +
+          listOfNotNull(st.activePosition?.symbol)).distinct()
         try {
           val res = withContext(Dispatchers.IO) {
-            marketRepo.refreshTickers(symbols = pairs, testnet = false)
+            marketRepo.refreshTickers(symbols = pairs, testnet = environment.isTestnet)
           }
           res.getOrNull()?.let { entities ->
             val pMap = entities.filter { it.lastPrice > 0.0 }.associate { it.symbol to it.lastPrice }
@@ -159,6 +328,7 @@ class QuickTradingViewModel(
 
   fun refreshAllNow() {
     viewModelScope.launch {
+      refreshMarkets(silent = true)
       refreshAccountAndState(silent = false)
       refreshSelectedChartInternal(showSpinner = true)
     }
@@ -166,7 +336,8 @@ class QuickTradingViewModel(
 
   private suspend fun refreshAccountAndState(silent: Boolean = false) {
     if (!silent) _uiState.update { it.copy(isLoadingAccount = true) }
-    val accRes = withContext(Dispatchers.IO) { backendClient.fetchAccount() }
+    val env = environment
+    val accRes = withContext(Dispatchers.IO) { backendClient.fetchAccount(env) }
     accRes.onSuccess { acc ->
       _uiState.update {
         it.copy(
@@ -179,17 +350,20 @@ class QuickTradingViewModel(
       _uiState.update {
         it.copy(
           isLoadingAccount = false,
-          accountError = err.message ?: "Unable to connect to Binance Mainnet backend."
+          accountError = err.message ?: "Unable to connect to Binance ${env.name}."
         )
       }
     }
 
-    val stateRes = withContext(Dispatchers.IO) { backendClient.syncQuick() }
+    val stateRes = withContext(Dispatchers.IO) { backendClient.syncQuick(env) }
     stateRes.onSuccess { applyBackendState(it) }
       .onFailure {
-        // Fallback read-only state if sync failed temporarily
-        val fallback = withContext(Dispatchers.IO) { backendClient.fetchState() }
-        fallback.onSuccess { applyBackendState(it.quick) }
+        if (env == BinanceEnvironment.MAINNET) {
+          // Fallback read-only state if sync failed temporarily (Mainnet only;
+          // Testnet state never comes from the backend).
+          val fallback = withContext(Dispatchers.IO) { backendClient.fetchState() }
+          fallback.onSuccess { applyBackendState(it.quick) }
+        }
       }
   }
 
@@ -233,8 +407,9 @@ class QuickTradingViewModel(
       )
     }.map { it.id }
     if (ackIds.isNotEmpty()) {
+      val env = environment
       viewModelScope.launch(Dispatchers.IO) {
-        backendClient.ackNotifications("QUICK", ackIds)
+        backendClient.ackNotifications("QUICK", ackIds, env)
       }
     }
   }
@@ -242,18 +417,49 @@ class QuickTradingViewModel(
   fun selectSymbol(symbol: String) {
     val clean = symbol.trim().uppercase()
     if (clean.isBlank() || clean == _uiState.value.config.selectedSymbol) return
+    val markets = _uiState.value.markets
+    val option = markets.firstOrNull { it.symbol == clean }
+    if (markets.isNotEmpty() && (option == null || !option.status.equals("TRADING", true))) {
+      _uiState.update {
+        it.copy(bannerMessage = "$clean is not currently TRADING on Binance ${environment.name}.")
+      }
+      return
+    }
     val updated = _uiState.value.config.copy(selectedSymbol = clean)
-    store.saveConfig(updated)
+    store.saveConfig(updated, environment)
     _uiState.update {
       it.copy(
         config = updated,
         candles = emptyList(),
         indicatorSnapshot = null,
-        aiSignal = null
+        aiSignal = null,
+        livePrices = if (option != null && option.lastPrice > 0.0) {
+          it.livePrices + (clean to option.lastPrice)
+        } else {
+          it.livePrices
+        },
+        liveChangePct = if (option != null) {
+          it.liveChangePct + (clean to option.changePct)
+        } else {
+          it.liveChangePct
+        }
       )
     }
     viewModelScope.launch {
       refreshSelectedChartInternal(showSpinner = true)
+    }
+  }
+
+  fun toggleFavorite(symbol: String) {
+    val clean = symbol.trim().uppercase()
+    if (clean.isBlank()) return
+    updateConfigLocal { cfg ->
+      val favorites = if (clean in cfg.favoritePairs) {
+        cfg.favoritePairs - clean
+      } else {
+        cfg.favoritePairs + clean
+      }
+      cfg.copy(favoritePairs = favorites)
     }
   }
 
@@ -281,7 +487,7 @@ class QuickTradingViewModel(
     _uiState.update {
       it.copy(
         bannerMessage = if (enabled) {
-          "AI Quick Auto-Trading ON (REAL BINANCE MAINNET • min ${_uiState.value.config.minAutoConfidence}% conf)"
+          "AI Quick Auto-Trading ON (${environment.badge} • min ${_uiState.value.config.minAutoConfidence}% conf)"
         } else {
           "AI Quick Auto-Trading paused."
         }
@@ -323,7 +529,8 @@ class QuickTradingViewModel(
             marginType = "ISOLATED",
             maxOpenPositions = 1,
             cooldownSeconds = safeCooldown
-          )
+          ),
+          environment
         )
       }
       res.onSuccess {
@@ -350,6 +557,8 @@ class QuickTradingViewModel(
     val duration = durationOverride ?: config.defaultDuration
     val entryPrice = state.livePrices[symbol] ?: state.candles.lastOrNull()?.close ?: 0.0
 
+    val env = environment
+    val marketOption = state.markets.firstOrNull { it.symbol == symbol }
     val rejection = QuickTradingEngine.validateRealEntry(
       config = config,
       account = state.account,
@@ -357,7 +566,9 @@ class QuickTradingViewModel(
       stats = state.stats,
       direction = direction,
       amountUsdt = amount,
-      entryPrice = entryPrice
+      entryPrice = entryPrice,
+      environment = env,
+      marketOption = marketOption
     )
     if (rejection != null) {
       if (source == "MANUAL") _uiState.update { it.copy(bannerMessage = rejection) }
@@ -381,7 +592,8 @@ class QuickTradingViewModel(
             entryReason = "$source: $reason",
             aiConfidence = state.aiSignal?.confidence ?: 0,
             clientOrderId = clientOrderId
-          )
+          ),
+          env
         )
       }
       res.onSuccess { opened ->
@@ -392,11 +604,11 @@ class QuickTradingViewModel(
           it.copy(
             isSubmittingOrder = false,
             lastAutoTradeAtMs = if (source == "AI_AUTO") System.currentTimeMillis() else it.lastAutoTradeAtMs,
-            bannerMessage = "LIVE ${pos.side} ${pos.symbol} OPENED (#${pos.openOrderId}) @ ${formatCryptoPrice(pos.entryPrice)}"
+            bannerMessage = "${env.badge} ${pos.side} ${pos.symbol} OPENED (#${pos.openOrderId}) @ ${formatCryptoPrice(pos.entryPrice)}"
           )
         }
         // Immediately refresh real Binance available balance
-        withContext(Dispatchers.IO) { backendClient.fetchAccount() }.onSuccess { acc ->
+        withContext(Dispatchers.IO) { backendClient.fetchAccount(env) }.onSuccess { acc ->
           _uiState.update { it.copy(account = acc, accountError = acc.blockerReason) }
         }
       }.onFailure { err ->
@@ -408,15 +620,15 @@ class QuickTradingViewModel(
           )
         }
         notificationDispatcher.postGenericNotification(
-          idKey = "quick_rej_$clientOrderId",
-          title = "AI Quick Trading • $sideLabel $symbol Rejected",
+          idKey = "quick_rej_${env.name}_$clientOrderId",
+          title = "${if (env.isTestnet) "[TESTNET] " else ""}AI Quick Trading • $sideLabel $symbol Rejected",
           body = "Amount $${"%.2f".format(amount)} • Entry ${formatCryptoPrice(entryPrice)} • Status FAILED • ${err.message ?: "Rejected"}",
           notificationsEnabled = config.notificationsEnabled,
           highPriority = true,
           destination = TradeNotificationDispatcher.DEST_QUICK
         )
         // Reconcile state in case order succeeded before network timeout
-        withContext(Dispatchers.IO) { backendClient.syncQuick() }.onSuccess { applyBackendState(it) }
+        withContext(Dispatchers.IO) { backendClient.syncQuick(env) }.onSuccess { applyBackendState(it) }
       }
     }
   }
@@ -424,10 +636,11 @@ class QuickTradingViewModel(
   fun closeActivePosition(reason: String = "Manual Close") {
     val active = _uiState.value.activePosition ?: return
     if (_uiState.value.isClosingPosition) return
+    val env = environment
     viewModelScope.launch {
       _uiState.update { it.copy(isClosingPosition = true) }
       val res = withContext(Dispatchers.IO) {
-        backendClient.closeQuick(positionId = active.id, reason = reason)
+        backendClient.closeQuick(positionId = active.id, reason = reason, env = env)
       }
       res.onSuccess { closed ->
         closeAttemptedForPosId = null
@@ -440,7 +653,7 @@ class QuickTradingViewModel(
             bannerMessage = "${t.result}: ${t.symbol} ${t.side} $sign$${"%.2f".format(t.netRealizedPnlUsdt)} (fees $${"%.4f".format(t.tradingFeesUsdt)})"
           )
         }
-        withContext(Dispatchers.IO) { backendClient.fetchAccount() }.onSuccess { acc ->
+        withContext(Dispatchers.IO) { backendClient.fetchAccount(env) }.onSuccess { acc ->
           _uiState.update { it.copy(account = acc, accountError = acc.blockerReason) }
         }
       }.onFailure { err ->
@@ -452,8 +665,8 @@ class QuickTradingViewModel(
           )
         }
         notificationDispatcher.postGenericNotification(
-          idKey = "quick_close_err_${active.id}_${System.currentTimeMillis() / 10_000L}",
-          title = "AI Quick Trading • Close Failed (${active.symbol})",
+          idKey = "quick_close_err_${env.name}_${active.id}_${System.currentTimeMillis() / 10_000L}",
+          title = "${if (env.isTestnet) "[TESTNET] " else ""}AI Quick Trading • Close Failed (${active.symbol})",
           body = "${active.side} • Entry ${formatCryptoPrice(active.entryPrice)} • Status CLOSE_FAILED • ${err.message}",
           notificationsEnabled = _uiState.value.config.notificationsEnabled,
           highPriority = true,
@@ -472,7 +685,7 @@ class QuickTradingViewModel(
     if (showSpinner) _uiState.update { it.copy(isLoadingChart = true) }
     try {
       val result = withContext(Dispatchers.IO) {
-        marketRepo.fetchKlines(symbol = symbol, interval = "1m", limit = 90, testnet = false)
+        marketRepo.fetchKlines(symbol = symbol, interval = "1m", limit = 90, testnet = environment.isTestnet)
       }
       val candles = result.getOrNull().orEmpty()
       if (candles.isNotEmpty()) {
@@ -525,8 +738,8 @@ class QuickTradingViewModel(
     lastOpportunityNotifAtMs = now
     val dirLabel = if (signal.direction == QuickDirection.DOWN) "SHORT" else "LONG"
     notificationDispatcher.postGenericNotification(
-      idKey = "quick_opp_${signal.symbol}_${now / 60_000L}",
-      title = "AI Quick Trading • Opportunity $dirLabel ${signal.symbol}",
+      idKey = "quick_opp_${environment.name}_${signal.symbol}_${now / 60_000L}",
+      title = "${if (environment.isTestnet) "[TESTNET] " else ""}AI Quick Trading • Opportunity $dirLabel ${signal.symbol}",
       body = "Conf ${signal.confidence}% • Entry ${formatCryptoPrice(entryPrice)} • Amt $${"%.2f".format(cfg.defaultAmountUsdt)} • Status SIGNAL_DETECTED • ${signal.rationale}",
       notificationsEnabled = cfg.notificationsEnabled,
       highPriority = false,
@@ -546,7 +759,9 @@ class QuickTradingViewModel(
         activePosition = state.activePosition,
         stats = state.stats,
         lastAutoTradeAtMs = state.lastAutoTradeAtMs,
-        nowMs = now
+        nowMs = now,
+        environment = environment,
+        marketOption = state.markets.firstOrNull { it.symbol == signal.symbol }
       )
     ) {
       placeQuickTrade(direction = signal.direction, source = "AI_AUTO")
@@ -555,7 +770,7 @@ class QuickTradingViewModel(
 
   private fun updateConfigLocal(transform: (QuickTradingConfig) -> QuickTradingConfig) {
     val updated = transform(_uiState.value.config)
-    store.saveConfig(updated)
+    store.saveConfig(updated, environment)
     _uiState.update { it.copy(config = updated) }
   }
 }

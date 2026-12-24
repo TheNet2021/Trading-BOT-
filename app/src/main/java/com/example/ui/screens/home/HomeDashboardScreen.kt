@@ -92,6 +92,7 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.GoldGradient
 import com.example.ui.theme.InkGreen
+import com.example.ui.theme.OnGold
 import com.example.ui.theme.OnHeroGold
 import com.example.ui.theme.OnHeroMuted
 import com.example.ui.theme.OnHeroText
@@ -343,7 +344,7 @@ fun HomeDashboardScreen(
                     onClick = onSyncRealCapital,
                     enabled = !isBusy,
                     gradient = GoldGradient,
-                    contentColor = InkGreen,
+                    contentColor = OnGold,
                     leadingIcon = Icons.Default.Sync,
                     modifier = Modifier.weight(1f).testTag("home_sync_capital_btn")
                   )
@@ -352,7 +353,7 @@ fun HomeDashboardScreen(
                     text = strings.linkBinanceLabel,
                     onClick = { onNavigateRoute("binance") },
                     gradient = GoldGradient,
-                    contentColor = InkGreen,
+                    contentColor = OnGold,
                     modifier = Modifier.weight(1f).testTag("home_link_binance_btn")
                   )
                 }

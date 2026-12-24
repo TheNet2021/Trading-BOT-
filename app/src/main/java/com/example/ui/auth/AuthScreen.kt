@@ -183,7 +183,7 @@ fun AuthScreen(
   var errorMsg by remember { mutableStateOf<String?>(null) }
   var pinCode by remember { mutableStateOf("") }
   var pinError by remember { mutableStateOf<String?>(null) }
-  val strings = stringsFor(language)
+  val strings = remember(language) { stringsFor(language) }
 
   fun appendPinDigit(digit: String) {
     if (isLoading || pinCode.length >= 4) return

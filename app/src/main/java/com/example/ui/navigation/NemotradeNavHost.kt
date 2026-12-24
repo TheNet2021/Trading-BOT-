@@ -184,6 +184,7 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.ThemeAccentPreset
+import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.WarningAmber
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -199,6 +200,9 @@ fun AppRoot(
   val context = LocalContext.current
   val prefsStore = remember(context) { AppPreferencesStore(context.applicationContext) }
   val savedLang by prefsStore.languageFlow.collectAsStateWithLifecycle(initialValue = "ar")
+  val savedThemeMode by prefsStore.themeModeFlow.collectAsStateWithLifecycle(
+    initialValue = prefsStore.mirroredThemeModeOrDefault()
+  )
   val rootScope = rememberCoroutineScope()
 
   val hasFirebase = remember(context) { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }
@@ -223,7 +227,10 @@ fun AppRoot(
     else -> null
   }
   if (activeUid == null) {
-    NemotradeTheme(isArabic = savedLang == "ar") {
+    NemotradeTheme(
+      isArabic = savedLang == "ar",
+      themeMode = ThemeMode.fromId(savedThemeMode)
+    ) {
       AuthScreen(
         language = savedLang,
         onLanguageChanged = { lang -> rootScope.launch { prefsStore.setLanguage(lang) } },
@@ -237,6 +244,13 @@ fun AppRoot(
     }
   } else {
     key(activeUid) {
+      // One shared market repository: explorer/ticker state is common to the
+      // main, Quick and Signal view models instead of three empty copies.
+      val sharedMarketRepo = remember(activeUid) {
+        MarketDataRepository(
+          NemotradeDatabase.getInstance(context.applicationContext).tickerDao()
+        )
+      }
       val vm: TradingViewModel = viewModel(
         key = activeUid,
         factory = viewModelFactory {
@@ -246,7 +260,7 @@ fun AppRoot(
             TradingViewModel(
               tradingRepo = TradingRepository(app),
               featuresRepo = TradingFeaturesRepository(app),
-              marketRepo = MarketDataRepository(db.tickerDao()),
+              marketRepo = sharedMarketRepo,
               notificationDao = db.notificationDao(),
               prefsStore = AppPreferencesStore(app),
               currentUserId = activeUid,
@@ -263,7 +277,7 @@ fun AppRoot(
             val app = checkNotNull(this[APPLICATION_KEY])
             val db = NemotradeDatabase.getInstance(app)
             QuickTradingViewModel(
-              marketRepo = MarketDataRepository(db.tickerDao()),
+              marketRepo = sharedMarketRepo,
               store = QuickTradingStore(app, activeUid),
               backendClient = RealModulesDirectGateway(
                 context = app,
@@ -283,7 +297,7 @@ fun AppRoot(
             val app = checkNotNull(this[APPLICATION_KEY])
             val db = NemotradeDatabase.getInstance(app)
             SignalTradingViewModel(
-              marketRepo = MarketDataRepository(db.tickerDao()),
+              marketRepo = sharedMarketRepo,
               store = SignalTradingStore(app, activeUid),
               backendClient = RealModulesDirectGateway(
                 context = app,
@@ -417,6 +431,7 @@ private fun AuthenticatedAppShell(
   val binanceDiagnostics by vm.binanceDiagnostics.collectAsStateWithLifecycle()
   val hasLocalBinanceCreds by vm.hasLocalBinanceCredsState.collectAsStateWithLifecycle()
   val accentPresetId by vm.accentPresetState.collectAsStateWithLifecycle()
+  val themeModeId by vm.themeModeState.collectAsStateWithLifecycle()
   val currencyDisplay by vm.currencyDisplayState.collectAsStateWithLifecycle()
   val notificationsEnabled by vm.notificationsEnabledState.collectAsStateWithLifecycle()
   val keepTrackingEnabled by vm.keepTrackingEnabledState.collectAsStateWithLifecycle()
@@ -500,7 +515,9 @@ private fun AuthenticatedAppShell(
   val actionBanner by vm.actionBanner.collectAsStateWithLifecycle()
   val isBusy by vm.isBusy.collectAsStateWithLifecycle()
 
-  val strings = stringsFor(language)
+  // Memoized: rebuilding AppStrings on every recomposition broke Compose
+  // skipping for the whole shell and froze returning to the Main tab.
+  val strings = remember(language) { stringsFor(language) }
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentRoute = backStackEntry?.destination?.route ?: "home"
@@ -515,7 +532,7 @@ private fun AuthenticatedAppShell(
     }
   }
 
-  val topLevelRoutes = setOf("home", "markets", "trade", "agent", "portfolio")
+  val topLevelRoutes = NavigationPolicy.topLevelRoutes
   val navItems = listOf(
     Triple("home", strings.navHome, Icons.Default.Dashboard),
     Triple("markets", strings.navMarkets, Icons.AutoMirrored.Filled.ShowChart),
@@ -542,6 +559,15 @@ private fun AuthenticatedAppShell(
   val isInitialLoading = profileState is UiState.Loading && tradingConfigState is UiState.Loading
 
   fun navigateSingleTop(route: String) {
+    // Guard: never navigate before the graph exists or while initial
+    // loading is showing (findStartDestination would throw), and never
+    // re-navigate to the current route.
+    val graphReady = runCatching {
+      navController.graph.findStartDestination().id
+    }.isSuccess
+    if (!NavigationPolicy.shouldNavigate(currentRoute, route, graphReady, isInitialLoading)) {
+      return
+    }
     navController.navigate(route) {
       popUpTo(navController.graph.findStartDestination().id) { saveState = true }
       launchSingleTop = true
@@ -550,8 +576,15 @@ private fun AuthenticatedAppShell(
   }
 
   // Trade notification taps land on the relevant screen exactly once.
-  LaunchedEffect(pendingNotificationDestination) {
+  LaunchedEffect(pendingNotificationDestination, isInitialLoading) {
     val destination = pendingNotificationDestination ?: return@LaunchedEffect
+    // Wait for the graph/loading to settle; do not consume the destination
+    // (or crash on findStartDestination) on a cold start.
+    if (isInitialLoading) return@LaunchedEffect
+    val graphReady = runCatching {
+      navController.graph.findStartDestination().id
+    }.isSuccess
+    if (!graphReady) return@LaunchedEffect
     val route = when (destination) {
       "home" -> "home"
       "positions" -> "portfolio"
@@ -564,11 +597,7 @@ private fun AuthenticatedAppShell(
       else -> null
     }
     if (route != null && route != currentRoute) {
-      if (route in topLevelRoutes) {
-        navigateSingleTop(route)
-      } else {
-        navController.navigate(route) { launchSingleTop = true }
-      }
+      navigateSingleTop(route)
     }
     onNotificationDestinationConsumed()
   }
@@ -591,7 +620,8 @@ private fun AuthenticatedAppShell(
 
   NemotradeTheme(
     isArabic = strings.isArabic,
-    accentPreset = ThemeAccentPreset.fromId(accentPresetId)
+    accentPreset = ThemeAccentPreset.fromId(accentPresetId),
+    themeMode = ThemeMode.fromId(themeModeId)
   ) {
     CompositionLocalProvider(
       LocalLayoutDirection provides if (strings.isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -606,13 +636,12 @@ private fun AuthenticatedAppShell(
               strings = strings,
               language = language,
               onLanguageChanged = { lang -> vm.setLanguage(lang) },
+              themeMode = ThemeMode.fromId(themeModeId),
+              onThemeModeChanged = { mode -> vm.setThemeMode(mode.name) },
               navController = navController,
               drawerState = drawerState,
               onNavigate = { route ->
-                navController.navigate(route) {
-                  popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                  launchSingleTop = true
-                }
+                navigateSingleTop(route)
                 scope.launch { drawerState.close() }
               }
             )
@@ -640,7 +669,7 @@ private fun AuthenticatedAppShell(
               )
             },
             bottomBar = {
-              if (!useRail && currentRoute in topLevelRoutes) {
+              if (!useRail && NavigationPolicy.isBottomBarVisible(currentRoute)) {
                 PremiumBottomNav(
                   navItems = navItems,
                   currentRoute = currentRoute,
@@ -659,15 +688,9 @@ private fun AuthenticatedAppShell(
               }
 
               Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                if (isInitialLoading) {
-                  Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(
-                      modifier = Modifier.size(48.dp),
-                      strokeWidth = 3.dp
-                    )
-                  }
-                } else {
-                  Box(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
+                // NavHost stays composed during initial loading so the graph
+                // always exists; a spinner overlays it instead of replacing it.
+                Box(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
                     NavHost(
                       navController = navController,
                       startDestination = "home",
@@ -781,9 +804,7 @@ private fun AuthenticatedAppShell(
                           TradingCenterMiniSwitcher(
                             strings = strings,
                             activeKey = "trade",
-                            onSelect = { target ->
-                              if (target != "trade") navController.navigate(target) { launchSingleTop = true }
-                            }
+                            onSelect = { target -> navigateSingleTop(target) }
                           )
                           TradeTerminalScreen(
                             strings = strings,
@@ -834,14 +855,14 @@ private fun AuthenticatedAppShell(
                           profitOptimizationState = poState,
                           selfLearningState = slState,
                           onOpenMainTrading = { navigateSingleTop("trade") },
-                          onOpenQuickTrading = { navController.navigate("quick_trading") { launchSingleTop = true } },
-                          onOpenSignalTrading = { navController.navigate("signal_trading") { launchSingleTop = true } },
-                          onOpenMicroGrowth = { navController.navigate("micro_growth") { launchSingleTop = true } },
-                          onOpenAutonomousEngine = { navController.navigate("autonomous_engine") { launchSingleTop = true } },
-                          onOpenMarketIntelligence = { navController.navigate("market_intelligence") { launchSingleTop = true } },
-                          onOpenCapitalProtection = { navController.navigate("capital_protection") { launchSingleTop = true } },
-                          onOpenProfitOptimization = { navController.navigate("profit_optimization") { launchSingleTop = true } },
-                          onOpenSelfLearning = { navController.navigate("self_learning") { launchSingleTop = true } }
+                          onOpenQuickTrading = { navigateSingleTop("quick_trading") },
+                          onOpenSignalTrading = { navigateSingleTop("signal_trading") },
+                          onOpenMicroGrowth = { navigateSingleTop("micro_growth") },
+                          onOpenAutonomousEngine = { navigateSingleTop("autonomous_engine") },
+                          onOpenMarketIntelligence = { navigateSingleTop("market_intelligence") },
+                          onOpenCapitalProtection = { navigateSingleTop("capital_protection") },
+                          onOpenProfitOptimization = { navigateSingleTop("profit_optimization") },
+                          onOpenSelfLearning = { navigateSingleTop("self_learning") }
                         )
                       }
                       composable("quick_trading") {
@@ -849,16 +870,13 @@ private fun AuthenticatedAppShell(
                           TradingCenterMiniSwitcher(
                             strings = strings,
                             activeKey = "quick_trading",
-                            onSelect = { target ->
-                              if (target == "trade") navigateSingleTop("trade")
-                              else if (target != "quick_trading") navController.navigate(target) { launchSingleTop = true }
-                            }
+                            onSelect = { target -> navigateSingleTop(target) }
                           )
                           QuickTradingScreen(
                             strings = strings,
                             viewModel = quickVm,
-                            onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } },
-                            onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
+                            onOpenTradingCenter = { navigateSingleTop("trading_center") },
+                            onOpenBinanceConnection = { navigateSingleTop("binance") }
                           )
                         }
                       }
@@ -867,15 +885,12 @@ private fun AuthenticatedAppShell(
                           TradingCenterMiniSwitcher(
                             strings = strings,
                             activeKey = "signal_trading",
-                            onSelect = { target ->
-                              if (target == "trade") navigateSingleTop("trade")
-                              else if (target != "signal_trading") navController.navigate(target) { launchSingleTop = true }
-                            }
+                            onSelect = { target -> navigateSingleTop(target) }
                           )
                           SignalTradingScreen(
                             viewModel = signalVm,
-                            onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } },
-                            onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
+                            onOpenTradingCenter = { navigateSingleTop("trading_center") },
+                            onOpenBinanceConnection = { navigateSingleTop("binance") }
                           )
                         }
                       }
@@ -884,28 +899,25 @@ private fun AuthenticatedAppShell(
                           TradingCenterMiniSwitcher(
                             strings = strings,
                             activeKey = "micro_growth",
-                            onSelect = { target ->
-                              if (target == "trade") navigateSingleTop("trade")
-                              else if (target != "micro_growth") navController.navigate(target) { launchSingleTop = true }
-                            }
+                            onSelect = { target -> navigateSingleTop(target) }
                           )
                           MicroGrowthScreen(
                             viewModel = microVm,
-                            onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } },
-                            onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
+                            onOpenTradingCenter = { navigateSingleTop("trading_center") },
+                            onOpenBinanceConnection = { navigateSingleTop("binance") }
                           )
                         }
                       }
                       composable("autonomous_engine") {
                         AutonomousEngineScreen(
                           viewModel = autoVm,
-                          onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
+                          onOpenBinanceConnection = { navigateSingleTop("binance") }
                         )
                       }
                       composable("market_intelligence") {
                         MarketIntelligenceScreen(
                           viewModel = marketIntelVm,
-                          onOpenAutonomousEngine = { navController.navigate("autonomous_engine") { launchSingleTop = true } }
+                          onOpenAutonomousEngine = { navigateSingleTop("autonomous_engine") }
                         )
                       }
                       composable("capital_protection") {
@@ -1165,6 +1177,8 @@ private fun AuthenticatedAppShell(
                           workerHealthSummary = workerHealthSummary,
                           strings = strings,
                           onLanguageChanged = { lang -> vm.setLanguage(lang) },
+                          themeMode = ThemeMode.fromId(themeModeId),
+                          onThemeModeChanged = { mode -> vm.setThemeMode(mode.name) },
                           onAccentChanged = { preset -> vm.setAccentPreset(preset) },
                           onCurrencyChanged = { curr -> vm.setCurrencyDisplay(curr) },
                           onNotificationsChanged = { enabled ->
@@ -1183,6 +1197,18 @@ private fun AuthenticatedAppShell(
                         )
                       }
                     }
+                }
+                if (isInitialLoading) {
+                  Box(
+                    modifier = Modifier
+                      .fillMaxSize()
+                      .background(CreamBackground),
+                    contentAlignment = Alignment.Center
+                  ) {
+                    CircularProgressIndicator(
+                      modifier = Modifier.size(48.dp),
+                      strokeWidth = 3.dp
+                    )
                   }
                 }
               }
@@ -1486,6 +1512,8 @@ private fun PremiumDrawerContent(
   strings: AppStrings,
   language: String,
   onLanguageChanged: (String) -> Unit,
+  themeMode: ThemeMode,
+  onThemeModeChanged: (ThemeMode) -> Unit,
   navController: androidx.navigation.NavController,
   drawerState: DrawerState,
   onNavigate: (String) -> Unit
@@ -1545,9 +1573,64 @@ private fun PremiumDrawerContent(
         modifier = Modifier.fillMaxWidth().testTag("drawer_language_switcher")
       )
 
+      Text(
+        strings.themeModeTitle,
+        style = MaterialTheme.typography.labelLarge,
+        color = TextSecondary,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 6.dp)
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        listOf(
+          ThemeMode.LIGHT to strings.themeLightLabel,
+          ThemeMode.DARK to strings.themeDarkLabel,
+          ThemeMode.SYSTEM to strings.themeSystemLabel
+        ).forEach { (mode, label) ->
+          val selected = themeMode == mode
+          Box(
+            modifier = Modifier
+              .weight(1f)
+              .heightIn(min = 48.dp)
+              .clip(RoundedCornerShape(14.dp))
+              .background(if (selected) EmeraldPrimary else CardWhite)
+              .border(
+                1.dp,
+                if (selected) EmeraldPrimary else WarmBorder,
+                RoundedCornerShape(14.dp)
+              )
+              .clickable { onThemeModeChanged(mode) }
+              .padding(horizontal = 6.dp, vertical = 10.dp)
+              .testTag("drawer_theme_${mode.name}"),
+            contentAlignment = Alignment.Center
+          ) {
+            Text(
+              text = label,
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = if (selected) {
+                com.example.ui.theme.OnAccent
+              } else {
+                TextSecondary
+              },
+              maxLines = 1,
+              softWrap = false,
+              overflow = TextOverflow.Ellipsis
+            )
+          }
+        }
+      }
+
       HorizontalDivider(color = WarmBorder, modifier = Modifier.padding(vertical = 6.dp))
 
       val drawerItems = listOf(
+        strings.navHome to "home",
+        strings.navMarkets to "markets",
+        strings.navTrade to "trade",
+        strings.navAiCenter to "agent",
+        strings.navPortfolio to "portfolio",
         strings.tradingCenterLabel to "trading_center",
         strings.quickTradingLabel to "quick_trading",
         strings.signalTradingLabel to "signal_trading",

@@ -56,6 +56,7 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.ThemeAccentPreset
+import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.WarningAmber
 
 @Composable
@@ -460,6 +461,8 @@ fun SettingsScreen(
   workerHealthSummary: String? = null,
   strings: AppStrings,
   onLanguageChanged: (String) -> Unit,
+  themeMode: ThemeMode = ThemeMode.LIGHT,
+  onThemeModeChanged: (ThemeMode) -> Unit = {},
   onAccentChanged: (String) -> Unit,
   onCurrencyChanged: (String) -> Unit,
   onNotificationsChanged: (Boolean) -> Unit,
@@ -493,6 +496,22 @@ fun SettingsScreen(
     item {
       TerminalCard {
         Text(strings.appearanceAccentTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2)
+        Text(strings.themeModeTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          listOf(
+            ThemeMode.LIGHT to strings.themeLightLabel,
+            ThemeMode.DARK to strings.themeDarkLabel,
+            ThemeMode.SYSTEM to strings.themeSystemLabel
+          ).forEach { (mode, label) ->
+            FilterChip(
+              selected = themeMode == mode,
+              onClick = { onThemeModeChanged(mode) },
+              label = { Text(label, maxLines = 1) },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("theme_mode_${mode.name}")
+            )
+          }
+        }
+        Text(strings.themeModeHint, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           ThemeAccentPreset.entries.forEach { preset ->
             FilterChip(

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="dark_background">#FF07120E</color>
+    <color name="cream_background">#FF07120E</color>
+    <color name="cream_inset">#FF0A1A13</color>
+    <color name="card_white">#FF0D1F17</color>
+    <color name="ink_green">#FFF2EFE3</color>
+</resources>

@@ -178,17 +178,52 @@ object TradeNotificationText {
   fun orderKey(kind: TradeNotificationKind, orderId: String?): String? =
     orderId?.trim()?.takeIf { it.isNotBlank() }?.let { "ord|${kind.name}|$it" }
 
-  fun openEventKeys(s: TradeOpenSummary): List<String> = listOfNotNull(
-    s.eventKey?.trim()?.takeIf { it.isNotBlank() },
-    orderKey(TradeNotificationKind.OPEN, s.orderId),
-    fingerprint(TradeNotificationKind.OPEN, s.symbol, s.positionSide, s.entryPrice, s.quantity)
-  ).distinct()
+  /** Normalized environment tag for titles/dedupe; unknown stays UNKNOWN. */
+  fun environmentTag(mode: String?): String =
+    when (mode?.trim()?.uppercase(Locale.US)) {
+      "TESTNET" -> "TESTNET"
+      "MAINNET", "LIVE", "REAL" -> "MAINNET"
+      "PAPER" -> "PAPER"
+      "SPOT" -> "SPOT"
+      else -> "UNKNOWN"
+    }
 
-  fun closeEventKeys(s: TradeCloseSummary): List<String> = listOfNotNull(
-    s.eventKey?.trim()?.takeIf { it.isNotBlank() },
-    orderKey(TradeNotificationKind.CLOSE, s.orderId),
-    fingerprint(TradeNotificationKind.CLOSE, s.symbol, s.positionSide, s.entryPrice, s.quantity)
-  ).distinct()
+  fun isTestnetMode(mode: String?): Boolean = environmentTag(mode) == "TESTNET"
+
+  /** [TESTNET] title prefix in both languages; other modes unchanged. */
+  fun withEnvironmentPrefix(title: String, mode: String?): String =
+    if (isTestnetMode(mode) && !title.startsWith("[TESTNET]")) "[TESTNET] $title" else title
+
+  /**
+   * Dedupe keys carry the environment so a Testnet fill can never suppress
+   * (or be suppressed by) an identical Mainnet fill. Mainnet keeps its
+   * legacy unscoped keys too, so events notified before this change are not
+   * re-notified after updating.
+   */
+  private fun scopedKeys(mode: String?, keys: List<String?>): List<String> {
+    val clean = keys.mapNotNull { it?.trim()?.takeIf { k -> k.isNotBlank() } }.distinct()
+    val tag = environmentTag(mode)
+    val scoped = clean.map { "env|$tag|$it" }
+    return if (tag == "MAINNET") (clean + scoped).distinct() else scoped
+  }
+
+  fun openEventKeys(s: TradeOpenSummary): List<String> = scopedKeys(
+    s.mode,
+    listOf(
+      s.eventKey,
+      orderKey(TradeNotificationKind.OPEN, s.orderId),
+      fingerprint(TradeNotificationKind.OPEN, s.symbol, s.positionSide, s.entryPrice, s.quantity)
+    )
+  )
+
+  fun closeEventKeys(s: TradeCloseSummary): List<String> = scopedKeys(
+    s.mode,
+    listOf(
+      s.eventKey,
+      orderKey(TradeNotificationKind.CLOSE, s.orderId),
+      fingerprint(TradeNotificationKind.CLOSE, s.symbol, s.positionSide, s.entryPrice, s.quantity)
+    )
+  )
 
   fun sideLabel(positionSide: String, lang: String): String {
     val side = positionSide.trim().uppercase(Locale.US)
@@ -308,13 +343,14 @@ object TradeNotificationText {
   fun openTitle(s: TradeOpenSummary, lang: String): String {
     val side = sideLabel(s.positionSide, lang)
     val lev = if (s.leverage > 1) " ${s.leverage}x" else ""
-    return if (isArabic(lang)) {
+    val base = if (isArabic(lang)) {
       val verb = if (s.isAddition) "تمت زيادة المركز" else "تم فتح صفقة"
       "$verb • ${s.symbol} $side$lev"
     } else {
       val verb = if (s.isAddition) "Position increased" else "Trade opened"
       "$verb • ${s.symbol} $side$lev"
     }
+    return withEnvironmentPrefix(base, s.mode)
   }
 
   fun openBody(s: TradeOpenSummary, lang: String): String {
@@ -381,13 +417,14 @@ object TradeNotificationText {
     val side = sideLabel(s.positionSide, lang)
     val lev = if (s.leverage > 1) " ${s.leverage}x" else ""
     val pnl = "${signed(s.netPnlUsdt)} USDT"
-    return if (isArabic(lang)) {
+    val base = if (isArabic(lang)) {
       val verb = if (s.isPartial) "إغلاق جزئي" else "تم إغلاق صفقة"
       "$verb • ${s.symbol} $side$lev • $pnl"
     } else {
       val verb = if (s.isPartial) "Partial close" else "Trade closed"
       "$verb • ${s.symbol} $side$lev • $pnl"
     }
+    return withEnvironmentPrefix(base, s.mode)
   }
 
   fun closeBody(s: TradeCloseSummary, lang: String): String {
@@ -499,6 +536,16 @@ object TradeNotificationText {
       }
     }
 
+  fun testnetChannelName(lang: String): String =
+    if (isArabic(lang)) "صفقات Testnet التجريبية" else "Testnet practice trades"
+
+  fun testnetChannelDescription(lang: String): String =
+    if (isArabic(lang)) {
+      "إشعارات صفقات Testnet بأموال افتراضية فقط"
+    } else {
+      "Testnet practice-trade notifications (virtual funds only)"
+    }
+
   fun channelDescription(kind: TradeNotificationKind, lang: String): String =
     if (isArabic(lang)) {
       when (kind) {
@@ -593,6 +640,7 @@ class TradeNotificationDispatcher(private val context: Context) {
     const val CHANNEL_OPEN_ID = "nemotrade_trade_opened"
     const val CHANNEL_CLOSE_ID = "nemotrade_trade_closed"
     const val CHANNEL_PROTECTION_ID = "nemotrade_trade_protection"
+    const val CHANNEL_TESTNET_ID = "nemotrade_trade_testnet"
 
     const val UI_PREFS_NAME = "nemotrade_ui_prefs"
     const val UI_PREFS_LANGUAGE_KEY = "language"
@@ -687,6 +735,15 @@ class TradeNotificationDispatcher(private val context: Context) {
       }
       runCatching { mgr.createNotificationChannel(channel) }
     }
+    val testnetChannel = NotificationChannel(
+      CHANNEL_TESTNET_ID,
+      TradeNotificationText.testnetChannelName(lang),
+      NotificationManager.IMPORTANCE_DEFAULT
+    ).apply {
+      description = TradeNotificationText.testnetChannelDescription(lang)
+      enableVibration(false)
+    }
+    runCatching { mgr.createNotificationChannel(testnetChannel) }
   }
 
   private fun canPostOsNotification(): Boolean {
@@ -755,13 +812,17 @@ class TradeNotificationDispatcher(private val context: Context) {
     notificationsEnabled: Boolean,
     highPriority: Boolean,
     destination: String?,
-    symbol: String?
+    symbol: String?,
+    testnet: Boolean = false
   ): Boolean {
     if (!notificationsEnabled || !canPostOsNotification()) return false
     if (!seenStore.tryMark(eventKeys, System.currentTimeMillis())) return false
     ensureChannels()
     val id = notificationIdFor(eventKeys, kind)
-    val builder = NotificationCompat.Builder(appContext, channelIdFor(kind))
+    val builder = NotificationCompat.Builder(
+      appContext,
+      if (testnet) CHANNEL_TESTNET_ID else channelIdFor(kind)
+    )
       .setSmallIcon(R.drawable.ic_stat_trade)
       .setContentTitle(title)
       .setContentText(shortText)
@@ -794,7 +855,8 @@ class TradeNotificationDispatcher(private val context: Context) {
       notificationsEnabled = notificationsEnabled,
       highPriority = true,
       destination = summary.destination,
-      symbol = summary.symbol
+      symbol = summary.symbol,
+      testnet = TradeNotificationText.isTestnetMode(summary.mode)
     )
   }
 
@@ -812,7 +874,8 @@ class TradeNotificationDispatcher(private val context: Context) {
       notificationsEnabled = notificationsEnabled,
       highPriority = true,
       destination = summary.destination,
-      symbol = summary.symbol
+      symbol = summary.symbol,
+      testnet = TradeNotificationText.isTestnetMode(summary.mode)
     )
   }
 
@@ -878,16 +941,22 @@ class TradeNotificationDispatcher(private val context: Context) {
     highPriority: Boolean = true,
     kind: TradeNotificationKind = TradeNotificationKind.GENERAL,
     destination: String? = null,
-    symbol: String? = null
-  ): Boolean = post(
-    kind = kind,
-    eventKeys = listOf("gen|$idKey"),
-    title = title,
-    shortText = body,
-    body = body,
-    notificationsEnabled = notificationsEnabled,
-    highPriority = highPriority,
-    destination = destination,
-    symbol = symbol
-  )
+    symbol: String? = null,
+    environment: String? = null
+  ): Boolean {
+    val tag = TradeNotificationText.environmentTag(environment)
+    val scopedId = if (environment == null) idKey else "env|$tag|$idKey"
+    return post(
+      kind = kind,
+      eventKeys = listOf("gen|$scopedId"),
+      title = TradeNotificationText.withEnvironmentPrefix(title, environment),
+      shortText = body,
+      body = body,
+      notificationsEnabled = notificationsEnabled,
+      highPriority = highPriority,
+      destination = destination,
+      symbol = symbol,
+      testnet = TradeNotificationText.isTestnetMode(environment)
+    )
+  }
 }

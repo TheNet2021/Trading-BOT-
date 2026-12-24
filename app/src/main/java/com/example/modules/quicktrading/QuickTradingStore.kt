@@ -1,6 +1,7 @@
 package com.example.modules.quicktrading
 
 import android.content.Context
+import com.example.data.remote.BinanceEnvironment
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -15,8 +16,30 @@ class QuickTradingStore(context: Context, userId: String) {
     Context.MODE_PRIVATE
   )
 
-  fun loadConfig(): QuickTradingConfig {
-    val raw = prefs.getString(KEY_CONFIG, null) ?: return QuickTradingConfig()
+  /** Selected Quick environment (MAINNET unless the user chose TESTNET). */
+  fun loadEnvironment(): BinanceEnvironment =
+    BinanceEnvironment.parseStrict(prefs.getString(KEY_ENVIRONMENT, null))
+      ?: BinanceEnvironment.MAINNET
+
+  fun saveEnvironment(env: BinanceEnvironment) {
+    prefs.edit().putString(KEY_ENVIRONMENT, env.name).apply()
+  }
+
+  /**
+   * Per-environment config: Testnet risk settings never leak into Mainnet
+   * (and vice versa). The legacy key holds the Mainnet config.
+   */
+  fun loadConfig(env: BinanceEnvironment = BinanceEnvironment.MAINNET): QuickTradingConfig {
+    val raw = prefs.getString(configKey(env), null)
+      ?: if (env == BinanceEnvironment.TESTNET) {
+        // First Testnet visit: start from safe defaults, not Mainnet amounts.
+        return QuickTradingConfig(
+          defaultAmountUsdt = 25.0,
+          autoTradeEnabled = false
+        )
+      } else {
+        return QuickTradingConfig()
+      }
     return runCatching {
       val obj = JSONObject(raw)
       val pairsJson = obj.optJSONArray("favoritePairs")
@@ -44,7 +67,10 @@ class QuickTradingStore(context: Context, userId: String) {
     }.getOrDefault(QuickTradingConfig())
   }
 
-  fun saveConfig(config: QuickTradingConfig) {
+  fun saveConfig(
+    config: QuickTradingConfig,
+    env: BinanceEnvironment = BinanceEnvironment.MAINNET
+  ) {
     val pairsArr = JSONArray().apply { config.favoritePairs.forEach { put(it) } }
     val obj = JSONObject()
       .put("defaultAmountUsdt", config.defaultAmountUsdt)
@@ -58,10 +84,15 @@ class QuickTradingStore(context: Context, userId: String) {
       .put("cooldownSeconds", config.cooldownSeconds)
       .put("notificationsEnabled", config.notificationsEnabled)
       .put("favoritePairs", pairsArr)
-    prefs.edit().putString(KEY_CONFIG, obj.toString()).apply()
+    prefs.edit().putString(configKey(env), obj.toString()).apply()
   }
+
+  private fun configKey(env: BinanceEnvironment): String =
+    if (env == BinanceEnvironment.TESTNET) KEY_CONFIG_TESTNET else KEY_CONFIG
 
   companion object {
     private const val KEY_CONFIG = "quick_live_prefs_v2"
+    private const val KEY_CONFIG_TESTNET = "quick_testnet_prefs_v1"
+    private const val KEY_ENVIRONMENT = "quick_environment_v1"
   }
 }

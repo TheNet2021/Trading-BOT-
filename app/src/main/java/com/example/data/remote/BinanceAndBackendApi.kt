@@ -1465,8 +1465,10 @@ object NetworkFactory {
     "https://fapi.binance.me/"
   )
 
+  // Testnet/demo public hosts only — never a production host.
   val FUTURES_TESTNET_HOSTS = listOf(
-    "https://testnet.binancefuture.com/"
+    "https://testnet.binancefuture.com/",
+    "https://demo-fapi.binance.com/"
   )
 
   const val STREAM_FUTURES_MAINNET = "wss://fstream.binance.com/stream"

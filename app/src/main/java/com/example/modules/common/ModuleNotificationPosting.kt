@@ -28,7 +28,12 @@ fun postModuleNotification(
 ): Boolean {
   val n = notification
   val kind = TradeNotificationText.classify(n.eventType)
-  val eventKey = "module|${n.module}|${n.id}"
+  val notificationEnv = n.environment.trim().uppercase()
+  val eventKey = if (notificationEnv.isNotBlank()) {
+    "module|${n.module}|$notificationEnv|${n.id}"
+  } else {
+    "module|${n.module}|${n.id}"
+  }
   if (!notificationsEnabled) return true
 
   val posted = when (kind) {
@@ -45,7 +50,7 @@ fun postModuleNotification(
           symbol = n.symbol,
           positionSide = n.direction,
           leverage = pos?.leverage?.coerceAtLeast(1) ?: fallbackLeverage.coerceAtLeast(1),
-          mode = pos?.environment ?: "MAINNET",
+          mode = pos?.environment?.takeIf { it.isNotBlank() } ?: notificationEnv,
           source = source,
           entryPrice = entry,
           quantity = qty,
@@ -81,7 +86,7 @@ fun postModuleNotification(
           symbol = n.symbol,
           positionSide = n.direction,
           leverage = trade?.leverage?.coerceAtLeast(1) ?: fallbackLeverage.coerceAtLeast(1),
-          mode = trade?.environment ?: "MAINNET",
+          mode = trade?.environment?.takeIf { it.isNotBlank() } ?: notificationEnv,
           entryPrice = entry,
           exitPrice = trade?.exitPrice?.takeIf { it > 0.0 } ?: entry,
           quantity = trade?.quantity?.takeIf { it > 0.0 }
@@ -108,11 +113,19 @@ fun postModuleNotification(
       highPriority = kind == TradeNotificationKind.PROTECTION,
       kind = kind,
       destination = destination,
-      symbol = n.symbol
+      symbol = n.symbol,
+      environment = notificationEnv.takeIf { it.isNotBlank() }
     )
   }
   if (posted) return true
   // Duplicate of an event already notified through another path: ack it.
   // Otherwise posting was blocked (permission) and it must be retried later.
-  return dispatcher.isEventSeen(listOf(eventKey, "gen|$eventKey"))
+  return dispatcher.isEventSeen(
+    listOf(eventKey, "gen|$eventKey") +
+      if (notificationEnv.isNotBlank()) {
+        listOf("gen|env|${TradeNotificationText.environmentTag(notificationEnv)}|$eventKey")
+      } else {
+        emptyList()
+      }
+  )
 }

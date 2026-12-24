@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.data.local.LocalBinanceCredentials
 import com.example.data.local.SecureBinanceVault
 import com.example.data.remote.BinanceAccountTradeDto
+import com.example.data.remote.BinanceEnvironment
 import com.example.data.remote.BinanceFuturesAccountResponse
 import com.example.data.remote.BinanceSpotOrderRequest
 import com.example.data.remote.DirectBinanceFuturesClient
@@ -142,7 +143,8 @@ object RealModulesDirectMath {
     withdrawalsDisabled: Boolean,
     futuresEnabled: Boolean,
     nowMs: Long = System.currentTimeMillis(),
-    viaDirectBypass: Boolean = true
+    viaDirectBypass: Boolean = true,
+    environment: BinanceEnvironment = BinanceEnvironment.MAINNET
   ): ModulesAccountSummaryDto {
     val usdtAsset = futuresAccount.assets.firstOrNull { it.asset.equals("USDT", ignoreCase = true) }
     val wallet = usdtAsset?.walletBalance ?: futuresAccount.totalWalletBalance
@@ -165,8 +167,8 @@ object RealModulesDirectMath {
     }
     return ModulesAccountSummaryDto(
       connected = true,
-      environment = "MAINNET",
-      isMainnet = true,
+      environment = environment.name,
+      isMainnet = environment == BinanceEnvironment.MAINNET,
       futuresEnabled = futuresEnabled && futuresAccount.canTrade,
       spotEnabled = false,
       withdrawalsDisabled = withdrawalsDisabled,
@@ -184,16 +186,24 @@ object RealModulesDirectMath {
     )
   }
 
-  fun blockerForMissingDirectCreds(creds: LocalBinanceCredentials?, workerError: String): ModulesAccountSummaryDto {
+  fun blockerForMissingDirectCreds(
+    creds: LocalBinanceCredentials?,
+    workerError: String,
+    environment: BinanceEnvironment = BinanceEnvironment.MAINNET
+  ): ModulesAccountSummaryDto {
     val reason = when {
+      creds == null && environment == BinanceEnvironment.TESTNET ->
+        "Add your Binance Testnet/Demo API keys in AI Quick Trading to practice with virtual funds."
       creds == null -> "Worker blocked by Binance WAF (HTTP 403). Save your Binance Mainnet trading-only API key in Binance Connection to enable encrypted direct device execution."
-      !creds.environment.equals("MAINNET", ignoreCase = true) -> "AI Quick & Signal Trading require Binance MAINNET. Your Device Keystore currently holds a TESTNET key — update it to a Mainnet trading-only key in Binance Connection."
-      else -> workerError.ifBlank { "Unable to reach Binance Mainnet." }
+      !creds.environment.equals(environment.name, ignoreCase = true) ->
+        "Stored key environment (${creds.environment}) does not match ${environment.name}; refusing to use it."
+      else -> workerError.ifBlank { "Unable to reach Binance ${environment.name}." }
     }
     return ModulesAccountSummaryDto(
       connected = false,
-      environment = creds?.environment ?: "NONE",
-      isMainnet = creds?.environment.equals("MAINNET", ignoreCase = true),
+      environment = creds?.environment ?: environment.name,
+      isMainnet = environment == BinanceEnvironment.MAINNET &&
+        creds?.environment.equals("MAINNET", ignoreCase = true),
       futuresEnabled = false,
       spotEnabled = false,
       withdrawalsDisabled = true,
@@ -202,6 +212,15 @@ object RealModulesDirectMath {
       viaDirectBypass = false
     )
   }
+}
+
+/**
+ * Execution routing: TESTNET is device-direct only — the Worker backend is
+ * never called with Testnet keys, orders or state.
+ */
+object QuickExecutionRouting {
+  fun usesBackend(env: BinanceEnvironment): Boolean =
+    env == BinanceEnvironment.MAINNET
 }
 
 /**
@@ -272,6 +291,7 @@ class RealModulesDirectGateway(
   private val directBinanceClient: DirectBinanceFuturesClient = DirectBinanceFuturesClient()
 ) {
   private val quickLedger = DirectModuleLedger(context, userId, "QUICK")
+  private val quickTestnetLedger = DirectModuleLedger(context, userId, "QUICK_TESTNET")
   private val signalLedger = DirectModuleLedger(context, userId, "SIGNAL")
   private val stateMutex = Mutex()
 
@@ -314,7 +334,7 @@ class RealModulesDirectGateway(
    */
   private fun <T> orderFallbackGate(err: Throwable): Result<T>? {
     throwIfCancellation(err)
-    val deviceEnv = secureBinanceVault.getCredentials(userId)?.environment
+    val deviceEnv = secureBinanceVault.getCredentials(userId, BinanceEnvironment.MAINNET)?.environment
     val decision = OrderSafetyPolicy.canFallbackOrderToDirect(err, "LIVE", deviceEnv)
     if (decision.allowed) {
       markWorkerEdgeBlocked()
@@ -330,8 +350,12 @@ class RealModulesDirectGateway(
    * position on this symbol, the Worker (or another module) may have opened
    * it; refusing prevents a duplicate/stacked entry.
    */
-  private suspend fun assertNoExistingDirectPosition(creds: LocalBinanceCredentials, symbol: String) {
-    val account = directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, "MAINNET")
+  private suspend fun assertNoExistingDirectPosition(
+    creds: LocalBinanceCredentials,
+    symbol: String,
+    env: BinanceEnvironment = BinanceEnvironment.MAINNET
+  ) {
+    val account = directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, env.name)
     val existing = account.positions.firstOrNull {
       it.symbol.equals(symbol, ignoreCase = true) && kotlin.math.abs(it.positionAmt) > 0.0
     }
@@ -344,43 +368,81 @@ class RealModulesDirectGateway(
     }
   }
 
-  private fun requireMainnetDirectCreds(workerReason: String): LocalBinanceCredentials {
-    val creds = secureBinanceVault.getCredentials(userId)
+  /**
+   * Credentials of exactly [env]'s vault slot. A Testnet order can only ever
+   * see the Testnet slot and a Mainnet order only the Mainnet slot.
+   */
+  private fun requireDirectCreds(
+    env: BinanceEnvironment,
+    workerReason: String = ""
+  ): LocalBinanceCredentials {
+    val creds = secureBinanceVault.getCredentials(userId, env)
       ?: throw IllegalStateException(
-        "Worker blocked by Binance WAF (HTTP 403). Save your Binance Mainnet trading-only API key in Binance Connection to execute directly from your device."
+        if (env == BinanceEnvironment.TESTNET) {
+          "Add your Binance Testnet/Demo API keys in AI Quick Trading first (virtual funds only)."
+        } else {
+          "Worker blocked by Binance WAF (HTTP 403). Save your Binance Mainnet trading-only API key in Binance Connection to execute directly from your device."
+        }
       )
-    if (!creds.environment.equals("MAINNET", ignoreCase = true)) {
+    if (!creds.environment.equals(env.name, ignoreCase = true)) {
       throw IllegalStateException(
-        "Real-money modules require Binance MAINNET. Your Device Keystore currently holds a ${creds.environment} key — update it in Binance Connection."
+        "Stored key environment (${creds.environment}) does not match ${env.name}; refusing to trade."
       )
     }
     return creds
   }
 
-  private suspend fun fetchDirectAccountSummary(creds: LocalBinanceCredentials): ModulesAccountSummaryDto {
+  private fun requireMainnetDirectCreds(workerReason: String): LocalBinanceCredentials =
+    requireDirectCreds(BinanceEnvironment.MAINNET, workerReason)
+
+  private suspend fun fetchDirectAccountSummary(
+    creds: LocalBinanceCredentials,
+    env: BinanceEnvironment = BinanceEnvironment.MAINNET
+  ): ModulesAccountSummaryDto {
     val now = System.currentTimeMillis()
+    if (env == BinanceEnvironment.TESTNET) {
+      // Testnet is device-direct only; verify against testnet/demo hosts.
+      val verified = directBinanceClient.verifyAndGetAccount(creds.apiKey, creds.apiSecret, env.name)
+      val futAcc = verified.futuresAccount
+        ?: directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, env.name)
+      return RealModulesDirectMath.buildAccountSummary(
+        futuresAccount = futAcc,
+        withdrawalsDisabled = verified.restrictions?.withdrawalsDisabled ?: true,
+        futuresEnabled = verified.restrictions?.futuresEnabled ?: futAcc.canTrade,
+        nowMs = now,
+        viaDirectBypass = true,
+        environment = env
+      )
+    }
     val shouldFullVerify = (now - lastDirectVerifyAtMs) > 120_000L
     val account = if (shouldFullVerify) {
-      val verified = directBinanceClient.verifyAndGetAccount(creds.apiKey, creds.apiSecret, "MAINNET")
+      val verified = directBinanceClient.verifyAndGetAccount(creds.apiKey, creds.apiSecret, env.name)
       lastDirectVerifyAtMs = now
-      val futAcc = verified.futuresAccount ?: directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, "MAINNET")
+      val futAcc = verified.futuresAccount ?: directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, env.name)
       lastDirectVerifiedWithdrawalsDisabled = verified.restrictions?.withdrawalsDisabled ?: true
       lastDirectVerifiedFuturesEnabled = verified.restrictions?.futuresEnabled ?: futAcc.canTrade
       futAcc
     } else {
-      directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, "MAINNET")
+      directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, env.name)
     }
     return RealModulesDirectMath.buildAccountSummary(
       futuresAccount = account,
       withdrawalsDisabled = lastDirectVerifiedWithdrawalsDisabled,
       futuresEnabled = lastDirectVerifiedFuturesEnabled,
       nowMs = now,
-      viaDirectBypass = true
+      viaDirectBypass = true,
+      environment = env
     )
   }
 
-  private fun ledgerFor(module: String): DirectModuleLedger =
-    if (module.equals("SIGNAL", ignoreCase = true)) signalLedger else quickLedger
+  private fun ledgerFor(
+    module: String,
+    env: BinanceEnvironment = BinanceEnvironment.MAINNET
+  ): DirectModuleLedger = when {
+    module.equals("SIGNAL", ignoreCase = true) -> signalLedger
+    env == BinanceEnvironment.TESTNET -> quickTestnetLedger
+    else -> quickLedger
+  }
 
   private fun moduleDisplayName(module: String): String =
     if (module.equals("SIGNAL", ignoreCase = true)) "AI Signal Trading" else "AI Quick Trading"
@@ -393,18 +455,19 @@ class RealModulesDirectGateway(
     status: String,
     orderId: String? = null,
     clientOrderId: String? = null,
-    detail: String
+    detail: String,
+    environment: BinanceEnvironment = BinanceEnvironment.MAINNET
   ): ModuleStateDto {
     val entry = ModuleAuditEntryDto(
       id = UUID.randomUUID().toString(),
       module = state.module,
-      action = action,
+      action = if (environment == BinanceEnvironment.TESTNET) "${action}_TESTNET" else action,
       symbol = symbol,
       side = side,
       status = status,
       orderId = orderId,
       clientOrderId = clientOrderId,
-      detail = detail,
+      detail = if (environment == BinanceEnvironment.TESTNET) "[TESTNET] $detail" else detail,
       timestampMs = System.currentTimeMillis()
     )
     return state.copy(auditLog = (listOf(entry) + state.auditLog).take(250))
@@ -419,7 +482,8 @@ class RealModulesDirectGateway(
     tradeAmountUsdt: Double,
     orderStatus: String,
     title: String,
-    body: String
+    body: String,
+    environment: BinanceEnvironment = BinanceEnvironment.MAINNET
   ): ModuleStateDto {
     val notif = ModuleNotificationDto(
       id = UUID.randomUUID().toString(),
@@ -430,15 +494,72 @@ class RealModulesDirectGateway(
       entryPrice = entryPrice,
       tradeAmountUsdt = tradeAmountUsdt,
       orderStatus = orderStatus,
-      title = title,
+      title = if (environment == BinanceEnvironment.TESTNET && !title.startsWith("[TESTNET]")) {
+        "[TESTNET] $title"
+      } else {
+        title
+      },
       body = body,
+      environment = environment.name,
       createdAtMs = System.currentTimeMillis(),
       acknowledged = false
     )
     return state.copy(notifications = (listOf(notif) + state.notifications).take(100))
   }
 
-  suspend fun fetchAccount(): Result<ModulesAccountSummaryDto> {
+  /** Masked Testnet key currently saved on device, or null. */
+  fun savedTestnetKeyMasked(): String? =
+    secureBinanceVault.getCredentials(userId, BinanceEnvironment.TESTNET)?.maskedApiKey
+
+  /**
+   * Verifies Testnet/Demo keys against testnet hosts ONLY (never the Worker,
+   * never production) and saves them into the Testnet vault slot only after
+   * verification succeeds. Returns the virtual-funds account summary.
+   */
+  suspend fun verifyAndSaveTestnetKeys(
+    apiKey: String,
+    apiSecret: String
+  ): Result<ModulesAccountSummaryDto> = runCatching {
+    val cleanKey = apiKey.trim()
+    val cleanSecret = apiSecret.trim()
+    require(cleanKey.length >= 16 && cleanSecret.length >= 16) {
+      "API key and secret look too short. Paste the full Testnet/Demo keys."
+    }
+    val verified = directBinanceClient.verifyAndGetAccount(
+      cleanKey, cleanSecret, BinanceEnvironment.TESTNET.name
+    )
+    val futAcc = verified.futuresAccount
+      ?: directBinanceClient.getFuturesAccount(cleanKey, cleanSecret, BinanceEnvironment.TESTNET.name)
+    check(
+      secureBinanceVault.saveCredentials(
+        userId, cleanKey, cleanSecret, BinanceEnvironment.TESTNET
+      )
+    ) { "Could not save Testnet keys into the encrypted device vault." }
+    RealModulesDirectMath.buildAccountSummary(
+      futuresAccount = futAcc,
+      withdrawalsDisabled = verified.restrictions?.withdrawalsDisabled ?: true,
+      futuresEnabled = verified.restrictions?.futuresEnabled ?: futAcc.canTrade,
+      viaDirectBypass = true,
+      environment = BinanceEnvironment.TESTNET
+    )
+  }.rethrowCancellation()
+
+  /** Deletes only the Testnet slot; Mainnet keys are untouched. */
+  fun deleteTestnetKeys() {
+    secureBinanceVault.clearCredentials(userId, BinanceEnvironment.TESTNET)
+  }
+
+  suspend fun fetchAccount(
+    env: BinanceEnvironment = BinanceEnvironment.MAINNET
+  ): Result<ModulesAccountSummaryDto> {
+    if (env == BinanceEnvironment.TESTNET) {
+      // Device-direct only: the Worker never sees Testnet keys or orders.
+      val creds = secureBinanceVault.getCredentials(userId, env)
+        ?: return Result.success(
+          RealModulesDirectMath.blockerForMissingDirectCreds(null, "", env)
+        )
+      return runCatching { fetchDirectAccountSummary(creds, env) }.rethrowCancellation()
+    }
     var workerErrMsg = ""
     if (!isWorkerTemporarilySkipped()) {
       val workerRes = backendClient.fetchAccount()
@@ -461,9 +582,9 @@ class RealModulesDirectGateway(
       }
     }
 
-    val creds = secureBinanceVault.getCredentials(userId)
-    if (creds == null || !creds.environment.equals("MAINNET", ignoreCase = true)) {
-      return Result.success(RealModulesDirectMath.blockerForMissingDirectCreds(creds, workerErrMsg))
+    val creds = secureBinanceVault.getCredentials(userId, BinanceEnvironment.MAINNET)
+    if (creds == null) {
+      return Result.success(RealModulesDirectMath.blockerForMissingDirectCreds(null, workerErrMsg))
     }
     return runCatching { fetchDirectAccountSummary(creds) }
   }
@@ -491,12 +612,23 @@ class RealModulesDirectGateway(
     }
   }
 
-  suspend fun syncQuick(): Result<ModuleStateDto> = syncModuleInternal("QUICK")
+  suspend fun syncQuick(
+    env: BinanceEnvironment = BinanceEnvironment.MAINNET
+  ): Result<ModuleStateDto> = syncModuleInternal("QUICK", env)
 
-  suspend fun syncSignal(): Result<ModuleStateDto> = syncModuleInternal("SIGNAL")
+  suspend fun syncSignal(): Result<ModuleStateDto> =
+    syncModuleInternal("SIGNAL", BinanceEnvironment.MAINNET)
 
-  private suspend fun syncModuleInternal(module: String): Result<ModuleStateDto> {
-    if (!isWorkerTemporarilySkipped()) {
+  private suspend fun syncModuleInternal(
+    module: String,
+    env: BinanceEnvironment
+  ): Result<ModuleStateDto> {
+    if (module.equals("SIGNAL", ignoreCase = true) && env == BinanceEnvironment.TESTNET) {
+      return Result.failure(
+        IllegalStateException("Signal Trading is MAINNET-only; Testnet is available in AI Quick Trading.")
+      )
+    }
+    if (QuickExecutionRouting.usesBackend(env) && !isWorkerTemporarilySkipped()) {
       val workerRes = if (module == "SIGNAL") backendClient.syncSignal() else backendClient.syncQuick()
       if (workerRes.isSuccess) {
         markWorkerHealthy()
@@ -510,17 +642,17 @@ class RealModulesDirectGateway(
       markWorkerEdgeBlocked()
     }
 
-    val creds = secureBinanceVault.getCredentials(userId)
-    val ledger = ledgerFor(module)
-    if (creds == null || !creds.environment.equals("MAINNET", ignoreCase = true)) {
+    val creds = secureBinanceVault.getCredentials(userId, env)
+    val ledger = ledgerFor(module, env)
+    if (creds == null) {
       return stateMutex.withLock { Result.success(ledger.load()) }
     }
 
     return runCatching {
-      val account = directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, "MAINNET")
+      val account = directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, env.name)
       val now = System.currentTimeMillis()
       val openOrdersAll = runCatching {
-        directBinanceClient.getOpenOrders(creds.apiKey, creds.apiSecret, "MAINNET")
+        directBinanceClient.getOpenOrders(creds.apiKey, creds.apiSecret, env.name)
       }.getOrDefault(emptyList())
 
       val expiredToClose = mutableListOf<ModulePositionDto>()
@@ -537,7 +669,7 @@ class RealModulesDirectGateway(
           }
           if (live == null) {
             val recentTrades = runCatching {
-              directBinanceClient.getAccountTrades(creds.apiKey, creds.apiSecret, "MAINNET", pos.symbol, 40)
+              directBinanceClient.getAccountTrades(creds.apiKey, creds.apiSecret, env.name, pos.symbol, 40)
             }.getOrDefault(emptyList())
             val closingTrades = recentTrades.filter {
               it.time >= pos.openedAtMs && it.orderId != pos.openOrderId &&
@@ -593,7 +725,7 @@ class RealModulesDirectGateway(
               exitReason = exitReason,
               openOrderId = pos.openOrderId,
               closeOrderId = closeOrderId,
-              environment = "MAINNET"
+              environment = env.name
             )
             closedTrades.add(0, trade)
             val sign = if (netPnl >= 0.0) "+" else ""
@@ -611,7 +743,8 @@ class RealModulesDirectGateway(
               tradeAmountUsdt = invested,
               orderStatus = "CLOSED",
               title = "${moduleDisplayName(module)} • $resultLabel ${pos.symbol} ($exitReason)",
-              body = "${pos.side} • Entry ${formatCryptoPrice(pos.entryPrice)} → Exit ${formatCryptoPrice(exitPrice)} • Net $sign$${"%.2f".format(netPnl)} (${"%.2f".format(pnlPct)}%) • Fees $${"%.4f".format(feeUsdt)} • Status CLOSED"
+              body = "${pos.side} • Entry ${formatCryptoPrice(pos.entryPrice)} → Exit ${formatCryptoPrice(exitPrice)} • Net $sign$${"%.2f".format(netPnl)} (${"%.2f".format(pnlPct)}%) • Fees $${"%.4f".format(feeUsdt)} • Status CLOSED",
+              environment = env
             )
             st = appendAudit(
               state = st,
@@ -620,7 +753,8 @@ class RealModulesDirectGateway(
               side = pos.side,
               status = resultLabel,
               orderId = closeOrderId,
-              detail = "$exitReason | net=$sign${"%.4f".format(netPnl)} fees=${"%.4f".format(feeUsdt)} ($feeSource)"
+              detail = "$exitReason | net=$sign${"%.4f".format(netPnl)} fees=${"%.4f".format(feeUsdt)} ($feeSource)",
+              environment = env
             )
           } else {
             val mark = live.markPrice.takeIf { it > 0.0 } ?: pos.lastMarkPrice
@@ -656,7 +790,7 @@ class RealModulesDirectGateway(
 
       var finalState = reconciledState
       for (exp in expiredToClose) {
-        val closedRes = closeDirectPosition(creds, module, exp.id, "Timer Expired (${exp.durationMinutes ?: 1}m)")
+        val closedRes = closeDirectPosition(creds, module, exp.id, "Timer Expired (${exp.durationMinutes ?: 1}m)", env)
         closedRes.onSuccess { finalState = it.state }
       }
       finalState
@@ -675,8 +809,13 @@ class RealModulesDirectGateway(
     return "Closed on Binance"
   }
 
-  suspend fun openQuick(req: OpenQuickModuleRequest): Result<ModuleOpenResponseDto> {
-    if (!isWorkerTemporarilySkipped()) {
+  suspend fun openQuick(
+    req: OpenQuickModuleRequest,
+    env: BinanceEnvironment = BinanceEnvironment.MAINNET
+  ): Result<ModuleOpenResponseDto> {
+    // TESTNET never touches the Worker: no secret, order or state leaves the
+    // device except directly to Binance testnet/demo hosts.
+    if (QuickExecutionRouting.usesBackend(env) && !isWorkerTemporarilySkipped()) {
       val workerRes = backendClient.openQuick(req)
       if (workerRes.isSuccess) {
         markWorkerHealthy()
@@ -687,12 +826,13 @@ class RealModulesDirectGateway(
     }
 
     return runCatching {
-      val creds = requireMainnetDirectCreds("Worker Edge WAF HTTP 403")
-      assertNoExistingDirectPosition(creds, req.symbol.uppercase())
-      val account = fetchDirectAccountSummary(creds)
+      val creds = requireDirectCreds(env, "Worker Edge WAF HTTP 403")
+      assertNoExistingDirectPosition(creds, req.symbol.uppercase(), env)
+      val account = fetchDirectAccountSummary(creds, env)
       account.blockerReason?.let { throw IllegalStateException(it) }
 
-      val preState = stateMutex.withLock { quickLedger.load() }
+      val ledger = ledgerFor("QUICK", env)
+      val preState = stateMutex.withLock { ledger.load() }
       if (preState.activePositions.isNotEmpty()) {
         throw IllegalStateException("Only ONE active AI Quick Trading position is allowed at a time. Close the current position first.")
       }
@@ -700,11 +840,21 @@ class RealModulesDirectGateway(
       if (req.amountUsdt < 1.0 || req.amountUsdt > maxTrade) {
         throw IllegalStateException("Trade amount must be between $1.00 and $${"%.2f".format(maxTrade)}.")
       }
-      // Small-balance support: a configured amount below the Binance minimum
-      // notional (e.g. $4.50) executes at the minimum (~$5) instead of being
-      // rejected, provided margin+fees fit the available balance. The direct
-      // client still enforces the exact symbol filters before sending.
-      val effectiveNotionalUsdt = max(req.amountUsdt, 5.0)
+      // Small-balance support mirrors the backend rule exactly: a configured
+      // amount below the symbol minimum executes at that minimum only when
+      // the minimum is ≤ $10; a larger minimum must be met by raising the
+      // amount. The direct client still enforces exact filters before sending.
+      val symbolMinNotional = runCatching {
+        directBinanceClient.getAllSymbolFilters(env.name)[req.symbol.uppercase()]?.minNotional
+      }.getOrNull()?.takeIf { it > 0.0 } ?: 5.0
+      if (req.amountUsdt < symbolMinNotional && symbolMinNotional > 10.0) {
+        throw IllegalStateException(
+          "Order notional $${"%.2f".format(req.amountUsdt)} is below Binance MIN_NOTIONAL " +
+            "($${"%.2f".format(symbolMinNotional)}) for ${req.symbol.uppercase()}, which is too " +
+            "large to auto-raise for a small balance. Increase the amount."
+        )
+      }
+      val effectiveNotionalUsdt = max(req.amountUsdt, symbolMinNotional)
       if (effectiveNotionalUsdt > maxTrade) {
         throw IllegalStateException(
           "Effective order notional $${"%.2f".format(effectiveNotionalUsdt)} (Binance minimum) exceeds max trade $${"%.2f".format(maxTrade)}."
@@ -716,7 +866,7 @@ class RealModulesDirectGateway(
       val lev = req.leverage.coerceIn(1, 20)
       val requiredMargin = effectiveNotionalUsdt / lev.toDouble() + effectiveNotionalUsdt * 0.001
       if (requiredMargin > account.availableUsdt) {
-        throw IllegalStateException("Insufficient Binance Mainnet margin+fees. Required $${"%.2f".format(requiredMargin)}, available $${"%.2f".format(account.availableUsdt)}.")
+        throw IllegalStateException("Insufficient Binance ${env.name} margin+fees. Required $${"%.2f".format(requiredMargin)}, available $${"%.2f".format(account.availableUsdt)}.")
       }
 
       val posSide = if (req.direction.equals("DOWN", ignoreCase = true) || req.direction.equals("SHORT", ignoreCase = true)) "SHORT" else "LONG"
@@ -724,7 +874,7 @@ class RealModulesDirectGateway(
       val placed = directBinanceClient.placeFuturesOrder(
         apiKey = creds.apiKey,
         apiSecret = creds.apiSecret,
-        env = "MAINNET",
+        env = env.name,
         req = BinanceSpotOrderRequest(
           symbol = req.symbol.uppercase(),
           side = binanceSide,
@@ -768,12 +918,12 @@ class RealModulesDirectGateway(
         expiresAtMs = now + durationMin * 60_000L,
         entryReason = req.entryReason,
         aiConfidence = req.aiConfidence,
-        environment = "MAINNET",
+        environment = env.name,
         lastSyncedAtMs = now
       )
 
       val nextState = stateMutex.withLock {
-        var st = quickLedger.load()
+        var st = ledger.load()
         st = st.copy(activePositions = listOf(position), lastSyncAtMs = now)
         st = appendNotification(
           state = st,
@@ -784,27 +934,33 @@ class RealModulesDirectGateway(
           tradeAmountUsdt = position.notionalUsdt,
           orderStatus = position.orderStatus,
           title = "AI Quick Trading • ${position.side} ${position.symbol} Opened",
-          body = "Direct Mainnet • Amount $${"%.2f".format(position.notionalUsdt)} • Entry ${formatCryptoPrice(position.entryPrice)} • ${durationMin}m expiry • Order #${position.openOrderId}"
+          body = "Direct ${env.name} • Amount $${"%.2f".format(position.notionalUsdt)} • Entry ${formatCryptoPrice(position.entryPrice)} • ${durationMin}m expiry • Order #${position.openOrderId}",
+          environment = env
         )
         st = appendAudit(
           state = st,
-          action = "OPEN_DIRECT_MAINNET",
+          action = "OPEN_DIRECT_${env.name}",
           symbol = position.symbol,
           side = position.side,
           status = position.orderStatus,
           orderId = position.openOrderId,
           clientOrderId = req.clientOrderId,
-          detail = "Qty=$qty @ ${formatCryptoPrice(fillPrice)} lev=${lev}x dur=${durationMin}m (Direct Keystore bypass)"
+          detail = "Qty=$qty @ ${formatCryptoPrice(fillPrice)} lev=${lev}x dur=${durationMin}m (Direct Keystore bypass)",
+          environment = env
         )
-        quickLedger.save(st)
+        ledger.save(st)
         st
       }
       ModuleOpenResponseDto(position = position, state = nextState)
     }.rethrowCancellation()
   }
 
-  suspend fun closeQuick(positionId: String?, reason: String): Result<ModuleCloseResponseDto> {
-    if (!isWorkerTemporarilySkipped()) {
+  suspend fun closeQuick(
+    positionId: String?,
+    reason: String,
+    env: BinanceEnvironment = BinanceEnvironment.MAINNET
+  ): Result<ModuleCloseResponseDto> {
+    if (QuickExecutionRouting.usesBackend(env) && !isWorkerTemporarilySkipped()) {
       val workerRes = backendClient.closeQuick(positionId, reason)
       if (workerRes.isSuccess) {
         markWorkerHealthy()
@@ -814,8 +970,8 @@ class RealModulesDirectGateway(
       orderFallbackGate<ModuleCloseResponseDto>(err)?.let { return it }
     }
     return runCatching {
-      val creds = requireMainnetDirectCreds("Worker Edge WAF HTTP 403")
-      closeDirectPosition(creds, "QUICK", positionId, reason).getOrThrow()
+      val creds = requireDirectCreds(env, "Worker Edge WAF HTTP 403")
+      closeDirectPosition(creds, "QUICK", positionId, reason, env).getOrThrow()
     }.rethrowCancellation()
   }
 
@@ -967,7 +1123,7 @@ class RealModulesDirectGateway(
     }
     return runCatching {
       val creds = requireMainnetDirectCreds("Worker Edge WAF HTTP 403")
-      closeDirectPosition(creds, "SIGNAL", positionId, reason).getOrThrow()
+      closeDirectPosition(creds, "SIGNAL", positionId, reason, BinanceEnvironment.MAINNET).getOrThrow()
     }.rethrowCancellation()
   }
 
@@ -975,9 +1131,13 @@ class RealModulesDirectGateway(
     creds: LocalBinanceCredentials,
     module: String,
     positionId: String?,
-    reason: String
+    reason: String,
+    env: BinanceEnvironment = BinanceEnvironment.MAINNET
   ): Result<ModuleCloseResponseDto> = runCatching {
-    val ledger = ledgerFor(module)
+    if (module.equals("SIGNAL", ignoreCase = true) && env == BinanceEnvironment.TESTNET) {
+      throw IllegalStateException("Signal Trading is MAINNET-only.")
+    }
+    val ledger = ledgerFor(module, env)
     val target = stateMutex.withLock {
       val st = ledger.load()
       if (!positionId.isNullOrBlank()) st.activePositions.firstOrNull { it.id == positionId }
@@ -986,17 +1146,17 @@ class RealModulesDirectGateway(
 
     // Cancel any open SL/TP brackets for this position before closing
     target.stopLossOrderId?.takeIf { it.isNotBlank() }?.let { slId ->
-      runCatching { directBinanceClient.cancelOrder(creds.apiKey, creds.apiSecret, "MAINNET", target.symbol, slId) }
+      runCatching { directBinanceClient.cancelOrder(creds.apiKey, creds.apiSecret, env.name, target.symbol, slId) }
     }
     target.takeProfitOrderId?.takeIf { it.isNotBlank() }?.let { tpId ->
-      runCatching { directBinanceClient.cancelOrder(creds.apiKey, creds.apiSecret, "MAINNET", target.symbol, tpId) }
+      runCatching { directBinanceClient.cancelOrder(creds.apiKey, creds.apiSecret, env.name, target.symbol, tpId) }
     }
 
     val closeSide = if (target.side == "SHORT") "BUY" else "SELL"
     val closeResp = directBinanceClient.placeFuturesOrder(
       apiKey = creds.apiKey,
       apiSecret = creds.apiSecret,
-      env = "MAINNET",
+      env = env.name,
       req = BinanceSpotOrderRequest(
         symbol = target.symbol,
         side = closeSide,
@@ -1019,7 +1179,7 @@ class RealModulesDirectGateway(
     val grossPnl = RealModulesDirectMath.computeGrossPnl(target.side, target.entryPrice, exitPrice, qty)
 
     val recentTrades = runCatching {
-      directBinanceClient.getAccountTrades(creds.apiKey, creds.apiSecret, "MAINNET", target.symbol, 40)
+      directBinanceClient.getAccountTrades(creds.apiKey, creds.apiSecret, env.name, target.symbol, 40)
     }.getOrDefault(emptyList())
     val exactFee = RealModulesDirectMath.extractFeeUsdtForOrders(
       recentTrades,
@@ -1068,7 +1228,7 @@ class RealModulesDirectGateway(
       exitReason = reason,
       openOrderId = target.openOrderId,
       closeOrderId = ord.orderId,
-      environment = "MAINNET"
+      environment = env.name
     )
 
     val nextState = stateMutex.withLock {
@@ -1092,16 +1252,18 @@ class RealModulesDirectGateway(
         tradeAmountUsdt = closedTrade.investedAmountUsdt,
         orderStatus = "CLOSED",
         title = "${moduleDisplayName(module)} • $resultLabel ${closedTrade.symbol}",
-        body = "${closedTrade.side} • Entry ${formatCryptoPrice(closedTrade.entryPrice)} → Exit ${formatCryptoPrice(exitPrice)} • Net $sign$${"%.2f".format(netPnl)} (${"%.2f".format(pnlPct)}%) • Fees $${"%.4f".format(feeUsdt)} • $reason"
+        body = "${closedTrade.side} • Entry ${formatCryptoPrice(closedTrade.entryPrice)} → Exit ${formatCryptoPrice(exitPrice)} • Net $sign$${"%.2f".format(netPnl)} (${"%.2f".format(pnlPct)}%) • Fees $${"%.4f".format(feeUsdt)} • $reason",
+        environment = env
       )
       st = appendAudit(
         state = st,
-        action = "CLOSE_DIRECT_MAINNET",
+        action = "CLOSE_DIRECT_${env.name}",
         symbol = closedTrade.symbol,
         side = closedTrade.side,
         status = resultLabel,
         orderId = ord.orderId,
-        detail = "$reason | net=$sign${"%.4f".format(netPnl)} fees=${"%.4f".format(feeUsdt)} ($feeSource)"
+        detail = "$reason | net=$sign${"%.4f".format(netPnl)} fees=${"%.4f".format(feeUsdt)} ($feeSource)",
+        environment = env
       )
       ledger.save(st)
       st
@@ -1109,13 +1271,19 @@ class RealModulesDirectGateway(
     ModuleCloseResponseDto(closedTrade = closedTrade, state = nextState)
   }.rethrowCancellation()
 
-  suspend fun updateQuickConfig(req: UpdateModuleConfigRequest): Result<ModuleStateDto> =
-    updateConfigInternal("QUICK", req)
+  suspend fun updateQuickConfig(
+    req: UpdateModuleConfigRequest,
+    env: BinanceEnvironment = BinanceEnvironment.MAINNET
+  ): Result<ModuleStateDto> = updateConfigInternal("QUICK", req, env)
 
   suspend fun updateSignalConfig(req: UpdateModuleConfigRequest): Result<ModuleStateDto> =
-    updateConfigInternal("SIGNAL", req)
+    updateConfigInternal("SIGNAL", req, BinanceEnvironment.MAINNET)
 
-  private suspend fun updateConfigInternal(module: String, req: UpdateModuleConfigRequest): Result<ModuleStateDto> {
+  private suspend fun updateConfigInternal(
+    module: String,
+    req: UpdateModuleConfigRequest,
+    env: BinanceEnvironment
+  ): Result<ModuleStateDto> {
     val updatedRisk = ModuleRiskConfigDto(
       maxTradeAmountUsdt = req.maxTradeAmountUsdt.coerceAtLeast(1.0),
       maxDailyLossUsdt = req.maxDailyLossUsdt.coerceAtLeast(1.0),
@@ -1126,12 +1294,12 @@ class RealModulesDirectGateway(
       updatedAtMs = System.currentTimeMillis()
     )
     val localState = stateMutex.withLock {
-      val ledger = ledgerFor(module)
+      val ledger = ledgerFor(module, env)
       val next = ledger.load().copy(riskConfig = updatedRisk)
       ledger.save(next)
       next
     }
-    if (!isWorkerTemporarilySkipped()) {
+    if (QuickExecutionRouting.usesBackend(env) && !isWorkerTemporarilySkipped()) {
       val workerRes = if (module == "SIGNAL") backendClient.updateSignalConfig(req) else backendClient.updateQuickConfig(req)
       if (workerRes.isSuccess) return workerRes
       val err = workerRes.exceptionOrNull()
@@ -1143,10 +1311,14 @@ class RealModulesDirectGateway(
     return Result.success(localState)
   }
 
-  suspend fun ackNotifications(module: String, ids: List<String>): Result<ModuleStateDto> {
+  suspend fun ackNotifications(
+    module: String,
+    ids: List<String>,
+    env: BinanceEnvironment = BinanceEnvironment.MAINNET
+  ): Result<ModuleStateDto> {
     val idSet = ids.toSet()
     val localState = stateMutex.withLock {
-      val ledger = ledgerFor(module)
+      val ledger = ledgerFor(module, env)
       val st = ledger.load()
       val next = st.copy(
         notifications = st.notifications.map { n -> if (n.id in idSet) n.copy(acknowledged = true) else n }
@@ -1154,7 +1326,7 @@ class RealModulesDirectGateway(
       ledger.save(next)
       next
     }
-    if (!isWorkerTemporarilySkipped()) {
+    if (QuickExecutionRouting.usesBackend(env) && !isWorkerTemporarilySkipped()) {
       val workerRes = backendClient.ackNotifications(module, ids)
       if (workerRes.isSuccess) return workerRes
     }

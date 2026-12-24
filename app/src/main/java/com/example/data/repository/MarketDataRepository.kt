@@ -54,6 +54,21 @@ data class PublicMarketTrade(
   val isSellInitiated: Boolean
 )
 
+/**
+ * One tradable USD-M perpetual as offered by AI Quick Trading, including the
+ * exchange filters needed to judge order eligibility. In-memory only.
+ */
+data class QuickMarketOption(
+  val symbol: String,
+  val lastPrice: Double,
+  val changePct: Double,
+  val quoteVolume: Double,
+  val minNotional: Double,
+  val minQty: Double,
+  val stepSize: Double,
+  val status: String = "TRADING"
+)
+
 data class FundingRateItem(
   val symbol: String,
   val markPrice: Double,
@@ -215,11 +230,68 @@ class MarketDataRepository(
   private var cachedExchangeSymbols: List<BinanceExchangeSymbolDto> = emptyList()
   @Volatile
   private var cachedExchangeSymbolsAtMs: Long = 0L
+  @Volatile
+  private var cachedTestnetExchangeSymbols: List<BinanceExchangeSymbolDto> = emptyList()
+  @Volatile
+  private var cachedTestnetExchangeSymbolsAtMs: Long = 0L
+
+  /** Last time a WebSocket tick was published to the heavy ticker lists. */
+  @Volatile
+  private var lastWsListPublishMs = 0L
 
   @Volatile
   private var lastRoomFlushMs = 0L
 
   companion object {
+    /**
+     * All TRADING USDT perpetuals with their order filters, for the Quick
+     * Trading coin picker. Pure and unit-tested; no artificial cap.
+     */
+    fun buildQuickMarketOptions(
+      exchangeSymbols: List<BinanceExchangeSymbolDto>,
+      tickers: List<BinanceTicker24hDto>
+    ): List<QuickMarketOption> {
+      val tickerMap = tickers.associateBy { it.symbol.trim().uppercase() }
+      return exchangeSymbols
+        .filter { s ->
+          val sym = s.symbol.trim().uppercase()
+          s.status.equals("TRADING", ignoreCase = true) &&
+            s.contractType.equals("PERPETUAL", ignoreCase = true) &&
+            s.quoteAsset.equals("USDT", ignoreCase = true) &&
+            sym.endsWith("USDT") && !sym.contains("_")
+        }
+        .map { symInfo ->
+          val sym = symInfo.symbol.trim().uppercase()
+          val dto = tickerMap[sym]
+          val minNotionalFilter = symInfo.filters.firstOrNull {
+            it.filterType.equals("MIN_NOTIONAL", ignoreCase = true)
+          }
+          val lotFilter = symInfo.filters.firstOrNull {
+            it.filterType.equals("LOT_SIZE", ignoreCase = true)
+          } ?: symInfo.filters.firstOrNull {
+            it.filterType.equals("MARKET_LOT_SIZE", ignoreCase = true)
+          }
+          QuickMarketOption(
+            symbol = sym,
+            lastPrice = dto?.lastPrice?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0,
+            changePct = dto?.priceChangePercent?.toDoubleOrNull() ?: 0.0,
+            quoteVolume = dto?.quoteVolume?.toDoubleOrNull()
+              ?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+            minNotional = (minNotionalFilter?.notional ?: minNotionalFilter?.minNotional)
+              ?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0,
+            minQty = lotFilter?.minQty?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0,
+            stepSize = lotFilter?.stepSize?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0,
+            status = symInfo.status.uppercase()
+          )
+        }
+        .distinctBy { it.symbol }
+        .sortedWith(
+          compareByDescending<QuickMarketOption> { it.lastPrice > 0.0 }
+            .thenByDescending { it.quoteVolume }
+            .thenBy { it.symbol }
+        )
+    }
+
     fun filterAndMergePerpetualMarkets(
       exchangeSymbols: List<BinanceExchangeSymbolDto>,
       tickers: List<BinanceTicker24hDto>,
@@ -334,21 +406,32 @@ class MarketDataRepository(
             val now = System.currentTimeMillis()
             BinanceStreamParser.parseTickerStreamMessage(text)?.let { entity ->
               memoryTickers[entity.symbol] = entity
-              _liveTickers.value = memoryTickers.values.sortedByDescending { it.quoteVolume }
               if (!testnet) {
                 mainnetMemoryTickers[entity.symbol] = entity
-                _mainnetTickers.value = mainnetMemoryTickers.values.sortedByDescending { it.quoteVolume }
               }
-              if (_explorerTickers.value.isNotEmpty()) {
-                _explorerTickers.value = _explorerTickers.value.map { cur ->
-                  if (cur.symbol == entity.symbol) entity else cur
+              // Throttle heavy list publication to at most once per second:
+              // every tick used to rebuild + fully sort several lists and
+              // recompose the whole shell, which froze navigation back to
+              // the Main tab on modest phones. Prices stay live (memory maps
+              // update per tick; lists publish the latest snapshot ≤1/s).
+              if (now - lastWsListPublishMs >= 1_000L) {
+                lastWsListPublishMs = now
+                _liveTickers.value = memoryTickers.values.sortedByDescending { it.quoteVolume }
+                if (!testnet) {
+                  _mainnetTickers.value = mainnetMemoryTickers.values.sortedByDescending { it.quoteVolume }
                 }
+                if (_explorerTickers.value.isNotEmpty()) {
+                  val bySymbol = memoryTickers
+                  _explorerTickers.value = _explorerTickers.value.map { cur ->
+                    bySymbol[cur.symbol] ?: cur
+                  }
+                }
+                _liveStreamTickMs.value = now
               }
-              _liveStreamTickMs.value = now
               _lastFeedError.value = null
               if (now - lastRoomFlushMs >= 1500L) {
                 lastRoomFlushMs = now
-                val snapshot = _liveTickers.value
+                val snapshot = memoryTickers.values.toList()
                 ioScope.launch { tickerDao.upsertAll(snapshot) }
               }
             }
@@ -565,6 +648,55 @@ class MarketDataRepository(
           _explorerTickers.value = list
           _liveStreamTickMs.value = now
           return Result.success(list)
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        lastException = e
+      }
+    }
+    return Result.failure(IllegalStateException(formatError(lastException), lastException))
+  }
+
+  /**
+   * Full Quick Trading catalogue for one environment: exchangeInfo (with
+   * filters) + 24h tickers from that environment's public hosts only.
+   * Testnet therefore lists/prices Testnet markets, never Mainnet ones.
+   */
+  suspend fun fetchQuickMarkets(testnet: Boolean): Result<List<QuickMarketOption>> {
+    var lastException: Exception? = null
+    for ((host, api) in NetworkFactory.publicFuturesApis(testnet = testnet)) {
+      try {
+        val now = System.currentTimeMillis()
+        val cachedSymbols = if (testnet) cachedTestnetExchangeSymbols else cachedExchangeSymbols
+        val cachedAt = if (testnet) cachedTestnetExchangeSymbolsAtMs else cachedExchangeSymbolsAtMs
+        val exchangeSymbols = if (cachedSymbols.isNotEmpty() && now - cachedAt < 300_000L) {
+          cachedSymbols
+        } else {
+          withTimeoutOrNull(6_000L) { api.getExchangeInfo().symbols }?.also { fetched ->
+            if (fetched.isNotEmpty()) {
+              if (testnet) {
+                cachedTestnetExchangeSymbols = fetched
+                cachedTestnetExchangeSymbolsAtMs = now
+              } else {
+                cachedExchangeSymbols = fetched
+                cachedExchangeSymbolsAtMs = now
+              }
+            }
+          } ?: cachedSymbols
+        }
+        if (exchangeSymbols.isEmpty()) {
+          throw java.net.SocketTimeoutException("Binance exchangeInfo timed out on $host")
+        }
+        val rawTickers = withTimeoutOrNull(6_000L) { api.getAllTickers24h() }
+          ?: throw java.net.SocketTimeoutException("Binance ticker request timed out on $host")
+        val options = buildQuickMarketOptions(exchangeSymbols, rawTickers)
+        if (options.isNotEmpty()) {
+          if (!testnet) {
+            _explorerTickers.value = filterAndMergePerpetualMarkets(exchangeSymbols, rawTickers, now)
+          }
+          _lastFeedError.value = null
+          return Result.success(options)
         }
       } catch (e: CancellationException) {
         throw e

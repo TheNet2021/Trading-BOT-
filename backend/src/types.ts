@@ -1544,5 +1544,239 @@ export interface StoredProfitOptimizationState {
   lastUpdatedAtMs: number;
 }
 
+// ---------------------------------------------------------------------------
+// AI Self-Learning & Strategy Evaluation Engine
+// ---------------------------------------------------------------------------
+
+export type SlVolatilityRegime = "LOW" | "NORMAL" | "HIGH";
+export type SlHtfBias = "BULLISH" | "NEUTRAL" | "BEARISH";
+export type SlMistakeCode =
+  | "OVEREXTENDED_RSI_ENTRY"
+  | "WIDE_SPREAD_ENTRY"
+  | "EXCESSIVE_VOLATILITY_ENTRY"
+  | "COUNTER_TREND_HTF_ENTRY"
+  | "LOW_VOLUME_ENTRY"
+  | "WEAK_PULLBACK_ENTRY"
+  | "STOP_TOO_TIGHT_PREMATURE_EXIT"
+  | "PROFIT_GIVEBACK_NO_TRAIL"
+  | "HIGH_SLIPPAGE_EXIT";
+
+export type SlVersionStatus =
+  | "PRODUCTION"
+  | "CANDIDATE_UNTESTED"
+  | "VALIDATED_READY"
+  | "REJECTED_OVERFIT"
+  | "ARCHIVED";
+
+export type SlEvaluationVerdict =
+  | "GENUINE_IMPROVEMENT"
+  | "INSUFFICIENT_EVIDENCE"
+  | "LIKELY_OVERFIT"
+  | "DETERIORATED"
+  | "NO_EDGE";
+
+export interface SlImmutableRiskLimits {
+  readonly riskLimitsLockedFromAi: true;
+  readonly arbitraryCodeExecutionAllowed: false;
+  readonly autoDeployUntestedAllowed: false;
+  readonly maxRiskPerTradePct: 0.02;
+  readonly maxDailyLossPct: 0.02;
+  readonly maxOpenPositions: 1;
+  readonly noLeverageOnly: true;
+}
+
+export interface SlStrategyParams {
+  rsiEntryMin: number; // clamped 25..55
+  rsiEntryMax: number; // clamped 55..78
+  maxSpreadPct: number; // clamped 0.05..0.50
+  maxAtrPct: number; // clamped 1.0..6.0
+  minVolumeSurgeRatio: number; // clamped 0.5..3.0
+  atrStopMult: number; // clamped 1.0..3.5
+  atrTargetMult: number; // clamped 1.8..6.0
+  minNetRewardRisk: number; // hard floor >= 1.5
+  requireHtfBullish: boolean;
+}
+
+export interface SlStrategyVersion {
+  versionId: string;
+  label: string;
+  description: string;
+  params: SlStrategyParams;
+  status: SlVersionStatus;
+  createdBy: "SYSTEM_SEED" | "USER_MANUAL" | "AI_CANDIDATE_SANDBOXED";
+  createdAtMs: number;
+  lastValidatedAtMs: number | null;
+  oosVerdict: SlEvaluationVerdict | null;
+  oosNetPnlUsdt: number | null;
+  oosProfitFactor: number | null;
+  oosTradeCount: number | null;
+  promotedAtMs: number | null;
+}
+
+export interface SlTradeMarketSnapshot {
+  htfBias: SlHtfBias;
+  ema9: number;
+  ema21: number;
+  ema50: number;
+  rsi14: number;
+  macdHistogram: number;
+  atrPct: number;
+  spreadPct: number;
+  volumeSurgeRatio: number;
+  volatilityRegime: SlVolatilityRegime;
+  setupType: string;
+  pullbackConfirmed: boolean;
+  peakUnrealizedPct: number;
+  trailingActivated: boolean;
+}
+
+export interface SlTradeJournalRecord {
+  id: string;
+  symbol: string;
+  strategyVersionId: string;
+  entryPrice: number;
+  exitPrice: number;
+  quantity: number;
+  entryFeeUsdt: number;
+  exitFeeUsdt: number;
+  slippageUsdt: number;
+  totalCostsUsdt: number;
+  realizedGrossPnlUsdt: number;
+  realizedNetPnlUsdt: number;
+  rMultipleNet: number;
+  isWinner: boolean;
+  exitReason: string;
+  holdMinutes: number;
+  snapshot: SlTradeMarketSnapshot;
+  mistakeFlags: SlMistakeCode[];
+  openedAtMs: number;
+  closedAtMs: number;
+}
+
+export interface SlPerformanceMetrics {
+  totalTrades: number;
+  winningTrades: number;
+  losingTrades: number;
+  winRatePct: number;
+  grossProfitUsdt: number;
+  grossLossUsdt: number;
+  totalCostsUsdt: number;
+  netPnlUsdt: number;
+  netReturnPct: number;
+  profitFactor: number;
+  expectancyNetUsdt: number;
+  avgWinNetUsdt: number;
+  avgLossNetUsdt: number;
+  avgRMultiple: number;
+  maxDrawdownUsdt: number;
+  maxDrawdownPct: number;
+  returnToDrawdownRatio: number;
+}
+
+export interface SlMistakeSummaryItem {
+  code: SlMistakeCode;
+  count: number;
+  lossCount: number;
+  netPnlDragUsdt: number;
+  guidance: string;
+}
+
+export interface SlSegmentPerformance {
+  segmentKey: string;
+  segmentType: "SYMBOL" | "VOLATILITY" | "HTF_BIAS" | "SETUP";
+  totalTrades: number;
+  winRatePct: number;
+  expectancyNetUsdt: number;
+  netPnlUsdt: number;
+  underperforming: boolean;
+}
+
+export interface SlWinLossComparison {
+  winnersAvgRsi: number;
+  losersAvgRsi: number;
+  winnersAvgAtrPct: number;
+  losersAvgAtrPct: number;
+  winnersAvgSpreadPct: number;
+  losersAvgSpreadPct: number;
+  winnersAvgVolumeSurge: number;
+  losersAvgVolumeSurge: number;
+  winnersAvgHoldMin: number;
+  losersAvgHoldMin: number;
+}
+
+export interface SlWalkForwardFoldResult {
+  foldIndex: number;
+  inSampleBars: number;
+  outOfSampleBars: number;
+  candidateIs: SlPerformanceMetrics;
+  candidateOos: SlPerformanceMetrics;
+  productionOos: SlPerformanceMetrics;
+}
+
+export interface SlStrategyEvaluationReport {
+  id: string;
+  symbol: string;
+  candidateVersionId: string;
+  productionVersionId: string;
+  barsAnalyzed: number;
+  folds: number;
+  feeRatePerSide: number;
+  spreadPctApplied: number;
+  slippageRatePerSide: number;
+  candidateInSample: SlPerformanceMetrics;
+  candidateOutOfSample: SlPerformanceMetrics;
+  productionOutOfSample: SlPerformanceMetrics;
+  deltaOosNetPnlUsdt: number;
+  deltaOosProfitFactor: number;
+  deltaOosExpectancyUsdt: number;
+  deltaOosMaxDrawdownUsdt: number;
+  overfittingGapPct: number; // IS win/expectancy drop into OOS
+  overfittingRisk: "LOW" | "MODERATE" | "HIGH";
+  estimatedPValue: number; // one-sided binomial/t approximation
+  minStatisticalEvidenceMet: boolean;
+  statisticalEvidenceReasons: string[];
+  verdict: SlEvaluationVerdict;
+  foldDetails: SlWalkForwardFoldResult[];
+  evaluatedAtMs: number;
+  whatImproved: string[];
+  whatDeteriorated: string[];
+  whySummary: string;
+  recommendedAction: string;
+}
+
+export interface SlPromotionEvent {
+  id: string;
+  action: "PROMOTE" | "ROLLBACK" | "BLOCKED_UNTESTED";
+  fromVersionId: string;
+  toVersionId: string;
+  reason: string;
+  timestampMs: number;
+}
+
+export interface SlLearningReport {
+  generatedAtMs: number;
+  overall: SlPerformanceMetrics;
+  winLoss: SlWinLossComparison;
+  recurringMistakes: SlMistakeSummaryItem[];
+  underperformingSegments: SlSegmentPerformance[];
+  allSegments: SlSegmentPerformance[];
+  whatImproved: string[];
+  whatDeteriorated: string[];
+  whyExplanation: string;
+  sampleAdequate: boolean;
+  riskLimitsLocked: SlImmutableRiskLimits;
+}
+
+export interface StoredSelfLearningState {
+  startingCapitalUsdt: number;
+  productionVersionId: string;
+  versions: SlStrategyVersion[];
+  tradeJournal: SlTradeJournalRecord[];
+  evaluations: SlStrategyEvaluationReport[];
+  promotionHistory: SlPromotionEvent[];
+  lastLearningReport: SlLearningReport | null;
+  lastUpdatedAtMs: number;
+}
+
 
 

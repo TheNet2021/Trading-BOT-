@@ -1089,6 +1089,84 @@ export class FreePlanStorageVault {
     }
     return trimmed;
   }
+
+  async getSelfLearningState(uid: string): Promise<import("./types").StoredSelfLearningState> {
+    const key = `self_learning_state:${uid}`;
+    const seedVersion: import("./types").SlStrategyVersion = {
+      versionId: "v1.0.0",
+      label: "Baseline Spot Pullback v1.0.0",
+      description: "Conservative production baseline: 1H bullish + pullback, ≥1.5:1 net R:R, strict cost gates.",
+      params: {
+        rsiEntryMin: 36,
+        rsiEntryMax: 66,
+        maxSpreadPct: 0.2,
+        maxAtrPct: 3.5,
+        minVolumeSurgeRatio: 0.9,
+        atrStopMult: 1.6,
+        atrTargetMult: 3.2,
+        minNetRewardRisk: 1.5,
+        requireHtfBullish: true,
+      },
+      status: "PRODUCTION",
+      createdBy: "SYSTEM_SEED",
+      createdAtMs: 0,
+      lastValidatedAtMs: null,
+      oosVerdict: null,
+      oosNetPnlUsdt: null,
+      oosProfitFactor: null,
+      oosTradeCount: null,
+      promotedAtMs: 0,
+    };
+    const empty: import("./types").StoredSelfLearningState = {
+      startingCapitalUsdt: 4.5,
+      productionVersionId: "v1.0.0",
+      versions: [seedVersion],
+      tradeJournal: [],
+      evaluations: [],
+      promotionHistory: [],
+      lastLearningReport: null,
+      lastUpdatedAtMs: 0,
+    };
+    const stored = this.env.NEMOTRADE_KV
+      ? await this.getJson<import("./types").StoredSelfLearningState>(key)
+      : (memorySelfLearningStates.get(key) || null);
+    if (!stored) return empty;
+    const versions = Array.isArray(stored.versions) && stored.versions.length > 0 ? stored.versions : [seedVersion];
+    return {
+      ...empty,
+      ...stored,
+      startingCapitalUsdt: Math.max(1, Number(stored.startingCapitalUsdt ?? 4.5)),
+      versions,
+      productionVersionId: versions.some((v) => v.versionId === stored.productionVersionId)
+        ? stored.productionVersionId
+        : versions[0].versionId,
+      tradeJournal: Array.isArray(stored.tradeJournal) ? stored.tradeJournal : [],
+      evaluations: Array.isArray(stored.evaluations) ? stored.evaluations : [],
+      promotionHistory: Array.isArray(stored.promotionHistory) ? stored.promotionHistory : [],
+    };
+  }
+
+  async saveSelfLearningState(
+    uid: string,
+    state: import("./types").StoredSelfLearningState
+  ): Promise<import("./types").StoredSelfLearningState> {
+    const key = `self_learning_state:${uid}`;
+    const trimmed: import("./types").StoredSelfLearningState = {
+      ...state,
+      startingCapitalUsdt: Math.max(1, state.startingCapitalUsdt),
+      versions: state.versions.slice(0, 40),
+      tradeJournal: state.tradeJournal.slice(0, 500),
+      evaluations: state.evaluations.slice(0, 50),
+      promotionHistory: state.promotionHistory.slice(0, 100),
+      lastUpdatedAtMs: Date.now(),
+    };
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(key, trimmed);
+    } else {
+      memorySelfLearningStates.set(key, trimmed);
+    }
+    return trimmed;
+  }
 }
 
 const memoryMicroGrowthStates = new Map<string, import("./types").StoredMicroGrowthState>();
@@ -1096,3 +1174,4 @@ const memoryAutonomousSpotStates = new Map<string, import("./types").StoredAuton
 const memoryMarketIntelligenceStates = new Map<string, import("./types").StoredMarketIntelligenceState>();
 const memoryCapitalProtectionStates = new Map<string, import("./types").StoredCapitalProtectionState>();
 const memoryProfitOptimizationStates = new Map<string, import("./types").StoredProfitOptimizationState>();
+const memorySelfLearningStates = new Map<string, import("./types").StoredSelfLearningState>();

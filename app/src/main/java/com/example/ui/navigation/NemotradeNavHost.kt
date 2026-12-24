@@ -150,6 +150,9 @@ import com.example.modules.capitalprotection.CapitalProtectionViewModel
 import com.example.modules.profitoptimization.ProfitOptimizationBackendClient
 import com.example.modules.profitoptimization.ProfitOptimizationScreen
 import com.example.modules.profitoptimization.ProfitOptimizationViewModel
+import com.example.modules.selflearning.SelfLearningBackendClient
+import com.example.modules.selflearning.SelfLearningScreen
+import com.example.modules.selflearning.SelfLearningViewModel
 import com.example.modules.microgrowth.MicroGrowthBackendClient
 import com.example.modules.microgrowth.MicroGrowthGateway
 import com.example.modules.microgrowth.MicroGrowthScreen
@@ -349,6 +352,17 @@ fun AppRoot() {
           }
         }
       )
+      val selfLearningVm: SelfLearningViewModel = viewModel(
+        key = "self_learning_$activeUid",
+        factory = viewModelFactory {
+          initializer {
+            val app = checkNotNull(this[APPLICATION_KEY])
+            SelfLearningViewModel(
+              client = SelfLearningBackendClient(AppPreferencesStore(app), activeUid)
+            )
+          }
+        }
+      )
       AuthenticatedAppShell(
         vm = vm,
         quickVm = quickVm,
@@ -358,6 +372,7 @@ fun AppRoot() {
         marketIntelVm = marketIntelVm,
         capitalProtectionVm = capitalProtectionVm,
         profitOptimizationVm = profitOptimizationVm,
+        selfLearningVm = selfLearningVm,
         onSignedOut = {
           isPinUnlocked = false
           currentUser = null
@@ -378,6 +393,7 @@ private fun AuthenticatedAppShell(
   marketIntelVm: MarketIntelligenceViewModel,
   capitalProtectionVm: CapitalProtectionViewModel,
   profitOptimizationVm: ProfitOptimizationViewModel,
+  selfLearningVm: SelfLearningViewModel,
   onSignedOut: () -> Unit
 ) {
   val context = LocalContext.current
@@ -765,6 +781,7 @@ private fun AuthenticatedAppShell(
                         val miState by marketIntelVm.uiState.collectAsStateWithLifecycle()
                         val cpState by capitalProtectionVm.uiState.collectAsStateWithLifecycle()
                         val poState by profitOptimizationVm.uiState.collectAsStateWithLifecycle()
+                        val slState by selfLearningVm.uiState.collectAsStateWithLifecycle()
                         TradingCenterScreen(
                           mainTradingMode = tradingConfig.tradingMode,
                           mainEngineRunning = engine.status.equals("RUNNING", ignoreCase = true),
@@ -776,6 +793,7 @@ private fun AuthenticatedAppShell(
                           marketIntelState = miState,
                           capitalProtectionState = cpState,
                           profitOptimizationState = poState,
+                          selfLearningState = slState,
                           onOpenMainTrading = { navigateSingleTop("trade") },
                           onOpenQuickTrading = { navController.navigate("quick_trading") { launchSingleTop = true } },
                           onOpenSignalTrading = { navController.navigate("signal_trading") { launchSingleTop = true } },
@@ -783,7 +801,8 @@ private fun AuthenticatedAppShell(
                           onOpenAutonomousEngine = { navController.navigate("autonomous_engine") { launchSingleTop = true } },
                           onOpenMarketIntelligence = { navController.navigate("market_intelligence") { launchSingleTop = true } },
                           onOpenCapitalProtection = { navController.navigate("capital_protection") { launchSingleTop = true } },
-                          onOpenProfitOptimization = { navController.navigate("profit_optimization") { launchSingleTop = true } }
+                          onOpenProfitOptimization = { navController.navigate("profit_optimization") { launchSingleTop = true } },
+                          onOpenSelfLearning = { navController.navigate("self_learning") { launchSingleTop = true } }
                         )
                       }
                       composable("quick_trading") {
@@ -851,6 +870,9 @@ private fun AuthenticatedAppShell(
                       }
                       composable("profit_optimization") {
                         ProfitOptimizationScreen(viewModel = profitOptimizationVm)
+                      }
+                      composable("self_learning") {
+                        SelfLearningScreen(viewModel = selfLearningVm)
                       }
                       composable("agent") {
                         AiCenterScreen(
@@ -1179,6 +1201,7 @@ private fun PremiumTopAppBar(
               "market_intelligence" -> "AI Market Intelligence"
               "capital_protection" -> "Capital Protection"
               "profit_optimization" -> "Profit Optimization"
+              "self_learning" -> "AI Self-Learning"
               "agent" -> strings.screenAiAgent
               "portfolio" -> strings.screenPortfolio
               "performance" -> strings.screenAiPerformance
@@ -1430,6 +1453,7 @@ private fun PremiumDrawerContent(
         "AI Market Intelligence" to "market_intelligence",
         "Capital Protection" to "capital_protection",
         "Profit Optimization" to "profit_optimization",
+        "AI Self-Learning" to "self_learning",
         strings.screenBinanceConnection to "binance",
         strings.screenAiAgentConfig to "ai_config",
         strings.screenCapitalManagement to "capital",

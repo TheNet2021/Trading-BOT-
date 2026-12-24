@@ -85,6 +85,15 @@ import {
   updateProfitOptimizationConfig,
 } from "./profitOptimizationEngine";
 import {
+  buildLearningReport as buildSelfLearningReport,
+  buildSelfLearningResponse,
+  createCandidateStrategyVersion,
+  evaluateCandidateVersionLive,
+  logCompletedTradeToJournal,
+  promoteStrategyVersion,
+  rollbackStrategyVersion,
+} from "./selfLearningEngine";
+import {
   buildTechnicalSnapshot,
   evaluateKeepTrackingAdjustment,
   OHLCVCandle,
@@ -4366,6 +4375,93 @@ export default {
 
       if (method === "POST" && path === "/api/v1/profit-optimization/opportunities/followup") {
         const res = await refreshOpportunityFollowUps(uid, vault, binanceClient);
+        return jsonResponse(request, env, 200, res);
+      }
+
+      // --- AI SELF-LEARNING & STRATEGY EVALUATION ENGINE ---
+      if (method === "GET" && path === "/api/v1/self-learning/state") {
+        const state = await vault.getSelfLearningState(uid);
+        return jsonResponse(request, env, 200, buildSelfLearningResponse(state));
+      }
+
+      if (method === "POST" && path === "/api/v1/self-learning/journal") {
+        const body = await readJsonBody(request);
+        const snap = (body.snapshot && typeof body.snapshot === "object" ? body.snapshot : {}) as Record<string, unknown>;
+        const res = await logCompletedTradeToJournal(uid, vault, {
+          symbol: String(body.symbol || "SOLUSDT"),
+          entryPrice: Number(body.entryPrice || 0),
+          exitPrice: Number(body.exitPrice || 0),
+          quantity: Number(body.quantity || 0),
+          entryFeeUsdt: body.entryFeeUsdt !== undefined ? Number(body.entryFeeUsdt) : undefined,
+          exitFeeUsdt: body.exitFeeUsdt !== undefined ? Number(body.exitFeeUsdt) : undefined,
+          slippageUsdt: body.slippageUsdt !== undefined ? Number(body.slippageUsdt) : undefined,
+          rMultipleNet: body.rMultipleNet !== undefined ? Number(body.rMultipleNet) : undefined,
+          exitReason: body.exitReason !== undefined ? String(body.exitReason) : undefined,
+          openedAtMs: body.openedAtMs !== undefined ? Number(body.openedAtMs) : undefined,
+          closedAtMs: body.closedAtMs !== undefined ? Number(body.closedAtMs) : undefined,
+          strategyVersionId: body.strategyVersionId !== undefined ? String(body.strategyVersionId) : undefined,
+          snapshot: {
+            htfBias: snap.htfBias === "BULLISH" || snap.htfBias === "BEARISH" ? snap.htfBias : "NEUTRAL",
+            ema9: snap.ema9 !== undefined ? Number(snap.ema9) : undefined,
+            ema21: snap.ema21 !== undefined ? Number(snap.ema21) : undefined,
+            ema50: snap.ema50 !== undefined ? Number(snap.ema50) : undefined,
+            rsi14: snap.rsi14 !== undefined ? Number(snap.rsi14) : undefined,
+            macdHistogram: snap.macdHistogram !== undefined ? Number(snap.macdHistogram) : undefined,
+            atrPct: snap.atrPct !== undefined ? Number(snap.atrPct) : undefined,
+            spreadPct: snap.spreadPct !== undefined ? Number(snap.spreadPct) : undefined,
+            volumeSurgeRatio: snap.volumeSurgeRatio !== undefined ? Number(snap.volumeSurgeRatio) : undefined,
+            volatilityRegime:
+              snap.volatilityRegime === "LOW" || snap.volatilityRegime === "HIGH" ? snap.volatilityRegime : "NORMAL",
+            setupType: snap.setupType !== undefined ? String(snap.setupType) : undefined,
+            pullbackConfirmed: snap.pullbackConfirmed !== undefined ? Boolean(snap.pullbackConfirmed) : undefined,
+            peakUnrealizedPct: snap.peakUnrealizedPct !== undefined ? Number(snap.peakUnrealizedPct) : undefined,
+            trailingActivated: snap.trailingActivated !== undefined ? Boolean(snap.trailingActivated) : undefined,
+          },
+        });
+        return jsonResponse(request, env, 200, res);
+      }
+
+      if (method === "POST" && path === "/api/v1/self-learning/report") {
+        const state = await vault.getSelfLearningState(uid);
+        const report = buildSelfLearningReport(state);
+        const saved = await vault.saveSelfLearningState(uid, { ...state, lastLearningReport: report });
+        return jsonResponse(request, env, 200, buildSelfLearningResponse(saved));
+      }
+
+      if (method === "POST" && path === "/api/v1/self-learning/versions") {
+        const body = await readJsonBody(request);
+        const params = (body.params && typeof body.params === "object" ? body.params : {}) as Record<string, unknown>;
+        const res = await createCandidateStrategyVersion(uid, vault, {
+          label: String(body.label || ""),
+          description: body.description !== undefined ? String(body.description) : undefined,
+          params,
+          createdBy: body.createdBy === "AI_CANDIDATE_SANDBOXED" ? "AI_CANDIDATE_SANDBOXED" : "USER_MANUAL",
+        });
+        return jsonResponse(request, env, 200, res);
+      }
+
+      if (method === "POST" && path === "/api/v1/self-learning/evaluate") {
+        const body = await readJsonBody(request);
+        const res = await evaluateCandidateVersionLive(uid, vault, binanceClient, {
+          symbol: String(body.symbol || "SOLUSDT"),
+          candidateVersionId: String(body.candidateVersionId || ""),
+          folds: body.folds !== undefined ? Number(body.folds) : undefined,
+          spreadPctApplied: body.spreadPctApplied !== undefined ? Number(body.spreadPctApplied) : undefined,
+          feeRatePerSide: body.feeRatePerSide !== undefined ? Number(body.feeRatePerSide) : undefined,
+          slippageRatePerSide: body.slippageRatePerSide !== undefined ? Number(body.slippageRatePerSide) : undefined,
+        });
+        return jsonResponse(request, env, 200, res);
+      }
+
+      if (method === "POST" && path === "/api/v1/self-learning/versions/promote") {
+        const body = await readJsonBody(request);
+        const res = await promoteStrategyVersion(uid, vault, String(body.versionId || ""));
+        return jsonResponse(request, env, 200, res);
+      }
+
+      if (method === "POST" && path === "/api/v1/self-learning/versions/rollback") {
+        const body = await readJsonBody(request);
+        const res = await rollbackStrategyVersion(uid, vault, String(body.versionId || ""));
         return jsonResponse(request, env, 200, res);
       }
 

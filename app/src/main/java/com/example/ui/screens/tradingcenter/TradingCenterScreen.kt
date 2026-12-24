@@ -40,6 +40,7 @@ import com.example.modules.autonomousengine.AutonomousEngineUiState
 import com.example.modules.capitalprotection.CapitalProtectionUiState
 import com.example.modules.marketintelligence.MarketIntelligenceUiState
 import com.example.modules.profitoptimization.ProfitOptimizationUiState
+import com.example.modules.selflearning.SelfLearningUiState
 import com.example.modules.microgrowth.MicroGrowthUiState
 import com.example.modules.quicktrading.QuickTradingUiState
 import com.example.modules.signaltrading.SignalAction
@@ -73,6 +74,7 @@ fun TradingCenterScreen(
   marketIntelState: MarketIntelligenceUiState = MarketIntelligenceUiState(),
   capitalProtectionState: CapitalProtectionUiState = CapitalProtectionUiState(),
   profitOptimizationState: ProfitOptimizationUiState = ProfitOptimizationUiState(),
+  selfLearningState: SelfLearningUiState = SelfLearningUiState(),
   onOpenMainTrading: () -> Unit,
   onOpenQuickTrading: () -> Unit,
   onOpenSignalTrading: () -> Unit,
@@ -80,7 +82,8 @@ fun TradingCenterScreen(
   onOpenAutonomousEngine: () -> Unit = {},
   onOpenMarketIntelligence: () -> Unit = {},
   onOpenCapitalProtection: () -> Unit = {},
-  onOpenProfitOptimization: () -> Unit = {}
+  onOpenProfitOptimization: () -> Unit = {},
+  onOpenSelfLearning: () -> Unit = {}
 ) {
   val activeSignalsCount = signalState.signals.count { it.action != SignalAction.HOLD }
 
@@ -97,7 +100,7 @@ fun TradingCenterScreen(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-          StatusPill("8 ISOLATED MODULES", CyanGlow)
+          StatusPill("9 ISOLATED MODULES", CyanGlow)
           StatusPill("ZERO CROSS-MIXING", ProfitEmerald)
         }
         Text(
@@ -316,6 +319,31 @@ fun TradingCenterScreen(
         actionLabel = "Open Profit Optimization",
         testTag = "trading_center_open_profit_optimization",
         onClick = onOpenProfitOptimization
+      )
+    }
+
+    // 9. AI Self-Learning & Strategy Evaluation Engine
+    item {
+      val slSt = selfLearningState.state
+      val slRep = slSt.lastLearningReport
+      TradingModuleCard(
+        title = "AI Self-Learning Engine",
+        subtitle = "Learns from completed trades, flags recurring mistakes & weak regimes, runs walk-forward OOS tests with fees/spread/slippage, locks risk limits from AI & supports rollback.",
+        icon = Icons.Default.Psychology,
+        accentColor = ElectricPurple,
+        badges = listOf(
+          "PROD ${slSt.productionVersionId}" to ProfitEmerald,
+          "NO AUTO-DEPLOY" to WarningAmber,
+          "AI LOCKED" to CyanGlow
+        ),
+        metrics = listOf(
+          "Journal Trades / Versions" to "${slSt.tradeJournal.size} • ${slSt.versions.size} versions",
+          "Profit Factor / Win Rate" to "${"%.2f".format(slRep?.overall?.profitFactor ?: 0.0)} • ${"%.1f".format(slRep?.overall?.winRatePct ?: 0.0)}%",
+          "Mistakes / Weak Segments" to "${slRep?.recurringMistakes?.size ?: 0} / ${slRep?.underperformingSegments?.size ?: 0}"
+        ),
+        actionLabel = "Open Self-Learning Engine",
+        testTag = "trading_center_open_self_learning",
+        onClick = onOpenSelfLearning
       )
     }
 

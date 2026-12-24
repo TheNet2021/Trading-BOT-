@@ -109,6 +109,7 @@ fun ControlHubScreen(
     Triple("market_intelligence", "AI Market Intelligence", Icons.Default.Radar),
     Triple("capital_protection", "Capital Protection", Icons.Default.Security),
     Triple("profit_optimization", "Profit Optimization", Icons.AutoMirrored.Filled.TrendingUp),
+    Triple("self_learning", "AI Self-Learning", Icons.Default.Psychology),
     Triple("performance", strings.screenAiPerformance, Icons.Default.Analytics),
     Triple("strategies", strings.screenStrategies, Icons.AutoMirrored.Filled.TrendingUp),
     Triple("tools", strings.screenTools, Icons.Default.Build),

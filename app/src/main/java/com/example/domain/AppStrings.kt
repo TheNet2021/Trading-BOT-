@@ -9,1437 +9,1437 @@ package com.example.domain
  * kept LTR inside Arabic sentences. Resource mirrors for the primary
  * labels live in res/values/strings.xml and res/values-ar/strings.xml.
  */
-data class AppStrings(
-  val isArabic: Boolean,
-  val appName: String,
-  val tagline: String,
-  val signInGoogle: String,
-  val signOut: String,
-  val navHome: String,
-  val navMarkets: String,
-  val navTrade: String,
-  val navAiCenter: String,
-  val navPortfolio: String,
-  val navMore: String,
-  val startAi: String,
-  val stopAi: String,
-  val emergencyStop: String,
-  val engineRunning: String,
-  val engineStopped: String,
-  val engineHalted: String,
-  val modePaper: String,
-  val modeTestnet: String,
-  val modeLive: String,
-  val liveLockedNotice: String,
-  val unlockLive: String,
-  val lockLive: String,
-  val allocatedCapital: String,
-  val capitalUsed: String,
-  val dailyPnl: String,
-  val totalPnl: String,
-  val openPositions: String,
-  val scanMarketsNow: String,
-  val runWalkForward: String,
-  val screenDashboard: String,
-  val screenAiAgent: String,
-  val screenLiveMarkets: String,
-  val screenTradeTerminal: String,
-  val screenPortfolio: String,
-  val screenStrategies: String,
-  val screenTools: String,
-  val screenNotifications: String,
-  val screenCoinDetail: String,
-  val screenTradingHistory: String,
-  val screenAiDecisionLogs: String,
-  val screenBinanceConnection: String,
-  val screenAiAgentConfig: String,
-  val screenCapitalManagement: String,
-  val screenRiskManagement: String,
-  val screenAppSettings: String,
-  val binanceFuturesOnlyNote: String,
-  val aiAgentSecurityNote: String,
-  val languageLabel: String,
-  val backendUrlLabel: String,
-  val saveSettings: String,
-  val testConnection: String,
-  val connectBinance: String,
-  val disconnectBinance: String,
-  val noDataYet: String,
-  val futuresOnlyBadge: String,
-  val withdrawalsDisabledBadge: String,
-  val pinTitle: String,
-  val pinSubtitle: String,
-  val pinInvalidError: String,
-  val pinOrDivider: String,
-  val keepTrackingLabel: String,
-  val scanAllMarketsLabel: String,
-  val liveFeedTitle: String,
-  val screenAiPerformance: String,
-  val performanceSubtitle: String,
-  val performanceEmptyTitle: String,
-  val performanceEmptySubtitle: String,
-  val scannerCategoryLabel: String,
-  val selfDiagnosisTitle: String,
-  val backLabel: String,
-  val closeLabel: String,
-  val cancelLabel: String,
-  val doneLabel: String,
-  val clearLabel: String,
-  val dismissLabel: String,
-  val loadingLabel: String,
-  val exploreLabel: String,
-  val statsLabel: String,
-  val historyLabel: String,
-  val confidenceLabel: String,
-  val riskLabel: String,
-  val entryLabel: String,
-  val markLabel: String,
-  val qtyLabel: String,
-  val amountLabel: String,
-  val availableLabel: String,
-  val totalBalanceLabel: String,
-  val freeBalanceLabel: String,
-  val liveLabel: String,
-  val pausedLabel: String,
-  val drawerSubtitle: String,
-  val tradingCenterLabel: String,
-  val quickTradingLabel: String,
-  val signalTradingLabel: String,
-  val microGrowthLabel: String,
-  val autonomousEngineLabel: String,
-  val marketIntelligenceLabel: String,
-  val capitalProtectionLabel: String,
-  val profitOptimizationLabel: String,
-  val selfLearningLabel: String,
-  val mainTabLabel: String,
-  val quickTabLabel: String,
-  val signalsTabLabel: String,
-  val microTabLabel: String,
-  val notificationsLabel: String,
-  val controlHubLabel: String,
-  val futuresEquityLabel: String,
-  val availableMarginLabel: String,
-  val syncRealCapitalLabel: String,
-  val linkBinanceLabel: String,
-  val capitalConfigLabel: String,
-  val aiEngineTitle: String,
-  val stageLabel: String,
-  val modelLabel: String,
-  val scannedLabel: String,
-  val lockedSuffix: String,
-  val noLeverageModeLabel: String,
-  val leverageLabel: String,
-  val leverageSyncedNote: String,
-  val breakevenActiveLabel: String,
-  val positionsAndOrdersLabel: String,
-  val positionsWord: String,
-  val ordersWord: String,
-  val noPositionsTitle: String,
-  val noPositionsSub: String,
-  val openTradeTerminalLabel: String,
-  val watchlistPairsLabel: String,
-  val syncedPairsLabel: String,
-  val syncingMarketsLabel: String,
-  val loggedDecisionsLabel: String,
-  val quickNavTitle: String,
-  val quickNavSub: String,
-  val recentFillsLabel: String,
-  val allTradesLabel: String,
-  val noTradesYetLabel: String,
-  val customizeWidgetsLabel: String,
-  val balanceHeroHint: String,
-  val searchPairsHint: String,
-  val scannerSyncLabel: String,
-  val activeLabel: String,
-  val sortLabel: String,
-  val allPairsLabel: String,
-  val perPageLabel: String,
-  val noMatchingPairsTitle: String,
-  val noMatchingPairsSub: String,
-  val showingRangeLabel: String,
-  val pageLabel: String,
-  val prevPageLabel: String,
-  val nextPageLabel: String,
-  val switchPairLabel: String,
-  val orderTicketTitle: String,
-  val availMarginLabel: String,
-  val isolatedLabel: String,
-  val crossLabel: String,
-  val syncLeverageLabel: String,
-  val orderNotionalLabel: String,
-  val stopTriggerLabel: String,
-  val limitPriceLabel: String,
-  val stopLossOptLabel: String,
-  val takeProfitOptLabel: String,
-  val reduceOnlyLabel: String,
-  val placeLongLabel: String,
-  val placeShortLabel: String,
-  val openOrdersPositionsTitle: String,
-  val noOpenOrdersTitle: String,
-  val noOpenOrdersSub: String,
-  val recentFillsTitle: String,
-  val lastTradesLabel: String,
-  val selectPairTitle: String,
-  val searchPairHint: String,
-  val armPriceAlertTitle: String,
-  val currentMarkPriceLabel: String,
-  val targetPriceLabel: String,
-  val armAlertLabel: String,
-  val fundingLabel: String,
-  val modeWordLabel: String,
-  val availableUsdtRealLabel: String,
-  val keysLabel: String,
-  val hubLabel: String,
-  val openBinanceConnectionLabel: String,
-  val liveChartSuffix: String,
-  val realFuturesIsolatedLabel: String,
-  val aiDirectionTitle: String,
-  val timedDurationLabel: String,
-  val minutesSuffix: String,
-  val orderNotionalRealLabel: String,
-  val estMarginFeesLabel: String,
-  val smallBalanceNote: String,
-  val sendingLabel: String,
-  val upLongLabel: String,
-  val downShortLabel: String,
-  val aiAutoTradingTitle: String,
-  val autoEntryNote: String,
-  val noRealTradesTitle: String,
-  val noRealTradesSub: String,
-  val auditEmptyTitle: String,
-  val auditEmptySub: String,
-  val closePositionNowLabel: String,
-  val closingOnBinanceLabel: String,
-  val entryReasonLabel: String,
-  val exitReasonLabel: String,
-  val riskControlsTitle: String,
-  val riskControlsNote: String,
-  val instantNotificationsLabel: String,
-  val saveRiskControlsLabel: String,
-  val directMainnetLabel: String,
-  val binanceMainnetLabel: String,
-  val visionLabel: String,
-  val strategyGateTitle: String,
-  val runScanHint: String,
-  val quantMatrixTitle: String,
-  val noSignalsYetLabel: String,
-  val guardNoteLabel: String,
-  val chartReaderTitle: String,
-  val chartContextHint: String,
-  val pickChartImageLabel: String,
-  val uploadChartHint: String,
-  val analyzingChartLabel: String,
-  val patternLabel: String,
-  val invalidationLabel: String,
-  val youLabel: String,
-  val streamingLabel: String,
-  val askAiHint: String,
-  val clearChatLabel: String,
-  val sendQuestionLabel: String,
-  val aiConfigLabel: String,
-  val syncedEquityLabel: String,
-  val portfolioLedgerLabel: String,
-  val totalPortfolioValueLabel: String,
-  val unrealizedPnlLabel: String,
-  val realizedPnlLabel: String,
-  val freeUsdtLabel: String,
-  val syncBinanceLabel: String,
-  val tradeFuturesLabel: String,
-  val marginDistributionTitle: String,
-  val zeroMarginLabel: String,
-  val activeMarginAssetsLabel: String,
-  val assetsWord: String,
-  val futuresWalletTitle: String,
-  val noOpenFuturesTitle: String,
-  val noOpenFuturesSub: String,
-  val slTpActiveLabel: String,
-  val manageSlTpLabel: String,
-  val editSlTpLabel: String,
-  val orderDetailsLabel: String,
-  val closeFuturesMarketLabel: String,
-  val closePositionMarketLabel: String,
-  val openProtectiveOrdersTitle: String,
-  val tapOrderHint: String,
-  val equityCurveTitle: String,
-  val equityCurveSub: String,
-  val openPerformanceCenterLabel: String,
-  val amtLabel: String,
-  val authBadgeLabel: String,
-  val clearPinLabel: String,
-  val backspaceLabel: String,
-  val profileAccountTitle: String,
-  val appearanceAccentTitle: String,
-  val quoteCurrencyTitle: String,
-  val tradeNotificationsLabel: String,
-  val backendEndpointLabel: String,
-  val workerTokenLabel: String,
-  val testWorkerHealthLabel: String,
-  val realBalanceTitle: String,
-  val useRealMarginLabel: String,
-  val capitalLimitTitle: String,
-  val capitalLimitLabel: String,
-  val maxExposureLabel: String,
-  val resetAllocationLabel: String,
-  val marginLeverageDefaultsTitle: String,
-  val defaultMarginLeverageLabel: String,
-  val applyLeverageDefaultsLabel: String,
-  val executionGuardTitle: String,
-  val executionGuardSub: String,
-  val scannerSyncNote: String,
-  val riskPerTradeLabel: String,
-  val maxDailyLossLabel: String,
-  val maxOpenPositionsLabel: String,
-  val minRiskRewardLabel: String,
-  val defaultSlLabel: String,
-  val defaultTpLabel: String,
-  val safetyPolicyTitle: String,
-  val targetSymbolLabel: String,
-  val recommendedActionLabel: String,
-  val diagnosisReadyLabel: String,
-  val diagnosisBlockedLabel: String,
-  val activeWordLabel: String,
-  val allocatedLabel: String,
-  val analyzingLabel: String,
-  val auditLogLabel: String,
-  val autoMinConfLabel: String,
-  val avgLabel: String,
-  val binanceOrderIdLabel: String,
-  val closeWordLabel: String,
-  val cooldownSecLabel: String,
-  val defaultAmountLabel: String,
-  val entryToExitLabel: String,
-  val entryToLiveMarkLabel: String,
-  val equityLabel: String,
-  val grossPnlFeesLabel: String,
-  val inspectOrderLabel: String,
-  val investedQtyLabel: String,
-  val leverageXLabel: String,
-  val lockedLabel: String,
-  val maxDailyLossUsdLabel: String,
-  val maxTradeLabel: String,
-  val needAtLeastOneLabel: String,
-  val needClosedTradeLabel: String,
-  val netProfitAfterFeesLabel: String,
-  val netRealizedLabel: String,
-  val netRealizedPnlLabel: String,
-  val neutralLabel: String,
-  val openWordLabel: String,
-  val pxLabel: String,
-  val quickHeroSub: String,
-  val quickHeroSubDirect: String,
-  val realizedStatsSub: String,
-  val realizedStatsTitle: String,
-  val refreshBalanceLabel: String,
-  val riskTabLabel: String,
-  val roeDurationLabel: String,
-  val timedFuturesLabel: String,
-  val totalClosedExitsLabel: String,
-  val totalFeesLabel: String,
-  val totalRealizedLossLabel: String,
-  val totalRealizedProfitLabel: String,
-  val totalWordLabel: String,
-  val tradeTabLabel: String,
-  val unrealizedPnlEstLabel: String,
-  val volumeWordLabel: String,
-  val winRateLabel: String,
-  val volume24Label: String,
-  val change24Label: String,
-  val lastPriceLabel: String,
-  val refreshMarketsLabel: String,
-  val refreshTickersLabel: String,
-  val favoriteLabel: String,
-  val listedLabel: String,
-  val tradingPerpetualsLabel: String,
-  val buyLongLabel: String,
-  val sellShortLabel: String,
-  val marketOrderLabel: String,
-  val limitOrderLabel: String,
-  val stopLimitLabel: String,
-  val estContractQtyLabel: String,
-  val requiredMarginFeeLabel: String,
-  val cancelOrderLabel: String,
-  val createPriceAlertLabel: String,
-  val syncingLabel: String,
-  val quantSignalsTab: String,
-  val chartVisionTab: String,
-  val aiChatTab: String,
-  val gatewayLabel: String,
-  val failoverLabel: String,
-  val activeWordLabel2: String,
-  val healthyLabel: String,
-  val reachableLabel: String,
-  val configuredLabel: String,
-  val zeroFabricationNote: String,
-  val keepTrackingGuardLabel: String,
-  val passedLabel: String,
-  val blockedLabel: String,
-  val validatedLabel: String,
-  val entryZoneLabel: String,
-  val slTpLabel: String,
-  val riskRewardLabel: String,
-  val emaStackLabel: String,
-  val vwapDistLabel: String,
-  val supportResistanceLabel: String,
-  val fundingRateLabel: String,
-  val volatilityRegimeLabel: String,
-  val pairMarketLabel: String,
-  val verdictConfidenceLabel: String,
-  val entrySlTpLabel: String,
-  val selectedChartLabel: String,
-  val promptTrendLabel: String,
-  val promptLongShortLabel: String,
-  val promptRiskLabel: String,
-  val onLabel: String,
-  val pinnedLabel: String,
-  val allocationTab: String,
-  val positionsTab: String,
-  val performanceTab: String,
-  val noMarginYetLabel: String,
-  val marginBalanceLabel: String,
-  val walletBalanceLabel: String,
-  val futuresUnrealizedLabel: String,
-  val notSetLabel: String,
-  val slTpProtectionLabel: String,
-  val liquidationLabel: String,
-  val openFuturesTerminalLabel: String,
-  val marketWordLabel: String,
-  val newWordLabel: String,
-  val freeMarginLabel: String,
-  val traderLabel: String,
-  val emailLabel: String,
-  val liveExecutionLabel: String,
-  val unlockedLabel: String,
-  val safeLockedLabel: String,
-  val architectureLabel: String,
-  val securityLabel: String,
-  val freeMarginUsdtLabel: String,
-  val totalFuturesEquityLabel: String,
-  val binanceNotLinkedNote: String,
-  val validCapitalError: String,
-  val noLeverageNote: String,
-  val locked1xLabel: String,
-  val maxRiskTradeLabel: String,
-  val dailyBreakerLabel: String,
-  val smallCapitalRiskNote: String,
-  val workerTokenNote: String,
-  val workerTokenPlaceholder: String,
-  val keepSlTpLabel: String,
-  val holdManualLabel: String,
-  val closeAllMarketLabel: String,
-  val signedInLabel: String,
-  val languageHintLabel: String,
-  val rankedQueueTitle: String,
-  val rankedQueueHint: String,
-  val analyzedLabel: String,
-  val validLongLabel: String,
-  val validShortLabel: String,
-  val rejectedLabel: String,
-  val qualityLabel: String,
-  val priorSrLabel: String,
-  val breakoutLabel: String,
-  val techLabel: String,
-  val strategyWordLabel: String,
-  val eligibilityWordLabel: String,
-  val eligibilityCheckerTitle: String,
-  val eligibleWordLabel: String,
-  val eligibilityHint: String,
-  val checkMinCapitalLabel: String,
-  val availableCapitalLabel: String,
-  val minOrderLabel: String,
-  val minCapitalReqLabel: String,
-  val marginFeeLabel: String,
-  val exposureShortLabel: String,
-  val liquidationShortLabel: String,
-  val safeLabel: String,
-  val unsafeLabel: String,
-  val eligibilityLeverageHint: String,
-  val scanNowLabel: String,
-  val showMoreLabel: String,
-  val showLessLabel: String,
-  val executedLabel: String,
-  val selectedWordLabel: String,
-  val readyWordLabel: String,
-  val noTradeLabel: String,
-  val backupValidLabel: String,
-  val noSignalLabel: String,
-  val strategyFailLabel: String,
-  val eligibilityFailLabel: String,
-  val riskFailLabel: String,
-  val selectedCandidateLabel: String,
-  val noCandidateLabel: String,
-  val showFewerCandidatesLabel: String,
-  val showAllCandidatesLabel: String,
-  val rankedSubtitleLabel: String,
-  val rescanLabel: String,
-  val collapseLabel: String,
-  val expandLabel: String,
-  val bullBreakoutLabel: String,
-  val bearBreakoutLabel: String,
-  val lowestEligibleReqLabel: String,
-  val lowestPairReqLabel: String,
-  val showFewerMarketsLabel: String,
-  val showAllMarketsLabel: String,
-  val recheckLabel: String,
-  val scannedWordLabel: String,
-  val rankedWordLabel: String,
-  val controlSuiteTitle: String,
-  val controlSuiteSub: String
-)
+// Plain class with mutable properties (not a data class): with 474 strings a
+// constructor would exceed the JVM limit of 255 method arguments and the
+// class would fail to load (ClassFormatError). stringsFor fills every field.
+class AppStrings(val isArabic: Boolean) {
+  var appName: String = ""
+  var tagline: String = ""
+  var signInGoogle: String = ""
+  var signOut: String = ""
+  var navHome: String = ""
+  var navMarkets: String = ""
+  var navTrade: String = ""
+  var navAiCenter: String = ""
+  var navPortfolio: String = ""
+  var navMore: String = ""
+  var startAi: String = ""
+  var stopAi: String = ""
+  var emergencyStop: String = ""
+  var engineRunning: String = ""
+  var engineStopped: String = ""
+  var engineHalted: String = ""
+  var modePaper: String = ""
+  var modeTestnet: String = ""
+  var modeLive: String = ""
+  var liveLockedNotice: String = ""
+  var unlockLive: String = ""
+  var lockLive: String = ""
+  var allocatedCapital: String = ""
+  var capitalUsed: String = ""
+  var dailyPnl: String = ""
+  var totalPnl: String = ""
+  var openPositions: String = ""
+  var scanMarketsNow: String = ""
+  var runWalkForward: String = ""
+  var screenDashboard: String = ""
+  var screenAiAgent: String = ""
+  var screenLiveMarkets: String = ""
+  var screenTradeTerminal: String = ""
+  var screenPortfolio: String = ""
+  var screenStrategies: String = ""
+  var screenTools: String = ""
+  var screenNotifications: String = ""
+  var screenCoinDetail: String = ""
+  var screenTradingHistory: String = ""
+  var screenAiDecisionLogs: String = ""
+  var screenBinanceConnection: String = ""
+  var screenAiAgentConfig: String = ""
+  var screenCapitalManagement: String = ""
+  var screenRiskManagement: String = ""
+  var screenAppSettings: String = ""
+  var binanceFuturesOnlyNote: String = ""
+  var aiAgentSecurityNote: String = ""
+  var languageLabel: String = ""
+  var backendUrlLabel: String = ""
+  var saveSettings: String = ""
+  var testConnection: String = ""
+  var connectBinance: String = ""
+  var disconnectBinance: String = ""
+  var noDataYet: String = ""
+  var futuresOnlyBadge: String = ""
+  var withdrawalsDisabledBadge: String = ""
+  var pinTitle: String = ""
+  var pinSubtitle: String = ""
+  var pinInvalidError: String = ""
+  var pinOrDivider: String = ""
+  var keepTrackingLabel: String = ""
+  var scanAllMarketsLabel: String = ""
+  var liveFeedTitle: String = ""
+  var screenAiPerformance: String = ""
+  var performanceSubtitle: String = ""
+  var performanceEmptyTitle: String = ""
+  var performanceEmptySubtitle: String = ""
+  var scannerCategoryLabel: String = ""
+  var selfDiagnosisTitle: String = ""
+  var backLabel: String = ""
+  var closeLabel: String = ""
+  var cancelLabel: String = ""
+  var doneLabel: String = ""
+  var clearLabel: String = ""
+  var dismissLabel: String = ""
+  var loadingLabel: String = ""
+  var exploreLabel: String = ""
+  var statsLabel: String = ""
+  var historyLabel: String = ""
+  var confidenceLabel: String = ""
+  var riskLabel: String = ""
+  var entryLabel: String = ""
+  var markLabel: String = ""
+  var qtyLabel: String = ""
+  var amountLabel: String = ""
+  var availableLabel: String = ""
+  var totalBalanceLabel: String = ""
+  var freeBalanceLabel: String = ""
+  var liveLabel: String = ""
+  var pausedLabel: String = ""
+  var drawerSubtitle: String = ""
+  var tradingCenterLabel: String = ""
+  var quickTradingLabel: String = ""
+  var signalTradingLabel: String = ""
+  var microGrowthLabel: String = ""
+  var autonomousEngineLabel: String = ""
+  var marketIntelligenceLabel: String = ""
+  var capitalProtectionLabel: String = ""
+  var profitOptimizationLabel: String = ""
+  var selfLearningLabel: String = ""
+  var mainTabLabel: String = ""
+  var quickTabLabel: String = ""
+  var signalsTabLabel: String = ""
+  var microTabLabel: String = ""
+  var notificationsLabel: String = ""
+  var controlHubLabel: String = ""
+  var futuresEquityLabel: String = ""
+  var availableMarginLabel: String = ""
+  var syncRealCapitalLabel: String = ""
+  var linkBinanceLabel: String = ""
+  var capitalConfigLabel: String = ""
+  var aiEngineTitle: String = ""
+  var stageLabel: String = ""
+  var modelLabel: String = ""
+  var scannedLabel: String = ""
+  var lockedSuffix: String = ""
+  var noLeverageModeLabel: String = ""
+  var leverageLabel: String = ""
+  var leverageSyncedNote: String = ""
+  var breakevenActiveLabel: String = ""
+  var positionsAndOrdersLabel: String = ""
+  var positionsWord: String = ""
+  var ordersWord: String = ""
+  var noPositionsTitle: String = ""
+  var noPositionsSub: String = ""
+  var openTradeTerminalLabel: String = ""
+  var watchlistPairsLabel: String = ""
+  var syncedPairsLabel: String = ""
+  var syncingMarketsLabel: String = ""
+  var loggedDecisionsLabel: String = ""
+  var quickNavTitle: String = ""
+  var quickNavSub: String = ""
+  var recentFillsLabel: String = ""
+  var allTradesLabel: String = ""
+  var noTradesYetLabel: String = ""
+  var customizeWidgetsLabel: String = ""
+  var balanceHeroHint: String = ""
+  var searchPairsHint: String = ""
+  var scannerSyncLabel: String = ""
+  var activeLabel: String = ""
+  var sortLabel: String = ""
+  var allPairsLabel: String = ""
+  var perPageLabel: String = ""
+  var noMatchingPairsTitle: String = ""
+  var noMatchingPairsSub: String = ""
+  var showingRangeLabel: String = ""
+  var pageLabel: String = ""
+  var prevPageLabel: String = ""
+  var nextPageLabel: String = ""
+  var switchPairLabel: String = ""
+  var orderTicketTitle: String = ""
+  var availMarginLabel: String = ""
+  var isolatedLabel: String = ""
+  var crossLabel: String = ""
+  var syncLeverageLabel: String = ""
+  var orderNotionalLabel: String = ""
+  var stopTriggerLabel: String = ""
+  var limitPriceLabel: String = ""
+  var stopLossOptLabel: String = ""
+  var takeProfitOptLabel: String = ""
+  var reduceOnlyLabel: String = ""
+  var placeLongLabel: String = ""
+  var placeShortLabel: String = ""
+  var openOrdersPositionsTitle: String = ""
+  var noOpenOrdersTitle: String = ""
+  var noOpenOrdersSub: String = ""
+  var recentFillsTitle: String = ""
+  var lastTradesLabel: String = ""
+  var selectPairTitle: String = ""
+  var searchPairHint: String = ""
+  var armPriceAlertTitle: String = ""
+  var currentMarkPriceLabel: String = ""
+  var targetPriceLabel: String = ""
+  var armAlertLabel: String = ""
+  var fundingLabel: String = ""
+  var modeWordLabel: String = ""
+  var availableUsdtRealLabel: String = ""
+  var keysLabel: String = ""
+  var hubLabel: String = ""
+  var openBinanceConnectionLabel: String = ""
+  var liveChartSuffix: String = ""
+  var realFuturesIsolatedLabel: String = ""
+  var aiDirectionTitle: String = ""
+  var timedDurationLabel: String = ""
+  var minutesSuffix: String = ""
+  var orderNotionalRealLabel: String = ""
+  var estMarginFeesLabel: String = ""
+  var smallBalanceNote: String = ""
+  var sendingLabel: String = ""
+  var upLongLabel: String = ""
+  var downShortLabel: String = ""
+  var aiAutoTradingTitle: String = ""
+  var autoEntryNote: String = ""
+  var noRealTradesTitle: String = ""
+  var noRealTradesSub: String = ""
+  var auditEmptyTitle: String = ""
+  var auditEmptySub: String = ""
+  var closePositionNowLabel: String = ""
+  var closingOnBinanceLabel: String = ""
+  var entryReasonLabel: String = ""
+  var exitReasonLabel: String = ""
+  var riskControlsTitle: String = ""
+  var riskControlsNote: String = ""
+  var instantNotificationsLabel: String = ""
+  var saveRiskControlsLabel: String = ""
+  var directMainnetLabel: String = ""
+  var binanceMainnetLabel: String = ""
+  var visionLabel: String = ""
+  var strategyGateTitle: String = ""
+  var runScanHint: String = ""
+  var quantMatrixTitle: String = ""
+  var noSignalsYetLabel: String = ""
+  var guardNoteLabel: String = ""
+  var chartReaderTitle: String = ""
+  var chartContextHint: String = ""
+  var pickChartImageLabel: String = ""
+  var uploadChartHint: String = ""
+  var analyzingChartLabel: String = ""
+  var patternLabel: String = ""
+  var invalidationLabel: String = ""
+  var youLabel: String = ""
+  var streamingLabel: String = ""
+  var askAiHint: String = ""
+  var clearChatLabel: String = ""
+  var sendQuestionLabel: String = ""
+  var aiConfigLabel: String = ""
+  var syncedEquityLabel: String = ""
+  var portfolioLedgerLabel: String = ""
+  var totalPortfolioValueLabel: String = ""
+  var unrealizedPnlLabel: String = ""
+  var realizedPnlLabel: String = ""
+  var freeUsdtLabel: String = ""
+  var syncBinanceLabel: String = ""
+  var tradeFuturesLabel: String = ""
+  var marginDistributionTitle: String = ""
+  var zeroMarginLabel: String = ""
+  var activeMarginAssetsLabel: String = ""
+  var assetsWord: String = ""
+  var futuresWalletTitle: String = ""
+  var noOpenFuturesTitle: String = ""
+  var noOpenFuturesSub: String = ""
+  var slTpActiveLabel: String = ""
+  var manageSlTpLabel: String = ""
+  var editSlTpLabel: String = ""
+  var orderDetailsLabel: String = ""
+  var closeFuturesMarketLabel: String = ""
+  var closePositionMarketLabel: String = ""
+  var openProtectiveOrdersTitle: String = ""
+  var tapOrderHint: String = ""
+  var equityCurveTitle: String = ""
+  var equityCurveSub: String = ""
+  var openPerformanceCenterLabel: String = ""
+  var amtLabel: String = ""
+  var authBadgeLabel: String = ""
+  var clearPinLabel: String = ""
+  var backspaceLabel: String = ""
+  var profileAccountTitle: String = ""
+  var appearanceAccentTitle: String = ""
+  var quoteCurrencyTitle: String = ""
+  var tradeNotificationsLabel: String = ""
+  var backendEndpointLabel: String = ""
+  var workerTokenLabel: String = ""
+  var testWorkerHealthLabel: String = ""
+  var realBalanceTitle: String = ""
+  var useRealMarginLabel: String = ""
+  var capitalLimitTitle: String = ""
+  var capitalLimitLabel: String = ""
+  var maxExposureLabel: String = ""
+  var resetAllocationLabel: String = ""
+  var marginLeverageDefaultsTitle: String = ""
+  var defaultMarginLeverageLabel: String = ""
+  var applyLeverageDefaultsLabel: String = ""
+  var executionGuardTitle: String = ""
+  var executionGuardSub: String = ""
+  var scannerSyncNote: String = ""
+  var riskPerTradeLabel: String = ""
+  var maxDailyLossLabel: String = ""
+  var maxOpenPositionsLabel: String = ""
+  var minRiskRewardLabel: String = ""
+  var defaultSlLabel: String = ""
+  var defaultTpLabel: String = ""
+  var safetyPolicyTitle: String = ""
+  var targetSymbolLabel: String = ""
+  var recommendedActionLabel: String = ""
+  var diagnosisReadyLabel: String = ""
+  var diagnosisBlockedLabel: String = ""
+  var activeWordLabel: String = ""
+  var allocatedLabel: String = ""
+  var analyzingLabel: String = ""
+  var auditLogLabel: String = ""
+  var autoMinConfLabel: String = ""
+  var avgLabel: String = ""
+  var binanceOrderIdLabel: String = ""
+  var closeWordLabel: String = ""
+  var cooldownSecLabel: String = ""
+  var defaultAmountLabel: String = ""
+  var entryToExitLabel: String = ""
+  var entryToLiveMarkLabel: String = ""
+  var equityLabel: String = ""
+  var grossPnlFeesLabel: String = ""
+  var inspectOrderLabel: String = ""
+  var investedQtyLabel: String = ""
+  var leverageXLabel: String = ""
+  var lockedLabel: String = ""
+  var maxDailyLossUsdLabel: String = ""
+  var maxTradeLabel: String = ""
+  var needAtLeastOneLabel: String = ""
+  var needClosedTradeLabel: String = ""
+  var netProfitAfterFeesLabel: String = ""
+  var netRealizedLabel: String = ""
+  var netRealizedPnlLabel: String = ""
+  var neutralLabel: String = ""
+  var openWordLabel: String = ""
+  var pxLabel: String = ""
+  var quickHeroSub: String = ""
+  var quickHeroSubDirect: String = ""
+  var realizedStatsSub: String = ""
+  var realizedStatsTitle: String = ""
+  var refreshBalanceLabel: String = ""
+  var riskTabLabel: String = ""
+  var roeDurationLabel: String = ""
+  var timedFuturesLabel: String = ""
+  var totalClosedExitsLabel: String = ""
+  var totalFeesLabel: String = ""
+  var totalRealizedLossLabel: String = ""
+  var totalRealizedProfitLabel: String = ""
+  var totalWordLabel: String = ""
+  var tradeTabLabel: String = ""
+  var unrealizedPnlEstLabel: String = ""
+  var volumeWordLabel: String = ""
+  var winRateLabel: String = ""
+  var volume24Label: String = ""
+  var change24Label: String = ""
+  var lastPriceLabel: String = ""
+  var refreshMarketsLabel: String = ""
+  var refreshTickersLabel: String = ""
+  var favoriteLabel: String = ""
+  var listedLabel: String = ""
+  var tradingPerpetualsLabel: String = ""
+  var buyLongLabel: String = ""
+  var sellShortLabel: String = ""
+  var marketOrderLabel: String = ""
+  var limitOrderLabel: String = ""
+  var stopLimitLabel: String = ""
+  var estContractQtyLabel: String = ""
+  var requiredMarginFeeLabel: String = ""
+  var cancelOrderLabel: String = ""
+  var createPriceAlertLabel: String = ""
+  var syncingLabel: String = ""
+  var quantSignalsTab: String = ""
+  var chartVisionTab: String = ""
+  var aiChatTab: String = ""
+  var gatewayLabel: String = ""
+  var failoverLabel: String = ""
+  var activeWordLabel2: String = ""
+  var healthyLabel: String = ""
+  var reachableLabel: String = ""
+  var configuredLabel: String = ""
+  var zeroFabricationNote: String = ""
+  var keepTrackingGuardLabel: String = ""
+  var passedLabel: String = ""
+  var blockedLabel: String = ""
+  var validatedLabel: String = ""
+  var entryZoneLabel: String = ""
+  var slTpLabel: String = ""
+  var riskRewardLabel: String = ""
+  var emaStackLabel: String = ""
+  var vwapDistLabel: String = ""
+  var supportResistanceLabel: String = ""
+  var fundingRateLabel: String = ""
+  var volatilityRegimeLabel: String = ""
+  var pairMarketLabel: String = ""
+  var verdictConfidenceLabel: String = ""
+  var entrySlTpLabel: String = ""
+  var selectedChartLabel: String = ""
+  var promptTrendLabel: String = ""
+  var promptLongShortLabel: String = ""
+  var promptRiskLabel: String = ""
+  var onLabel: String = ""
+  var pinnedLabel: String = ""
+  var allocationTab: String = ""
+  var positionsTab: String = ""
+  var performanceTab: String = ""
+  var noMarginYetLabel: String = ""
+  var marginBalanceLabel: String = ""
+  var walletBalanceLabel: String = ""
+  var futuresUnrealizedLabel: String = ""
+  var notSetLabel: String = ""
+  var slTpProtectionLabel: String = ""
+  var liquidationLabel: String = ""
+  var openFuturesTerminalLabel: String = ""
+  var marketWordLabel: String = ""
+  var newWordLabel: String = ""
+  var freeMarginLabel: String = ""
+  var traderLabel: String = ""
+  var emailLabel: String = ""
+  var liveExecutionLabel: String = ""
+  var unlockedLabel: String = ""
+  var safeLockedLabel: String = ""
+  var architectureLabel: String = ""
+  var securityLabel: String = ""
+  var freeMarginUsdtLabel: String = ""
+  var totalFuturesEquityLabel: String = ""
+  var binanceNotLinkedNote: String = ""
+  var validCapitalError: String = ""
+  var noLeverageNote: String = ""
+  var locked1xLabel: String = ""
+  var maxRiskTradeLabel: String = ""
+  var dailyBreakerLabel: String = ""
+  var smallCapitalRiskNote: String = ""
+  var workerTokenNote: String = ""
+  var workerTokenPlaceholder: String = ""
+  var keepSlTpLabel: String = ""
+  var holdManualLabel: String = ""
+  var closeAllMarketLabel: String = ""
+  var signedInLabel: String = ""
+  var languageHintLabel: String = ""
+  var rankedQueueTitle: String = ""
+  var rankedQueueHint: String = ""
+  var analyzedLabel: String = ""
+  var validLongLabel: String = ""
+  var validShortLabel: String = ""
+  var rejectedLabel: String = ""
+  var qualityLabel: String = ""
+  var priorSrLabel: String = ""
+  var breakoutLabel: String = ""
+  var techLabel: String = ""
+  var strategyWordLabel: String = ""
+  var eligibilityWordLabel: String = ""
+  var eligibilityCheckerTitle: String = ""
+  var eligibleWordLabel: String = ""
+  var eligibilityHint: String = ""
+  var checkMinCapitalLabel: String = ""
+  var availableCapitalLabel: String = ""
+  var minOrderLabel: String = ""
+  var minCapitalReqLabel: String = ""
+  var marginFeeLabel: String = ""
+  var exposureShortLabel: String = ""
+  var liquidationShortLabel: String = ""
+  var safeLabel: String = ""
+  var unsafeLabel: String = ""
+  var eligibilityLeverageHint: String = ""
+  var scanNowLabel: String = ""
+  var showMoreLabel: String = ""
+  var showLessLabel: String = ""
+  var executedLabel: String = ""
+  var selectedWordLabel: String = ""
+  var readyWordLabel: String = ""
+  var noTradeLabel: String = ""
+  var backupValidLabel: String = ""
+  var noSignalLabel: String = ""
+  var strategyFailLabel: String = ""
+  var eligibilityFailLabel: String = ""
+  var riskFailLabel: String = ""
+  var selectedCandidateLabel: String = ""
+  var noCandidateLabel: String = ""
+  var showFewerCandidatesLabel: String = ""
+  var showAllCandidatesLabel: String = ""
+  var rankedSubtitleLabel: String = ""
+  var rescanLabel: String = ""
+  var collapseLabel: String = ""
+  var expandLabel: String = ""
+  var bullBreakoutLabel: String = ""
+  var bearBreakoutLabel: String = ""
+  var lowestEligibleReqLabel: String = ""
+  var lowestPairReqLabel: String = ""
+  var showFewerMarketsLabel: String = ""
+  var showAllMarketsLabel: String = ""
+  var recheckLabel: String = ""
+  var scannedWordLabel: String = ""
+  var rankedWordLabel: String = ""
+  var controlSuiteTitle: String = ""
+  var controlSuiteSub: String = ""
+}
 
 fun stringsFor(lang: String): AppStrings {
   return if (lang == "ar") {
-    AppStrings(
-      isArabic = true,
-      appName = "NEMOTRADE AI",
-      tagline = "منصة العقود الآجلة USD-M الاحترافية المدعومة بوكيل الذكاء الاصطناعي Gemini",
-      signInGoogle = "تسجيل الدخول عبر Google",
-      signOut = "قفل / تسجيل الخروج",
-      navHome = "الرئيسية",
-      navMarkets = "الأسواق",
-      navTrade = "التداول",
-      navAiCenter = "مركز AI",
-      navPortfolio = "المحفظة",
-      navMore = "المزيد",
-      startAi = "تشغيل الوكيل",
-      stopAi = "إيقاف الوكيل",
-      emergencyStop = "إيقاف طوارئ",
-      engineRunning = "يعمل بشكل مستقل",
-      engineStopped = "متوقف",
-      engineHalted = "إيقاف طوارئ نشط",
-      modePaper = "تداول ورقي",
-      modeTestnet = "شبكة الاختبار",
-      modeLive = "تداول حقيقي",
-      liveLockedNotice = "الوضع الحقيقي مقفل افتراضياً لحماية رأس المال حتى تقوم بفتحه صراحةً.",
-      unlockLive = "فتح التداول الحقيقي",
-      lockLive = "قفل التداول الحقيقي",
-      allocatedCapital = "رأس المال المخصص",
-      capitalUsed = "الهامش المستخدم",
-      dailyPnl = "أرباح/خسائر اليوم",
-      totalPnl = "صافي الربح المحقق",
-      openPositions = "الصفقات المفتوحة",
-      scanMarketsNow = "تحليل الأسواق الآن",
-      runWalkForward = "تشغيل الاختبار التاريخي Walk-Forward",
-      screenDashboard = "لوحة القيادة الذكية",
-      screenAiAgent = "مركز الذكاء الاصطناعي",
-      screenLiveMarkets = "أسواق العقود الآجلة",
-      screenTradeTerminal = "منصة العقود الآجلة USD-M",
-      screenPortfolio = "محفظة العقود الآجلة",
-      screenStrategies = "الاستراتيجيات والأتمتة",
-      screenTools = "أدوات المتداول المحترف",
-      screenNotifications = "مركز التنبيهات",
-      screenCoinDetail = "تفاصيل العقد",
-      screenTradingHistory = "سجل الصفقات",
-      screenAiDecisionLogs = "سجلات قرارات الذكاء الاصطناعي",
-      screenBinanceConnection = "ربط عقود Binance USD-M",
-      screenAiAgentConfig = "إعدادات وكيل AI",
-      screenCapitalManagement = "إدارة رأس المال والرافعة",
-      screenRiskManagement = "إدارة المخاطر",
-      screenAppSettings = "الإعدادات والتحكم",
-      binanceFuturesOnlyNote = "عقود Binance USD-M الآجلة الدائمة (شراء وبيع مع رافعة معزولة/متقاطعة 1x-20x) — السحب معطل دائماً.",
-      aiAgentSecurityNote = "يعمل الذكاء الاصطناعي عبر Firebase AI Logic، وتُحفظ مفاتيح Binance حصرياً على الخادم السحابي.",
-      languageLabel = "لغة الواجهة",
-      backendUrlLabel = "رابط Cloudflare Worker السحابي (مجاني)",
-      saveSettings = "حفظ الإعدادات",
-      testConnection = "اختبار الاتصال",
-      connectBinance = "ربط مفاتيح Binance Futures",
-      disconnectBinance = "فصل المفاتيح",
-      noDataYet = "لا توجد بيانات بعد — ابدأ المسح أو التداول الورقي للعرض هنا.",
-      futuresOnlyBadge = "عقود USD-M",
-      withdrawalsDisabledBadge = "السحب معطّل",
-      pinTitle = "الدخول برمز الوصول (4 أرقام)",
-      pinSubtitle = "أدخل الرمز المكون من 4 أرقام للدخول السريع",
-      pinInvalidError = "رمز الدخول غير صحيح. أدخل الرمز الصحيح المكون من 4 أرقام.",
-      pinOrDivider = "أو المزامنة السحابية عبر",
-      keepTrackingLabel = "KEEP TRACKING — تتبع فوري وتعديل وقف الخسارة",
-      scanAllMarketsLabel = "مسح كافة أسواق العقود الآجلة USD-M",
-      liveFeedTitle = "البث المباشر لعملية التداول",
-      screenAiPerformance = "مركز أداء AI",
-      performanceSubtitle = "تحليلات حقيقية من الصفقات المغلقة فقط (صافي الربح بعد الرسوم)",
-      performanceEmptyTitle = "لا توجد صفقات مغلقة موثقة بعد",
-      performanceEmptySubtitle = "يتم احتساب منحنى الأرباح ونسبة الفوز ومعامل الربح فقط بعد إغلاق صفقة حقيقية أو ورقية.",
-      scannerCategoryLabel = "نطاق الماسح الضوئي للأسواق",
-      selfDiagnosisTitle = "التشخيص الذاتي للوكيل",
-      backLabel = "رجوع",
-      closeLabel = "إغلاق",
-      cancelLabel = "إلغاء",
-      doneLabel = "تم",
-      clearLabel = "مسح",
-      dismissLabel = "تجاهل",
-      loadingLabel = "جارٍ التحميل…",
-      exploreLabel = "استكشاف",
-      statsLabel = "الإحصائيات",
-      historyLabel = "السجل",
-      confidenceLabel = "الثقة",
-      riskLabel = "المخاطرة",
-      entryLabel = "الدخول",
-      markLabel = "السعر الحالي",
-      qtyLabel = "الكمية",
-      amountLabel = "المبلغ",
-      availableLabel = "المتاح",
-      totalBalanceLabel = "إجمالي الرصيد",
-      freeBalanceLabel = "الرصيد الحر",
-      liveLabel = "مباشر",
-      pausedLabel = "متوقف مؤقتاً",
-      drawerSubtitle = "أدوات متقدمة وإعدادات",
-      tradingCenterLabel = "مركز التداول",
-      quickTradingLabel = "التداول السريع بالذكاء الاصطناعي",
-      signalTradingLabel = "التداول بالإشارات",
-      microGrowthLabel = "النمو المصغّر",
-      autonomousEngineLabel = "محرك الذكاء الاصطناعي المستقل",
-      marketIntelligenceLabel = "ذكاء السوق",
-      capitalProtectionLabel = "حماية رأس المال",
-      profitOptimizationLabel = "تحسين الأرباح",
-      selfLearningLabel = "التعلم الذاتي",
-      mainTabLabel = "الرئيسي",
-      quickTabLabel = "سريع",
-      signalsTabLabel = "إشارات",
-      microTabLabel = "مصغّر",
-      notificationsLabel = "التنبيهات",
-      controlHubLabel = "مركز التحكم",
-      futuresEquityLabel = "رصيد العقود الآجلة",
-      availableMarginLabel = "الهامش المتاح",
-      syncRealCapitalLabel = "مزامنة الرصيد الحقيقي",
-      linkBinanceLabel = "ربط Binance",
-      capitalConfigLabel = "إعدادات رأس المال",
-      aiEngineTitle = "محرك الذكاء الاصطناعي المستقل",
-      stageLabel = "المرحلة",
-      modelLabel = "النموذج",
-      scannedLabel = "تم مسح",
-      lockedSuffix = "مقفل",
-      noLeverageModeLabel = "بدون رافعة (1x صارم)",
-      leverageLabel = "رافعة العقود الآجلة",
-      leverageSyncedNote = "متزامنة بين الواجهة والمحرك وBinance",
-      breakevenActiveLabel = "حماية التعادل + تتبع ATR مفعّلة",
-      positionsAndOrdersLabel = "الصفقات والأوامر",
-      positionsWord = "صفقة",
-      ordersWord = "أمر",
-      noPositionsTitle = "لا صفقات أو أوامر نشطة",
-      noPositionsSub = "شغّل محرك الذكاء الاصطناعي أو افتح منصة التداول لتنفيذ صفقة مُدارة.",
-      openTradeTerminalLabel = "فتح منصة التداول",
-      watchlistPairsLabel = "أزواج المفضلة",
-      syncedPairsLabel = "عقداً متزامناً",
-      syncingMarketsLabel = "جارٍ مزامنة أسعار Binance…",
-      loggedDecisionsLabel = "قراراً مسجلاً",
-      quickNavTitle = "تنقل سريع",
-      quickNavSub = "التداول والتحليلات وأدوات المخاطر",
-      recentFillsLabel = "تنفيذات حديثة",
-      allTradesLabel = "كل الصفقات",
-      noTradesYetLabel = "لا صفقات منفذة بعد.",
-      customizeWidgetsLabel = "تخصيص عناصر اللوحة",
-      balanceHeroHint = "رصيدك في العقود الآجلة USD-M",
-      searchPairsHint = "ابحث في {count} زوجاً (BTC، TRX، SOL…)",
-      scannerSyncLabel = "مزامنة ماسح المحرك:",
-      activeLabel = "نشط",
-      sortLabel = "ترتيب:",
-      allPairsLabel = "الكل",
-      perPageLabel = "50 / صفحة",
-      noMatchingPairsTitle = "لا أزواج مطابقة",
-      noMatchingPairsSub = "عدّل البحث أو حدّث بيانات السوق.",
-      showingRangeLabel = "عرض {from}–{to} من {total} عقداً",
-      pageLabel = "صفحة {page} / {pages}",
-      prevPageLabel = "السابق",
-      nextPageLabel = "التالي",
-      switchPairLabel = "تبديل الزوج",
-      orderTicketTitle = "تذكرة أمر العقود الآجلة USD-M",
-      availMarginLabel = "الهامش المتاح",
-      isolatedLabel = "معزول",
-      crossLabel = "متقاطع",
-      syncLeverageLabel = "مزامنة {lev}x",
-      orderNotionalLabel = "قيمة الأمر (USDT)",
-      stopTriggerLabel = "سعر التفعيل",
-      limitPriceLabel = "سعر الحد",
-      stopLossOptLabel = "وقف الخسارة (اختياري)",
-      takeProfitOptLabel = "جني الربح (اختياري)",
-      reduceOnlyLabel = "أمر تقليص فقط",
-      placeLongLabel = "تنفيذ شراء {symbol} ({lev}x)",
-      placeShortLabel = "تنفيذ بيع {symbol} ({lev}x)",
-      openOrdersPositionsTitle = "الأوامر المفتوحة والصفقات النشطة",
-      noOpenOrdersTitle = "لا أوامر مفتوحة",
-      noOpenOrdersSub = "تظهر هنا أوامر الحد والوقف والصفقات النشطة لحظياً.",
-      recentFillsTitle = "آخر التنفيذات",
-      lastTradesLabel = "آخر {count} صفقة",
-      selectPairTitle = "اختر عقداً آجلاً USD-M",
-      searchPairHint = "ابحث عن زوج (مثل TRXUSDT)",
-      armPriceAlertTitle = "تفعيل تنبيه سعر ({symbol})",
-      currentMarkPriceLabel = "السعر الحالي: {price}",
-      targetPriceLabel = "السعر المستهدف (USDT)",
-      armAlertLabel = "تفعيل التنبيه",
-      fundingLabel = "التمويل 8 ساعات",
-      modeWordLabel = "الوضع",
-      availableUsdtRealLabel = "USDT المتاح (حقيقي)",
-      keysLabel = "المفاتيح",
-      hubLabel = "المركز",
-      openBinanceConnectionLabel = "فتح ربط Binance",
-      liveChartSuffix = "رسم مباشر 1د",
-      realFuturesIsolatedLabel = "عقود Binance USD-M حقيقية • {lev}x معزول",
-      aiDirectionTitle = "اتجاه السوق بالذكاء الاصطناعي",
-      timedDurationLabel = "المدة المؤقتة (إغلاق تلقائي عند الانتهاء)",
-      minutesSuffix = "دقيقة",
-      orderNotionalRealLabel = "قيمة الأمر (USDT • أموال حقيقية)",
-      estMarginFeesLabel = "الهامش+الرسوم تقديرياً ({lev}x معزول، قيمة \${notional})",
-      smallBalanceNote = "وضع الرصيد الصغير: تُقبل مبالغ من \$1؛ ويُنفَّذ الأمر عند حد Binance الأدنى (~\$5) عندما يكفي رصيدك للهامش والرسوم.",
-      sendingLabel = "جارٍ الإرسال…",
-      upLongLabel = "صعود • شراء",
-      downShortLabel = "هبوط • بيع",
-      aiAutoTradingTitle = "تداول تلقائي بالذكاء الاصطناعي (حقيقي)",
-      autoEntryNote = "يدخل عند ثقة ≥ {conf}% • صفقة واحدة كحد أقصى",
-      noRealTradesTitle = "لا صفقات حقيقية مكتملة بعد",
-      noRealTradesSub = "تظهر هنا فقط صفقات Binance الحقيقية المغلقة والموثقة بأسعار الدخول والخروج والرسوم وأرقام الأوامر.",
-      auditEmptyTitle = "سجل التدقيق فارغ",
-      auditEmptySub = "يُسجَّل كل فتح أمر ورفض وإغلاق وتحديث مخاطرة بشكل ثابت على الخادم.",
-      closePositionNowLabel = "إغلاق الصفقة الآن",
-      closingOnBinanceLabel = "جارٍ الإغلاق على Binance…",
-      entryReasonLabel = "سبب الدخول",
-      exitReasonLabel = "سبب الخروج",
-      riskControlsTitle = "ضوابط مخاطرة الأموال الحقيقية",
-      riskControlsNote = "المبلغ الافتراضي يقبل \$1 فأكثر. دون حد Binance الأدنى (~\$5) يُرفع الأمر إلى ذلك الحد عندما يكفي رصيدك للهامش والرسوم — مثلاً \$4.50 برافعة 5x يحتاج نحو \$1.01 هامشاً ورسوماً.",
-      instantNotificationsLabel = "إشعارات فورية",
-      saveRiskControlsLabel = "حفظ ومزامنة ضوابط المخاطرة",
-      directMainnetLabel = "حقيقي مباشر",
-      binanceMainnetLabel = "Binance حقيقي",
-      visionLabel = "الرؤية",
-      strategyGateTitle = "بوابة الاستراتيجية ومسح السوق",
-      runScanHint = "شغّل المسح أو ابدأ الوكيل لفحص تقييم الأسواق وبوابة الاستراتيجية.",
-      quantMatrixTitle = "مصفوفة المؤشرات الكمية",
-      noSignalsYetLabel = "لا إشارات منظمة بعد. اضغط «تحليل الأسواق الآن» لمسح {scope}.",
-      guardNoteLabel = "ملاحظة الحماية",
-      chartReaderTitle = "قارئ لقطات الرسم البياني",
-      chartContextHint = "سياق اختياري (الإطار الزمني، إعداد شراء/بيع)",
-      pickChartImageLabel = "اختيار صورة الرسم",
-      uploadChartHint = "ارفع أي رسم Binance أو TradingView لفحص الاتجاه والدعم/المقاومة والحجم وهندسة وقف الخسارة/جني الربح.",
-      analyzingChartLabel = "جارٍ تحليل نمط الرسم والتحقق من الهندسة…",
-      patternLabel = "النمط",
-      invalidationLabel = "الإبطال",
-      youLabel = "أنت",
-      streamingLabel = "جارٍ البث",
-      askAiHint = "اسأل الذكاء الاصطناعي عن الإعدادات والمخاطر والمستويات…",
-      clearChatLabel = "مسح سجل المحادثة",
-      sendQuestionLabel = "إرسال السؤال",
-      aiConfigLabel = "إعدادات الذكاء الاصطناعي",
-      syncedEquityLabel = "رصيد عقود Binance USD-M المتزامن",
-      portfolioLedgerLabel = "محفظة العقود الآجلة وسجل الأرباح",
-      totalPortfolioValueLabel = "إجمالي قيمة المحفظة",
-      unrealizedPnlLabel = "ربح/خسارة غير محققة",
-      realizedPnlLabel = "ربح محقق",
-      freeUsdtLabel = "USDT الحر",
-      syncBinanceLabel = "مزامنة Binance",
-      tradeFuturesLabel = "تداول العقود",
-      marginDistributionTitle = "توزيع هامش العقود الآجلة",
-      zeroMarginLabel = "هامش صفري",
-      activeMarginAssetsLabel = "أصل هامش نشط",
-      assetsWord = "أصل",
-      futuresWalletTitle = "محفظة عقود Binance USD-M",
-      noOpenFuturesTitle = "لا صفقات عقود مفتوحة",
-      noOpenFuturesSub = "نفّذ أمر شراء أو بيع في منصة التداول أو شغّل الوكيل المستقل.",
-      slTpActiveLabel = "وقف/هدف مفعّل",
-      manageSlTpLabel = "إدارة الوقف/الهدف",
-      editSlTpLabel = "تعديل الوقف/الهدف",
-      orderDetailsLabel = "تفاصيل الأمر",
-      closeFuturesMarketLabel = "إغلاق العقد بسعر السوق",
-      closePositionMarketLabel = "إغلاق الصفقة بسعر السوق",
-      openProtectiveOrdersTitle = "الأوامر المفتوحة والوقائية",
-      tapOrderHint = "اضغط أي أمر لفحصه أو إلغائه",
-      equityCurveTitle = "منحنى الأرباح المحققة التراكمي",
-      equityCurveSub = "محسوب بدقة من سجل العقود المغلقة",
-      openPerformanceCenterLabel = "فتح مركز أداء الذكاء الاصطناعي الكامل",
-      amtLabel = "الكمية",
-      authBadgeLabel = "عقود Binance USD-M • منصة ذكاء اصطناعي",
-      clearPinLabel = "مسح",
-      backspaceLabel = "حذف",
-      profileAccountTitle = "الملف والحساب",
-      appearanceAccentTitle = "المظهر ولون التمييز",
-      quoteCurrencyTitle = "عملة عرض الأسعار",
-      tradeNotificationsLabel = "إشعارات الصفقات وتنبيهات الأسعار",
-      backendEndpointLabel = "رابط الخادم HTTPS",
-      workerTokenLabel = "رمز وصول Worker",
-      testWorkerHealthLabel = "اختبار صحة Worker والمصادقة",
-      realBalanceTitle = "رصيد عقود Binance USD-M الحقيقي",
-      useRealMarginLabel = "استخدام الهامش الحقيقي",
-      capitalLimitTitle = "حد رأس المال المخصص (USDT)",
-      capitalLimitLabel = "حد رأس المال (USDT)",
-      maxExposureLabel = "أقصى تعرّض للمحفظة",
-      resetAllocationLabel = "تصفير التخصيص إلى \$0.00 USDT",
-      marginLeverageDefaultsTitle = "افتراضيات هامش ورافعة العقود",
-      defaultMarginLeverageLabel = "وضع الهامش والرافعة الافتراضيان",
-      applyLeverageDefaultsLabel = "تطبيق افتراضيات الرافعة",
-      executionGuardTitle = "التنفيذ المستقل وحماية الصفقات",
-      executionGuardSub = "يعدّل وقف الخسارة/جني الربح ديناميكياً مع قفل التعادل وتتبع ATR وحارس الزخم.",
-      scannerSyncNote = "متزامن بين مستكشف الأسواق ولوحة القيادة وماسح الخادم.",
-      riskPerTradeLabel = "المخاطرة لكل صفقة",
-      maxDailyLossLabel = "حد الخسارة اليومية الأقصى",
-      maxOpenPositionsLabel = "أقصى صفقات مفتوحة",
-      minRiskRewardLabel = "أدنى نسبة مخاطرة/عائد",
-      defaultSlLabel = "وقف افتراضي",
-      defaultTpLabel = "هدف افتراضي",
-      safetyPolicyTitle = "سياسة أمان إيقاف الوكيل",
-      targetSymbolLabel = "الرمز المستهدف",
-      recommendedActionLabel = "الإجراء الموصى به",
-      diagnosisReadyLabel = "جاهز",
-      diagnosisBlockedLabel = "يحتاج إجراءً",
-      activeWordLabel = "النشطة",
-      allocatedLabel = "المخصص",
-      analyzingLabel = "جارٍ التحليل",
-      auditLogLabel = "سجل التدقيق",
-      autoMinConfLabel = "أدنى ثقة تلقائية (%)",
-      avgLabel = "المتوسط",
-      binanceOrderIdLabel = "رقم أمر Binance",
-      closeWordLabel = "الإغلاق",
-      cooldownSecLabel = "التهدئة (ثانية)",
-      defaultAmountLabel = "المبلغ الافتراضي (\$)",
-      entryToExitLabel = "الدخول ← الخروج",
-      entryToLiveMarkLabel = "الدخول ← السعر الحالي",
-      equityLabel = "الرصيد الكلي",
-      grossPnlFeesLabel = "الربح الإجمالي / الرسوم",
-      inspectOrderLabel = "فحص تفاصيل الأمر",
-      investedQtyLabel = "المستثمر / الكمية",
-      leverageXLabel = "الرافعة (x)",
-      lockedLabel = "المقفل",
-      maxDailyLossUsdLabel = "أقصى خسارة يومية (\$)",
-      maxTradeLabel = "أقصى صفقة (\$)",
-      needAtLeastOneLabel = "لا بيانات كافية بعد",
-      needClosedTradeLabel = "يلزم إغلاق صفقة واحدة على الأقل لرسم منحنى الأداء المحقق.",
-      netProfitAfterFeesLabel = "صافي الربح بعد الرسوم",
-      netRealizedLabel = "صافي المحقق",
-      netRealizedPnlLabel = "صافي الربح المحقق",
-      neutralLabel = "محايد",
-      openWordLabel = "الفتح",
-      pxLabel = "السعر",
-      quickHeroSub = "صفقات شراء/بيع حقيقية مؤقتة • إغلاق تلقائي عند الانتهاء • بلا محاكاة",
-      quickHeroSubDirect = "مفتاح مشفر على الجهاز • إغلاق تلقائي عند الانتهاء • بلا محاكاة",
-      realizedStatsSub = "صفقات Binance الحقيقية المكتملة فقط",
-      realizedStatsTitle = "إحصائيات محققة",
-      refreshBalanceLabel = "تحديث الرصيد",
-      riskTabLabel = "المخاطرة",
-      roeDurationLabel = "العائد / المدة",
-      timedFuturesLabel = "عقود مؤقتة",
-      totalClosedExitsLabel = "إجمالي الإغلاقات",
-      totalFeesLabel = "إجمالي رسوم التداول",
-      totalRealizedLossLabel = "إجمالي الخسارة المحققة",
-      totalRealizedProfitLabel = "إجمالي الربح المحقق",
-      totalWordLabel = "المجموع",
-      tradeTabLabel = "التداول",
-      unrealizedPnlEstLabel = "ربح/خسارة غير محققة (تقديري)",
-      volumeWordLabel = "الحجم",
-      winRateLabel = "نسبة الفوز",
-      volume24Label = "حجم 24 ساعة",
-      change24Label = "تغير 24 ساعة %",
-      lastPriceLabel = "آخر سعر",
-      refreshMarketsLabel = "تحديث الأسواق",
-      refreshTickersLabel = "تحديث الأسعار المباشرة",
-      favoriteLabel = "المفضلة",
-      listedLabel = "مدرج",
-      tradingPerpetualsLabel = "عقداً متداولاً",
-      buyLongLabel = "شراء / صعود",
-      sellShortLabel = "بيع / هبوط",
-      marketOrderLabel = "سوق",
-      limitOrderLabel = "حد",
-      stopLimitLabel = "وقف-حد",
-      estContractQtyLabel = "كمية العقد التقديرية",
-      requiredMarginFeeLabel = "الهامش المطلوب + الرسوم",
-      cancelOrderLabel = "إلغاء الأمر",
-      createPriceAlertLabel = "إنشاء تنبيه سعر",
-      syncingLabel = "جارٍ المزامنة…",
-      quantSignalsTab = "إشارات كمية",
-      chartVisionTab = "رؤية الرسم",
-      aiChatTab = "محادثة AI",
-      gatewayLabel = "بوابة AI",
-      failoverLabel = "التبديل الاحتياطي",
-      activeWordLabel2 = "النشط",
-      healthyLabel = "سليم",
-      reachableLabel = "قابل للوصول",
-      configuredLabel = "مُعدّ",
-      zeroFabricationNote = "سياسة عدم الاختلاق: تتحقق قرارات AI من بيانات Binance المباشرة وهندسة المخاطرة/العائد. التوقعات احتمالية وليست مضمونة.",
-      keepTrackingGuardLabel = "حارس التتبع المستمر",
-      passedLabel = "ناجح",
-      blockedLabel = "محظور",
-      validatedLabel = "تم التحقق",
-      entryZoneLabel = "منطقة الدخول",
-      slTpLabel = "وقف الخسارة / جني الربح",
-      riskRewardLabel = "المخاطرة : العائد",
-      emaStackLabel = "ترتيب EMA / النظام",
-      vwapDistLabel = "VWAP / المسافة %",
-      supportResistanceLabel = "الدعم / المقاومة",
-      fundingRateLabel = "معدل تمويل العقود 8 ساعات",
-      volatilityRegimeLabel = "نظام التقلب",
-      pairMarketLabel = "الزوج / السوق",
-      verdictConfidenceLabel = "الحكم / الثقة",
-      entrySlTpLabel = "الدخول / الوقف / الهدف",
-      selectedChartLabel = "الرسم المختار",
-      promptTrendLabel = "قيّم اتجاه العملة والدعم/المقاومة والمخاطرة/العائد",
-      promptLongShortLabel = "هل أفتح شراء/بيع الآن أم أنتظر؟",
-      promptRiskLabel = "راجع مخاطرة المحفظة والتراجع اليومي",
-      onLabel = "مفعّل",
-      pinnedLabel = "مثبّت",
-      allocationTab = "التوزيع",
-      positionsTab = "الصفقات",
-      performanceTab = "الأداء",
-      noMarginYetLabel = "لا هامش مخصص أو صفقات بعد (\$0.00). اربط Binance أو خصّص هامشاً ورقياً في إدارة رأس المال لعرض التوزيع.",
-      marginBalanceLabel = "رصيد الهامش",
-      walletBalanceLabel = "رصيد المحفظة",
-      futuresUnrealizedLabel = "ربح/خسارة العقود غير المحققة",
-      notSetLabel = "غير مضبوط",
-      slTpProtectionLabel = "حماية وقف الخسارة / جني الربح",
-      liquidationLabel = "سعر التصفية التقديري",
-      openFuturesTerminalLabel = "فتح منصة العقود",
-      marketWordLabel = "السوق",
-      newWordLabel = "جديد",
-      freeMarginLabel = "هامش حر",
-      traderLabel = "المتداول",
-      emailLabel = "البريد الإلكتروني",
-      liveExecutionLabel = "التنفيذ الحقيقي",
-      unlockedLabel = "مفتوح",
-      safeLockedLabel = "مقفل بأمان",
-      architectureLabel = "البنية",
-      securityLabel = "الأمان",
-      freeMarginUsdtLabel = "الهامش الحر USDT",
-      totalFuturesEquityLabel = "إجمالي رصيد العقود",
-      binanceNotLinkedNote = "واجهة Binance USD-M غير مرتبطة بعد. رأس المال الافتراضي \$0.00 (بلا أرصدة وهمية). اربط Binance أو عيّن هامشاً ورقياً أدناه.",
-      validCapitalError = "أدخل حد رأس مال صالحاً (≥ 0 USDT).",
-      noLeverageNote = "يقفل الرافعة عند 1x تماماً دون أي زيادات تلقائية عبر الذكاء الاصطناعي والأهلية وتنفيذ Binance.",
-      locked1xLabel = "1x مقفل",
-      maxRiskTradeLabel = "أقصى مخاطرة / صفقة",
-      dailyBreakerLabel = "قاطع الخسارة اليومية",
-      smallCapitalRiskNote = "تتطلب عقود Binance قيمة أمر ≥ \$5.00. عند رأس مال \${capital} ارفع المخاطرة لكل صفقة (مثلاً 4.5%–5.0%) والرافعة (≥ 5x) لتصل الأوامر إلى \$5.00.",
-      workerTokenNote = "مطلوب لربط Binance والأوامر وبديل AI على Worker (عيّن أسرار WORKER_ACCESS_TOKEN وCREDENTIAL_ENCRYPTION_KEY وGEMINI_API_KEY في لوحة Cloudflare).",
-      workerTokenPlaceholder = "يجب أن يطابق سر WORKER_ACCESS_TOKEN في Cloudflare",
-      keepSlTpLabel = "إبقاء الوقف/الهدف",
-      holdManualLabel = "احتفاظ يدوي",
-      closeAllMarketLabel = "إغلاق الكل بسعر السوق",
-      signedInLabel = "مسجل الدخول",
-      languageHintLabel = "يُطبَّق فوراً على كل الشاشات دون إعادة تشغيل",
-      rankedQueueTitle = "قائمة اختيار الذكاء الاصطناعي متعددة المرشحين",
-      rankedQueueHint = "اضغط المسح أو شغّل الوكيل لتحليل أسواق الماسح وحساب درجات الجودة وترتيب المرشحين.",
-      analyzedLabel = "تم تحليلها",
-      validLongLabel = "شراء صالح",
-      validShortLabel = "بيع صالح",
-      rejectedLabel = "مرفوض",
-      qualityLabel = "الجودة",
-      priorSrLabel = "الدعم/المقاومة السابق",
-      breakoutLabel = "الاختراق",
-      techLabel = "تقني",
-      strategyWordLabel = "الاستراتيجية",
-      eligibilityWordLabel = "الأهلية",
-      eligibilityCheckerTitle = "فاحص أهلية الحد الأدنى للأمر",
-      eligibleWordLabel = "مؤهل",
-      eligibilityHint = "زامن الأرصدة أو امسح أسواق العقود لفحص الحد الأدنى لرأس المال لكل زوج.",
-      checkMinCapitalLabel = "فحص الحد الأدنى لرأس مال الأمر",
-      availableCapitalLabel = "رأس المال المتاح",
-      minOrderLabel = "الحد الأدنى للأمر",
-      minCapitalReqLabel = "الحد الأدنى لرأس المال المطلوب",
-      marginFeeLabel = "الهامش+الرسوم",
-      exposureShortLabel = "التعرض",
-      liquidationShortLabel = "التصفية",
-      safeLabel = "آمن",
-      unsafeLabel = "غير آمن",
-      eligibilityLeverageHint = "تلميح: الحد الأدنى لأمر البورصة يناسب الهامش+الرسوم المتاح عند رافعة ≥ {lev}x (رافعتك الحالية دون تغيير).",
-      scanNowLabel = "امسح الآن",
-      showMoreLabel = "عرض المزيد",
-      showLessLabel = "عرض أقل",
-      executedLabel = "تم التنفيذ",
-      selectedWordLabel = "تم اختياره",
-      readyWordLabel = "جاهز",
-      noTradeLabel = "لا صفقة",
-      backupValidLabel = "بديل صالح",
-      noSignalLabel = "لا إشارة",
-      strategyFailLabel = "فشل الاستراتيجية",
-      eligibilityFailLabel = "فشل الأهلية",
-      riskFailLabel = "فشل المخاطرة",
-      selectedCandidateLabel = "المختار",
-      noCandidateLabel = "لم يُنفَّذ أي مرشح",
-      showFewerCandidatesLabel = "عرض مرشحين أقل",
-      showAllCandidatesLabel = "عرض كل المرشحين ({count})",
-      rankedSubtitleLabel = "يرتّب الإعدادات ويتجاوز الأزواج المرفوضة تلقائياً",
-      rescanLabel = "إعادة مسح المرشحين",
-      collapseLabel = "طي التفاصيل",
-      expandLabel = "توسيع التفاصيل",
-      bullBreakoutLabel = "اختراق صعودي",
-      bearBreakoutLabel = "اختراق هبوطي",
-      lowestEligibleReqLabel = "أدنى متطلب مؤهل",
-      lowestPairReqLabel = "أدنى متطلب زوج",
-      showFewerMarketsLabel = "عرض أسواق أقل",
-      showAllMarketsLabel = "عرض كل الأسواق المفحوصة ({count})",
-      recheckLabel = "إعادة فحص الأهلية",
-      scannedWordLabel = "تم مسحها",
-      rankedWordLabel = "مرتبة",
-      controlSuiteTitle = "مركز التحكم والتداول",
+    AppStrings(isArabic = true).apply {
+      appName = "NEMOTRADE AI"
+      tagline = "منصة العقود الآجلة USD-M الاحترافية المدعومة بوكيل الذكاء الاصطناعي Gemini"
+      signInGoogle = "تسجيل الدخول عبر Google"
+      signOut = "قفل / تسجيل الخروج"
+      navHome = "الرئيسية"
+      navMarkets = "الأسواق"
+      navTrade = "التداول"
+      navAiCenter = "مركز AI"
+      navPortfolio = "المحفظة"
+      navMore = "المزيد"
+      startAi = "تشغيل الوكيل"
+      stopAi = "إيقاف الوكيل"
+      emergencyStop = "إيقاف طوارئ"
+      engineRunning = "يعمل بشكل مستقل"
+      engineStopped = "متوقف"
+      engineHalted = "إيقاف طوارئ نشط"
+      modePaper = "تداول ورقي"
+      modeTestnet = "شبكة الاختبار"
+      modeLive = "تداول حقيقي"
+      liveLockedNotice = "الوضع الحقيقي مقفل افتراضياً لحماية رأس المال حتى تقوم بفتحه صراحةً."
+      unlockLive = "فتح التداول الحقيقي"
+      lockLive = "قفل التداول الحقيقي"
+      allocatedCapital = "رأس المال المخصص"
+      capitalUsed = "الهامش المستخدم"
+      dailyPnl = "أرباح/خسائر اليوم"
+      totalPnl = "صافي الربح المحقق"
+      openPositions = "الصفقات المفتوحة"
+      scanMarketsNow = "تحليل الأسواق الآن"
+      runWalkForward = "تشغيل الاختبار التاريخي Walk-Forward"
+      screenDashboard = "لوحة القيادة الذكية"
+      screenAiAgent = "مركز الذكاء الاصطناعي"
+      screenLiveMarkets = "أسواق العقود الآجلة"
+      screenTradeTerminal = "منصة العقود الآجلة USD-M"
+      screenPortfolio = "محفظة العقود الآجلة"
+      screenStrategies = "الاستراتيجيات والأتمتة"
+      screenTools = "أدوات المتداول المحترف"
+      screenNotifications = "مركز التنبيهات"
+      screenCoinDetail = "تفاصيل العقد"
+      screenTradingHistory = "سجل الصفقات"
+      screenAiDecisionLogs = "سجلات قرارات الذكاء الاصطناعي"
+      screenBinanceConnection = "ربط عقود Binance USD-M"
+      screenAiAgentConfig = "إعدادات وكيل AI"
+      screenCapitalManagement = "إدارة رأس المال والرافعة"
+      screenRiskManagement = "إدارة المخاطر"
+      screenAppSettings = "الإعدادات والتحكم"
+      binanceFuturesOnlyNote = "عقود Binance USD-M الآجلة الدائمة (شراء وبيع مع رافعة معزولة/متقاطعة 1x-20x) — السحب معطل دائماً."
+      aiAgentSecurityNote = "يعمل الذكاء الاصطناعي عبر Firebase AI Logic، وتُحفظ مفاتيح Binance حصرياً على الخادم السحابي."
+      languageLabel = "لغة الواجهة"
+      backendUrlLabel = "رابط Cloudflare Worker السحابي (مجاني)"
+      saveSettings = "حفظ الإعدادات"
+      testConnection = "اختبار الاتصال"
+      connectBinance = "ربط مفاتيح Binance Futures"
+      disconnectBinance = "فصل المفاتيح"
+      noDataYet = "لا توجد بيانات بعد — ابدأ المسح أو التداول الورقي للعرض هنا."
+      futuresOnlyBadge = "عقود USD-M"
+      withdrawalsDisabledBadge = "السحب معطّل"
+      pinTitle = "الدخول برمز الوصول (4 أرقام)"
+      pinSubtitle = "أدخل الرمز المكون من 4 أرقام للدخول السريع"
+      pinInvalidError = "رمز الدخول غير صحيح. أدخل الرمز الصحيح المكون من 4 أرقام."
+      pinOrDivider = "أو المزامنة السحابية عبر"
+      keepTrackingLabel = "KEEP TRACKING — تتبع فوري وتعديل وقف الخسارة"
+      scanAllMarketsLabel = "مسح كافة أسواق العقود الآجلة USD-M"
+      liveFeedTitle = "البث المباشر لعملية التداول"
+      screenAiPerformance = "مركز أداء AI"
+      performanceSubtitle = "تحليلات حقيقية من الصفقات المغلقة فقط (صافي الربح بعد الرسوم)"
+      performanceEmptyTitle = "لا توجد صفقات مغلقة موثقة بعد"
+      performanceEmptySubtitle = "يتم احتساب منحنى الأرباح ونسبة الفوز ومعامل الربح فقط بعد إغلاق صفقة حقيقية أو ورقية."
+      scannerCategoryLabel = "نطاق الماسح الضوئي للأسواق"
+      selfDiagnosisTitle = "التشخيص الذاتي للوكيل"
+      backLabel = "رجوع"
+      closeLabel = "إغلاق"
+      cancelLabel = "إلغاء"
+      doneLabel = "تم"
+      clearLabel = "مسح"
+      dismissLabel = "تجاهل"
+      loadingLabel = "جارٍ التحميل…"
+      exploreLabel = "استكشاف"
+      statsLabel = "الإحصائيات"
+      historyLabel = "السجل"
+      confidenceLabel = "الثقة"
+      riskLabel = "المخاطرة"
+      entryLabel = "الدخول"
+      markLabel = "السعر الحالي"
+      qtyLabel = "الكمية"
+      amountLabel = "المبلغ"
+      availableLabel = "المتاح"
+      totalBalanceLabel = "إجمالي الرصيد"
+      freeBalanceLabel = "الرصيد الحر"
+      liveLabel = "مباشر"
+      pausedLabel = "متوقف مؤقتاً"
+      drawerSubtitle = "أدوات متقدمة وإعدادات"
+      tradingCenterLabel = "مركز التداول"
+      quickTradingLabel = "التداول السريع بالذكاء الاصطناعي"
+      signalTradingLabel = "التداول بالإشارات"
+      microGrowthLabel = "النمو المصغّر"
+      autonomousEngineLabel = "محرك الذكاء الاصطناعي المستقل"
+      marketIntelligenceLabel = "ذكاء السوق"
+      capitalProtectionLabel = "حماية رأس المال"
+      profitOptimizationLabel = "تحسين الأرباح"
+      selfLearningLabel = "التعلم الذاتي"
+      mainTabLabel = "الرئيسي"
+      quickTabLabel = "سريع"
+      signalsTabLabel = "إشارات"
+      microTabLabel = "مصغّر"
+      notificationsLabel = "التنبيهات"
+      controlHubLabel = "مركز التحكم"
+      futuresEquityLabel = "رصيد العقود الآجلة"
+      availableMarginLabel = "الهامش المتاح"
+      syncRealCapitalLabel = "مزامنة الرصيد الحقيقي"
+      linkBinanceLabel = "ربط Binance"
+      capitalConfigLabel = "إعدادات رأس المال"
+      aiEngineTitle = "محرك الذكاء الاصطناعي المستقل"
+      stageLabel = "المرحلة"
+      modelLabel = "النموذج"
+      scannedLabel = "تم مسح"
+      lockedSuffix = "مقفل"
+      noLeverageModeLabel = "بدون رافعة (1x صارم)"
+      leverageLabel = "رافعة العقود الآجلة"
+      leverageSyncedNote = "متزامنة بين الواجهة والمحرك وBinance"
+      breakevenActiveLabel = "حماية التعادل + تتبع ATR مفعّلة"
+      positionsAndOrdersLabel = "الصفقات والأوامر"
+      positionsWord = "صفقة"
+      ordersWord = "أمر"
+      noPositionsTitle = "لا صفقات أو أوامر نشطة"
+      noPositionsSub = "شغّل محرك الذكاء الاصطناعي أو افتح منصة التداول لتنفيذ صفقة مُدارة."
+      openTradeTerminalLabel = "فتح منصة التداول"
+      watchlistPairsLabel = "أزواج المفضلة"
+      syncedPairsLabel = "عقداً متزامناً"
+      syncingMarketsLabel = "جارٍ مزامنة أسعار Binance…"
+      loggedDecisionsLabel = "قراراً مسجلاً"
+      quickNavTitle = "تنقل سريع"
+      quickNavSub = "التداول والتحليلات وأدوات المخاطر"
+      recentFillsLabel = "تنفيذات حديثة"
+      allTradesLabel = "كل الصفقات"
+      noTradesYetLabel = "لا صفقات منفذة بعد."
+      customizeWidgetsLabel = "تخصيص عناصر اللوحة"
+      balanceHeroHint = "رصيدك في العقود الآجلة USD-M"
+      searchPairsHint = "ابحث في {count} زوجاً (BTC، TRX، SOL…)"
+      scannerSyncLabel = "مزامنة ماسح المحرك:"
+      activeLabel = "نشط"
+      sortLabel = "ترتيب:"
+      allPairsLabel = "الكل"
+      perPageLabel = "50 / صفحة"
+      noMatchingPairsTitle = "لا أزواج مطابقة"
+      noMatchingPairsSub = "عدّل البحث أو حدّث بيانات السوق."
+      showingRangeLabel = "عرض {from}–{to} من {total} عقداً"
+      pageLabel = "صفحة {page} / {pages}"
+      prevPageLabel = "السابق"
+      nextPageLabel = "التالي"
+      switchPairLabel = "تبديل الزوج"
+      orderTicketTitle = "تذكرة أمر العقود الآجلة USD-M"
+      availMarginLabel = "الهامش المتاح"
+      isolatedLabel = "معزول"
+      crossLabel = "متقاطع"
+      syncLeverageLabel = "مزامنة {lev}x"
+      orderNotionalLabel = "قيمة الأمر (USDT)"
+      stopTriggerLabel = "سعر التفعيل"
+      limitPriceLabel = "سعر الحد"
+      stopLossOptLabel = "وقف الخسارة (اختياري)"
+      takeProfitOptLabel = "جني الربح (اختياري)"
+      reduceOnlyLabel = "أمر تقليص فقط"
+      placeLongLabel = "تنفيذ شراء {symbol} ({lev}x)"
+      placeShortLabel = "تنفيذ بيع {symbol} ({lev}x)"
+      openOrdersPositionsTitle = "الأوامر المفتوحة والصفقات النشطة"
+      noOpenOrdersTitle = "لا أوامر مفتوحة"
+      noOpenOrdersSub = "تظهر هنا أوامر الحد والوقف والصفقات النشطة لحظياً."
+      recentFillsTitle = "آخر التنفيذات"
+      lastTradesLabel = "آخر {count} صفقة"
+      selectPairTitle = "اختر عقداً آجلاً USD-M"
+      searchPairHint = "ابحث عن زوج (مثل TRXUSDT)"
+      armPriceAlertTitle = "تفعيل تنبيه سعر ({symbol})"
+      currentMarkPriceLabel = "السعر الحالي: {price}"
+      targetPriceLabel = "السعر المستهدف (USDT)"
+      armAlertLabel = "تفعيل التنبيه"
+      fundingLabel = "التمويل 8 ساعات"
+      modeWordLabel = "الوضع"
+      availableUsdtRealLabel = "USDT المتاح (حقيقي)"
+      keysLabel = "المفاتيح"
+      hubLabel = "المركز"
+      openBinanceConnectionLabel = "فتح ربط Binance"
+      liveChartSuffix = "رسم مباشر 1د"
+      realFuturesIsolatedLabel = "عقود Binance USD-M حقيقية • {lev}x معزول"
+      aiDirectionTitle = "اتجاه السوق بالذكاء الاصطناعي"
+      timedDurationLabel = "المدة المؤقتة (إغلاق تلقائي عند الانتهاء)"
+      minutesSuffix = "دقيقة"
+      orderNotionalRealLabel = "قيمة الأمر (USDT • أموال حقيقية)"
+      estMarginFeesLabel = "الهامش+الرسوم تقديرياً ({lev}x معزول، قيمة \${notional})"
+      smallBalanceNote = "وضع الرصيد الصغير: تُقبل مبالغ من \$1؛ ويُنفَّذ الأمر عند حد Binance الأدنى (~\$5) عندما يكفي رصيدك للهامش والرسوم."
+      sendingLabel = "جارٍ الإرسال…"
+      upLongLabel = "صعود • شراء"
+      downShortLabel = "هبوط • بيع"
+      aiAutoTradingTitle = "تداول تلقائي بالذكاء الاصطناعي (حقيقي)"
+      autoEntryNote = "يدخل عند ثقة ≥ {conf}% • صفقة واحدة كحد أقصى"
+      noRealTradesTitle = "لا صفقات حقيقية مكتملة بعد"
+      noRealTradesSub = "تظهر هنا فقط صفقات Binance الحقيقية المغلقة والموثقة بأسعار الدخول والخروج والرسوم وأرقام الأوامر."
+      auditEmptyTitle = "سجل التدقيق فارغ"
+      auditEmptySub = "يُسجَّل كل فتح أمر ورفض وإغلاق وتحديث مخاطرة بشكل ثابت على الخادم."
+      closePositionNowLabel = "إغلاق الصفقة الآن"
+      closingOnBinanceLabel = "جارٍ الإغلاق على Binance…"
+      entryReasonLabel = "سبب الدخول"
+      exitReasonLabel = "سبب الخروج"
+      riskControlsTitle = "ضوابط مخاطرة الأموال الحقيقية"
+      riskControlsNote = "المبلغ الافتراضي يقبل \$1 فأكثر. دون حد Binance الأدنى (~\$5) يُرفع الأمر إلى ذلك الحد عندما يكفي رصيدك للهامش والرسوم — مثلاً \$4.50 برافعة 5x يحتاج نحو \$1.01 هامشاً ورسوماً."
+      instantNotificationsLabel = "إشعارات فورية"
+      saveRiskControlsLabel = "حفظ ومزامنة ضوابط المخاطرة"
+      directMainnetLabel = "حقيقي مباشر"
+      binanceMainnetLabel = "Binance حقيقي"
+      visionLabel = "الرؤية"
+      strategyGateTitle = "بوابة الاستراتيجية ومسح السوق"
+      runScanHint = "شغّل المسح أو ابدأ الوكيل لفحص تقييم الأسواق وبوابة الاستراتيجية."
+      quantMatrixTitle = "مصفوفة المؤشرات الكمية"
+      noSignalsYetLabel = "لا إشارات منظمة بعد. اضغط «تحليل الأسواق الآن» لمسح {scope}."
+      guardNoteLabel = "ملاحظة الحماية"
+      chartReaderTitle = "قارئ لقطات الرسم البياني"
+      chartContextHint = "سياق اختياري (الإطار الزمني، إعداد شراء/بيع)"
+      pickChartImageLabel = "اختيار صورة الرسم"
+      uploadChartHint = "ارفع أي رسم Binance أو TradingView لفحص الاتجاه والدعم/المقاومة والحجم وهندسة وقف الخسارة/جني الربح."
+      analyzingChartLabel = "جارٍ تحليل نمط الرسم والتحقق من الهندسة…"
+      patternLabel = "النمط"
+      invalidationLabel = "الإبطال"
+      youLabel = "أنت"
+      streamingLabel = "جارٍ البث"
+      askAiHint = "اسأل الذكاء الاصطناعي عن الإعدادات والمخاطر والمستويات…"
+      clearChatLabel = "مسح سجل المحادثة"
+      sendQuestionLabel = "إرسال السؤال"
+      aiConfigLabel = "إعدادات الذكاء الاصطناعي"
+      syncedEquityLabel = "رصيد عقود Binance USD-M المتزامن"
+      portfolioLedgerLabel = "محفظة العقود الآجلة وسجل الأرباح"
+      totalPortfolioValueLabel = "إجمالي قيمة المحفظة"
+      unrealizedPnlLabel = "ربح/خسارة غير محققة"
+      realizedPnlLabel = "ربح محقق"
+      freeUsdtLabel = "USDT الحر"
+      syncBinanceLabel = "مزامنة Binance"
+      tradeFuturesLabel = "تداول العقود"
+      marginDistributionTitle = "توزيع هامش العقود الآجلة"
+      zeroMarginLabel = "هامش صفري"
+      activeMarginAssetsLabel = "أصل هامش نشط"
+      assetsWord = "أصل"
+      futuresWalletTitle = "محفظة عقود Binance USD-M"
+      noOpenFuturesTitle = "لا صفقات عقود مفتوحة"
+      noOpenFuturesSub = "نفّذ أمر شراء أو بيع في منصة التداول أو شغّل الوكيل المستقل."
+      slTpActiveLabel = "وقف/هدف مفعّل"
+      manageSlTpLabel = "إدارة الوقف/الهدف"
+      editSlTpLabel = "تعديل الوقف/الهدف"
+      orderDetailsLabel = "تفاصيل الأمر"
+      closeFuturesMarketLabel = "إغلاق العقد بسعر السوق"
+      closePositionMarketLabel = "إغلاق الصفقة بسعر السوق"
+      openProtectiveOrdersTitle = "الأوامر المفتوحة والوقائية"
+      tapOrderHint = "اضغط أي أمر لفحصه أو إلغائه"
+      equityCurveTitle = "منحنى الأرباح المحققة التراكمي"
+      equityCurveSub = "محسوب بدقة من سجل العقود المغلقة"
+      openPerformanceCenterLabel = "فتح مركز أداء الذكاء الاصطناعي الكامل"
+      amtLabel = "الكمية"
+      authBadgeLabel = "عقود Binance USD-M • منصة ذكاء اصطناعي"
+      clearPinLabel = "مسح"
+      backspaceLabel = "حذف"
+      profileAccountTitle = "الملف والحساب"
+      appearanceAccentTitle = "المظهر ولون التمييز"
+      quoteCurrencyTitle = "عملة عرض الأسعار"
+      tradeNotificationsLabel = "إشعارات الصفقات وتنبيهات الأسعار"
+      backendEndpointLabel = "رابط الخادم HTTPS"
+      workerTokenLabel = "رمز وصول Worker"
+      testWorkerHealthLabel = "اختبار صحة Worker والمصادقة"
+      realBalanceTitle = "رصيد عقود Binance USD-M الحقيقي"
+      useRealMarginLabel = "استخدام الهامش الحقيقي"
+      capitalLimitTitle = "حد رأس المال المخصص (USDT)"
+      capitalLimitLabel = "حد رأس المال (USDT)"
+      maxExposureLabel = "أقصى تعرّض للمحفظة"
+      resetAllocationLabel = "تصفير التخصيص إلى \$0.00 USDT"
+      marginLeverageDefaultsTitle = "افتراضيات هامش ورافعة العقود"
+      defaultMarginLeverageLabel = "وضع الهامش والرافعة الافتراضيان"
+      applyLeverageDefaultsLabel = "تطبيق افتراضيات الرافعة"
+      executionGuardTitle = "التنفيذ المستقل وحماية الصفقات"
+      executionGuardSub = "يعدّل وقف الخسارة/جني الربح ديناميكياً مع قفل التعادل وتتبع ATR وحارس الزخم."
+      scannerSyncNote = "متزامن بين مستكشف الأسواق ولوحة القيادة وماسح الخادم."
+      riskPerTradeLabel = "المخاطرة لكل صفقة"
+      maxDailyLossLabel = "حد الخسارة اليومية الأقصى"
+      maxOpenPositionsLabel = "أقصى صفقات مفتوحة"
+      minRiskRewardLabel = "أدنى نسبة مخاطرة/عائد"
+      defaultSlLabel = "وقف افتراضي"
+      defaultTpLabel = "هدف افتراضي"
+      safetyPolicyTitle = "سياسة أمان إيقاف الوكيل"
+      targetSymbolLabel = "الرمز المستهدف"
+      recommendedActionLabel = "الإجراء الموصى به"
+      diagnosisReadyLabel = "جاهز"
+      diagnosisBlockedLabel = "يحتاج إجراءً"
+      activeWordLabel = "النشطة"
+      allocatedLabel = "المخصص"
+      analyzingLabel = "جارٍ التحليل"
+      auditLogLabel = "سجل التدقيق"
+      autoMinConfLabel = "أدنى ثقة تلقائية (%)"
+      avgLabel = "المتوسط"
+      binanceOrderIdLabel = "رقم أمر Binance"
+      closeWordLabel = "الإغلاق"
+      cooldownSecLabel = "التهدئة (ثانية)"
+      defaultAmountLabel = "المبلغ الافتراضي (\$)"
+      entryToExitLabel = "الدخول ← الخروج"
+      entryToLiveMarkLabel = "الدخول ← السعر الحالي"
+      equityLabel = "الرصيد الكلي"
+      grossPnlFeesLabel = "الربح الإجمالي / الرسوم"
+      inspectOrderLabel = "فحص تفاصيل الأمر"
+      investedQtyLabel = "المستثمر / الكمية"
+      leverageXLabel = "الرافعة (x)"
+      lockedLabel = "المقفل"
+      maxDailyLossUsdLabel = "أقصى خسارة يومية (\$)"
+      maxTradeLabel = "أقصى صفقة (\$)"
+      needAtLeastOneLabel = "لا بيانات كافية بعد"
+      needClosedTradeLabel = "يلزم إغلاق صفقة واحدة على الأقل لرسم منحنى الأداء المحقق."
+      netProfitAfterFeesLabel = "صافي الربح بعد الرسوم"
+      netRealizedLabel = "صافي المحقق"
+      netRealizedPnlLabel = "صافي الربح المحقق"
+      neutralLabel = "محايد"
+      openWordLabel = "الفتح"
+      pxLabel = "السعر"
+      quickHeroSub = "صفقات شراء/بيع حقيقية مؤقتة • إغلاق تلقائي عند الانتهاء • بلا محاكاة"
+      quickHeroSubDirect = "مفتاح مشفر على الجهاز • إغلاق تلقائي عند الانتهاء • بلا محاكاة"
+      realizedStatsSub = "صفقات Binance الحقيقية المكتملة فقط"
+      realizedStatsTitle = "إحصائيات محققة"
+      refreshBalanceLabel = "تحديث الرصيد"
+      riskTabLabel = "المخاطرة"
+      roeDurationLabel = "العائد / المدة"
+      timedFuturesLabel = "عقود مؤقتة"
+      totalClosedExitsLabel = "إجمالي الإغلاقات"
+      totalFeesLabel = "إجمالي رسوم التداول"
+      totalRealizedLossLabel = "إجمالي الخسارة المحققة"
+      totalRealizedProfitLabel = "إجمالي الربح المحقق"
+      totalWordLabel = "المجموع"
+      tradeTabLabel = "التداول"
+      unrealizedPnlEstLabel = "ربح/خسارة غير محققة (تقديري)"
+      volumeWordLabel = "الحجم"
+      winRateLabel = "نسبة الفوز"
+      volume24Label = "حجم 24 ساعة"
+      change24Label = "تغير 24 ساعة %"
+      lastPriceLabel = "آخر سعر"
+      refreshMarketsLabel = "تحديث الأسواق"
+      refreshTickersLabel = "تحديث الأسعار المباشرة"
+      favoriteLabel = "المفضلة"
+      listedLabel = "مدرج"
+      tradingPerpetualsLabel = "عقداً متداولاً"
+      buyLongLabel = "شراء / صعود"
+      sellShortLabel = "بيع / هبوط"
+      marketOrderLabel = "سوق"
+      limitOrderLabel = "حد"
+      stopLimitLabel = "وقف-حد"
+      estContractQtyLabel = "كمية العقد التقديرية"
+      requiredMarginFeeLabel = "الهامش المطلوب + الرسوم"
+      cancelOrderLabel = "إلغاء الأمر"
+      createPriceAlertLabel = "إنشاء تنبيه سعر"
+      syncingLabel = "جارٍ المزامنة…"
+      quantSignalsTab = "إشارات كمية"
+      chartVisionTab = "رؤية الرسم"
+      aiChatTab = "محادثة AI"
+      gatewayLabel = "بوابة AI"
+      failoverLabel = "التبديل الاحتياطي"
+      activeWordLabel2 = "النشط"
+      healthyLabel = "سليم"
+      reachableLabel = "قابل للوصول"
+      configuredLabel = "مُعدّ"
+      zeroFabricationNote = "سياسة عدم الاختلاق: تتحقق قرارات AI من بيانات Binance المباشرة وهندسة المخاطرة/العائد. التوقعات احتمالية وليست مضمونة."
+      keepTrackingGuardLabel = "حارس التتبع المستمر"
+      passedLabel = "ناجح"
+      blockedLabel = "محظور"
+      validatedLabel = "تم التحقق"
+      entryZoneLabel = "منطقة الدخول"
+      slTpLabel = "وقف الخسارة / جني الربح"
+      riskRewardLabel = "المخاطرة : العائد"
+      emaStackLabel = "ترتيب EMA / النظام"
+      vwapDistLabel = "VWAP / المسافة %"
+      supportResistanceLabel = "الدعم / المقاومة"
+      fundingRateLabel = "معدل تمويل العقود 8 ساعات"
+      volatilityRegimeLabel = "نظام التقلب"
+      pairMarketLabel = "الزوج / السوق"
+      verdictConfidenceLabel = "الحكم / الثقة"
+      entrySlTpLabel = "الدخول / الوقف / الهدف"
+      selectedChartLabel = "الرسم المختار"
+      promptTrendLabel = "قيّم اتجاه العملة والدعم/المقاومة والمخاطرة/العائد"
+      promptLongShortLabel = "هل أفتح شراء/بيع الآن أم أنتظر؟"
+      promptRiskLabel = "راجع مخاطرة المحفظة والتراجع اليومي"
+      onLabel = "مفعّل"
+      pinnedLabel = "مثبّت"
+      allocationTab = "التوزيع"
+      positionsTab = "الصفقات"
+      performanceTab = "الأداء"
+      noMarginYetLabel = "لا هامش مخصص أو صفقات بعد (\$0.00). اربط Binance أو خصّص هامشاً ورقياً في إدارة رأس المال لعرض التوزيع."
+      marginBalanceLabel = "رصيد الهامش"
+      walletBalanceLabel = "رصيد المحفظة"
+      futuresUnrealizedLabel = "ربح/خسارة العقود غير المحققة"
+      notSetLabel = "غير مضبوط"
+      slTpProtectionLabel = "حماية وقف الخسارة / جني الربح"
+      liquidationLabel = "سعر التصفية التقديري"
+      openFuturesTerminalLabel = "فتح منصة العقود"
+      marketWordLabel = "السوق"
+      newWordLabel = "جديد"
+      freeMarginLabel = "هامش حر"
+      traderLabel = "المتداول"
+      emailLabel = "البريد الإلكتروني"
+      liveExecutionLabel = "التنفيذ الحقيقي"
+      unlockedLabel = "مفتوح"
+      safeLockedLabel = "مقفل بأمان"
+      architectureLabel = "البنية"
+      securityLabel = "الأمان"
+      freeMarginUsdtLabel = "الهامش الحر USDT"
+      totalFuturesEquityLabel = "إجمالي رصيد العقود"
+      binanceNotLinkedNote = "واجهة Binance USD-M غير مرتبطة بعد. رأس المال الافتراضي \$0.00 (بلا أرصدة وهمية). اربط Binance أو عيّن هامشاً ورقياً أدناه."
+      validCapitalError = "أدخل حد رأس مال صالحاً (≥ 0 USDT)."
+      noLeverageNote = "يقفل الرافعة عند 1x تماماً دون أي زيادات تلقائية عبر الذكاء الاصطناعي والأهلية وتنفيذ Binance."
+      locked1xLabel = "1x مقفل"
+      maxRiskTradeLabel = "أقصى مخاطرة / صفقة"
+      dailyBreakerLabel = "قاطع الخسارة اليومية"
+      smallCapitalRiskNote = "تتطلب عقود Binance قيمة أمر ≥ \$5.00. عند رأس مال \${capital} ارفع المخاطرة لكل صفقة (مثلاً 4.5%–5.0%) والرافعة (≥ 5x) لتصل الأوامر إلى \$5.00."
+      workerTokenNote = "مطلوب لربط Binance والأوامر وبديل AI على Worker (عيّن أسرار WORKER_ACCESS_TOKEN وCREDENTIAL_ENCRYPTION_KEY وGEMINI_API_KEY في لوحة Cloudflare)."
+      workerTokenPlaceholder = "يجب أن يطابق سر WORKER_ACCESS_TOKEN في Cloudflare"
+      keepSlTpLabel = "إبقاء الوقف/الهدف"
+      holdManualLabel = "احتفاظ يدوي"
+      closeAllMarketLabel = "إغلاق الكل بسعر السوق"
+      signedInLabel = "مسجل الدخول"
+      languageHintLabel = "يُطبَّق فوراً على كل الشاشات دون إعادة تشغيل"
+      rankedQueueTitle = "قائمة اختيار الذكاء الاصطناعي متعددة المرشحين"
+      rankedQueueHint = "اضغط المسح أو شغّل الوكيل لتحليل أسواق الماسح وحساب درجات الجودة وترتيب المرشحين."
+      analyzedLabel = "تم تحليلها"
+      validLongLabel = "شراء صالح"
+      validShortLabel = "بيع صالح"
+      rejectedLabel = "مرفوض"
+      qualityLabel = "الجودة"
+      priorSrLabel = "الدعم/المقاومة السابق"
+      breakoutLabel = "الاختراق"
+      techLabel = "تقني"
+      strategyWordLabel = "الاستراتيجية"
+      eligibilityWordLabel = "الأهلية"
+      eligibilityCheckerTitle = "فاحص أهلية الحد الأدنى للأمر"
+      eligibleWordLabel = "مؤهل"
+      eligibilityHint = "زامن الأرصدة أو امسح أسواق العقود لفحص الحد الأدنى لرأس المال لكل زوج."
+      checkMinCapitalLabel = "فحص الحد الأدنى لرأس مال الأمر"
+      availableCapitalLabel = "رأس المال المتاح"
+      minOrderLabel = "الحد الأدنى للأمر"
+      minCapitalReqLabel = "الحد الأدنى لرأس المال المطلوب"
+      marginFeeLabel = "الهامش+الرسوم"
+      exposureShortLabel = "التعرض"
+      liquidationShortLabel = "التصفية"
+      safeLabel = "آمن"
+      unsafeLabel = "غير آمن"
+      eligibilityLeverageHint = "تلميح: الحد الأدنى لأمر البورصة يناسب الهامش+الرسوم المتاح عند رافعة ≥ {lev}x (رافعتك الحالية دون تغيير)."
+      scanNowLabel = "امسح الآن"
+      showMoreLabel = "عرض المزيد"
+      showLessLabel = "عرض أقل"
+      executedLabel = "تم التنفيذ"
+      selectedWordLabel = "تم اختياره"
+      readyWordLabel = "جاهز"
+      noTradeLabel = "لا صفقة"
+      backupValidLabel = "بديل صالح"
+      noSignalLabel = "لا إشارة"
+      strategyFailLabel = "فشل الاستراتيجية"
+      eligibilityFailLabel = "فشل الأهلية"
+      riskFailLabel = "فشل المخاطرة"
+      selectedCandidateLabel = "المختار"
+      noCandidateLabel = "لم يُنفَّذ أي مرشح"
+      showFewerCandidatesLabel = "عرض مرشحين أقل"
+      showAllCandidatesLabel = "عرض كل المرشحين ({count})"
+      rankedSubtitleLabel = "يرتّب الإعدادات ويتجاوز الأزواج المرفوضة تلقائياً"
+      rescanLabel = "إعادة مسح المرشحين"
+      collapseLabel = "طي التفاصيل"
+      expandLabel = "توسيع التفاصيل"
+      bullBreakoutLabel = "اختراق صعودي"
+      bearBreakoutLabel = "اختراق هبوطي"
+      lowestEligibleReqLabel = "أدنى متطلب مؤهل"
+      lowestPairReqLabel = "أدنى متطلب زوج"
+      showFewerMarketsLabel = "عرض أسواق أقل"
+      showAllMarketsLabel = "عرض كل الأسواق المفحوصة ({count})"
+      recheckLabel = "إعادة فحص الأهلية"
+      scannedWordLabel = "تم مسحها"
+      rankedWordLabel = "مرتبة"
+      controlSuiteTitle = "مركز التحكم والتداول"
       controlSuiteSub = "الاستراتيجيات وأدوات التحليل وأمان Binance وإعدادات الذكاء الاصطناعي."
-    )
+    }
   } else {
-    AppStrings(
-      isArabic = false,
-      appName = "NEMOTRADE AI",
-      tagline = "Institutional USD-M Perpetual Futures Terminal & Autonomous Gemini AI Quant Engine",
-      signInGoogle = "Sign in with Google",
-      signOut = "Lock / Sign Out",
-      navHome = "Home",
-      navMarkets = "Markets",
-      navTrade = "Trade",
-      navAiCenter = "AI Center",
-      navPortfolio = "Portfolio",
-      navMore = "Control",
-      startAi = "START AI",
-      stopAi = "STOP AI",
-      emergencyStop = "EMERGENCY STOP",
-      engineRunning = "AUTONOMOUS RUNNING",
-      engineStopped = "STOPPED",
-      engineHalted = "EMERGENCY HALT",
-      modePaper = "Paper Trading",
-      modeTestnet = "Futures Testnet",
-      modeLive = "Live Autonomous",
-      liveLockedNotice = "Live Autonomous mode remains locked until explicitly unlocked after verification.",
-      unlockLive = "Unlock Live Mode",
-      lockLive = "Lock Live Mode",
-      allocatedCapital = "Allocated Margin",
-      capitalUsed = "Margin Deployed",
-      dailyPnl = "Daily PnL",
-      totalPnl = "Realized PnL",
-      openPositions = "Open Positions",
-      scanMarketsNow = "Analyze Markets Now",
-      runWalkForward = "Run Walk-Forward Validation",
-      screenDashboard = "Dashboard",
-      screenAiAgent = "AI Center",
-      screenLiveMarkets = "USD-M Markets",
-      screenTradeTerminal = "Futures Terminal",
-      screenPortfolio = "Futures Portfolio",
-      screenStrategies = "Strategies",
-      screenTools = "Trading Toolbox",
-      screenNotifications = "Notifications",
-      screenCoinDetail = "Contract Analytics",
-      screenTradingHistory = "Trading History",
-      screenAiDecisionLogs = "AI Decision Logs",
-      screenBinanceConnection = "Binance USD-M Futures Connection",
-      screenAiAgentConfig = "AI Agent Configuration",
-      screenCapitalManagement = "Capital & Leverage",
-      screenRiskManagement = "Risk Management",
-      screenAppSettings = "Settings & Control",
-      binanceFuturesOnlyNote = "Binance USD-M Perpetual Futures (LONG & SHORT, Isolated/Cross 1x–20x, No Withdrawal).",
-      aiAgentSecurityNote = "AI Agent runs via Firebase AI Logic & Cloud Engine; Binance API secrets remain strictly server-side.",
-      languageLabel = "Interface Language",
-      backendUrlLabel = "Cloudflare Worker URL (Free HTTPS)",
-      saveSettings = "Save Configuration",
-      testConnection = "Verify AI Agent",
-      connectBinance = "Connect Binance Futures Keys",
-      disconnectBinance = "Revoke Keys",
-      noDataYet = "No records yet — run a market scan, place a paper futures order, or sync Binance to populate.",
-      futuresOnlyBadge = "USD-M FUTURES",
-      withdrawalsDisabledBadge = "NO WITHDRAWAL",
-      pinTitle = "4-Digit Access Code Login",
-      pinSubtitle = "Enter 4-digit security code to unlock terminal",
-      pinInvalidError = "Incorrect 4-digit access code. Please try again.",
-      pinOrDivider = "OR CLOUD SYNC WITH",
-      keepTrackingLabel = "KEEP TRACKING (Real-Time SL/TP Guard)",
-      scanAllMarketsLabel = "Scan All Available USD-M Markets",
-      liveFeedTitle = "Live Trading Process Feed",
-      screenAiPerformance = "AI Performance Center",
-      performanceSubtitle = "Verified closed trades, cumulative equity curve & net PnL after fees",
-      performanceEmptyTitle = "No Verified Closed Trades Yet",
-      performanceEmptySubtitle = "Equity curve, win rate, profit factor, and drawdown appear automatically once a Futures position closes.",
-      scannerCategoryLabel = "AI Scanner Category Sync",
-      selfDiagnosisTitle = "AI Self-Diagnosis",
-      backLabel = "Back",
-      closeLabel = "Close",
-      cancelLabel = "Cancel",
-      doneLabel = "Done",
-      clearLabel = "Clear",
-      dismissLabel = "Dismiss",
-      loadingLabel = "Loading…",
-      exploreLabel = "Explore",
-      statsLabel = "Stats",
-      historyLabel = "History",
-      confidenceLabel = "Confidence",
-      riskLabel = "Risk",
-      entryLabel = "Entry",
-      markLabel = "Mark",
-      qtyLabel = "Qty",
-      amountLabel = "Amount",
-      availableLabel = "Available",
-      totalBalanceLabel = "Total balance",
-      freeBalanceLabel = "Free balance",
-      liveLabel = "Live",
-      pausedLabel = "Paused",
-      drawerSubtitle = "Advanced controls & settings",
-      tradingCenterLabel = "Trading Center",
-      quickTradingLabel = "AI Quick Trading",
-      signalTradingLabel = "AI Signal Trading",
-      microGrowthLabel = "AI Micro Growth",
-      autonomousEngineLabel = "Autonomous AI Engine",
-      marketIntelligenceLabel = "AI Market Intelligence",
-      capitalProtectionLabel = "Capital Protection",
-      profitOptimizationLabel = "Profit Optimization",
-      selfLearningLabel = "AI Self-Learning",
-      mainTabLabel = "Main",
-      quickTabLabel = "Quick",
-      signalsTabLabel = "Signals",
-      microTabLabel = "Micro",
-      notificationsLabel = "Notifications",
-      controlHubLabel = "Control Hub",
-      futuresEquityLabel = "Futures equity",
-      availableMarginLabel = "Available margin",
-      syncRealCapitalLabel = "Sync real capital",
-      linkBinanceLabel = "Link Binance",
-      capitalConfigLabel = "Capital settings",
-      aiEngineTitle = "Autonomous AI engine",
-      stageLabel = "Stage",
-      modelLabel = "Model",
-      scannedLabel = "Scanned",
-      lockedSuffix = "Locked",
-      noLeverageModeLabel = "No leverage mode (strict 1x)",
-      leverageLabel = "Futures leverage",
-      leverageSyncedNote = "Synced across UI, AI engine & Binance",
-      breakevenActiveLabel = "Breakeven + ATR trail active",
-      positionsAndOrdersLabel = "Positions & orders",
-      positionsWord = "positions",
-      ordersWord = "orders",
-      noPositionsTitle = "No active positions or open orders",
-      noPositionsSub = "Start the AI engine or open the trade terminal to place a managed trade.",
-      openTradeTerminalLabel = "Open trade terminal",
-      watchlistPairsLabel = "watchlist pairs",
-      syncedPairsLabel = "perpetuals synced",
-      syncingMarketsLabel = "Syncing live Binance tickers…",
-      loggedDecisionsLabel = "logged decisions",
-      quickNavTitle = "Quick navigation",
-      quickNavSub = "Terminal, analytics & risk tools",
-      recentFillsLabel = "recent fills",
-      allTradesLabel = "All trades",
-      noTradesYetLabel = "No executed trades recorded yet.",
-      customizeWidgetsLabel = "Customize dashboard widgets",
-      balanceHeroHint = "Your USD-M futures balance",
-      searchPairsHint = "Search all {count} pairs (BTC, TRX, SOL…)",
-      scannerSyncLabel = "AI engine scanner sync:",
-      activeLabel = "Active",
-      sortLabel = "Sort:",
-      allPairsLabel = "All",
-      perPageLabel = "50 / page",
-      noMatchingPairsTitle = "No matching USD-M futures pairs",
-      noMatchingPairsSub = "Adjust your search or refresh live market data.",
-      showingRangeLabel = "Showing {from}–{to} of {total} perpetuals",
-      pageLabel = "Page {page} / {pages}",
-      prevPageLabel = "Prev page",
-      nextPageLabel = "Next page",
-      switchPairLabel = "Switch pair",
-      orderTicketTitle = "USD-M perpetual order ticket",
-      availMarginLabel = "Available margin",
-      isolatedLabel = "Isolated",
-      crossLabel = "Cross",
-      syncLeverageLabel = "Sync {lev}x",
-      orderNotionalLabel = "Order notional (USDT)",
-      stopTriggerLabel = "Stop trigger",
-      limitPriceLabel = "Limit price",
-      stopLossOptLabel = "Stop loss (optional)",
-      takeProfitOptLabel = "Take profit (optional)",
-      reduceOnlyLabel = "Reduce-only order",
-      placeLongLabel = "Place LONG {symbol} ({lev}x)",
-      placeShortLabel = "Place SHORT {symbol} ({lev}x)",
-      openOrdersPositionsTitle = "Open orders & active positions",
-      noOpenOrdersTitle = "No open orders",
-      noOpenOrdersSub = "Submitted limit/stop orders and active futures positions appear here in real time.",
-      recentFillsTitle = "Recent execution fills",
-      lastTradesLabel = "Last {count} trades",
-      selectPairTitle = "Select USD-M perpetual",
-      searchPairHint = "Search pair (e.g. TRXUSDT)",
-      armPriceAlertTitle = "Arm price alert ({symbol})",
-      currentMarkPriceLabel = "Current mark price: {price}",
-      targetPriceLabel = "Target price (USDT)",
-      armAlertLabel = "Arm alert",
-      fundingLabel = "8h funding",
-      modeWordLabel = "Mode",
-      availableUsdtRealLabel = "Available USDT (real)",
-      keysLabel = "Keys",
-      hubLabel = "Hub",
-      openBinanceConnectionLabel = "Open Binance connection",
-      liveChartSuffix = "1m live chart",
-      realFuturesIsolatedLabel = "Real Binance USD-M futures • {lev}x isolated",
-      aiDirectionTitle = "AI market direction",
-      timedDurationLabel = "Timed duration (auto-close on expiry)",
-      minutesSuffix = "min",
-      orderNotionalRealLabel = "Order notional (USDT • real funds)",
-      estMarginFeesLabel = "Est. margin+fees ({lev}x isolated, \${notional} notional)",
-      smallBalanceNote = "Small-balance mode: amounts from \$1 are accepted; the order executes at the Binance minimum notional (~\$5) when margin+fees fit your balance.",
-      sendingLabel = "Sending…",
-      upLongLabel = "UP • LONG",
-      downShortLabel = "DOWN • SHORT",
-      aiAutoTradingTitle = "AI auto trading (real mainnet)",
-      autoEntryNote = "Enters when confidence ≥ {conf}% • max 1 open position",
-      noRealTradesTitle = "No completed real trades yet",
-      noRealTradesSub = "Only verified closed Binance mainnet trades appear here with exact entry/exit prices, fees, and order IDs.",
-      auditEmptyTitle = "Audit log empty",
-      auditEmptySub = "Every order open, rejection, sync close, and risk update is recorded on the backend.",
-      closePositionNowLabel = "Close position now",
-      closingOnBinanceLabel = "Closing on Binance…",
-      entryReasonLabel = "Entry reason",
-      exitReasonLabel = "Exit reason",
-      riskControlsTitle = "Real-money risk controls",
-      riskControlsNote = "Default amount accepts \$1 and up. Below the Binance minimum (~\$5 notional) the order is raised to that minimum when margin+fees fit your balance — e.g. \$4.50 at 5x needs about \$1.01 margin+fees.",
-      instantNotificationsLabel = "Instant push notifications",
-      saveRiskControlsLabel = "Save & sync risk controls",
-      directMainnetLabel = "DIRECT MAINNET",
-      binanceMainnetLabel = "BINANCE MAINNET",
-      visionLabel = "Vision",
-      strategyGateTitle = "Strategy gate & market scan",
-      runScanHint = "Run a scan or start AI to inspect multi-market scoring and strategy gate checks.",
-      quantMatrixTitle = "Quant perp matrix",
-      noSignalsYetLabel = "No structured signals yet. Tap Analyze Markets Now to scan {scope}.",
-      guardNoteLabel = "Guard note",
-      chartReaderTitle = "Multimodal chart screenshot reader",
-      chartContextHint = "Optional context (timeframe, LONG/SHORT setup)",
-      pickChartImageLabel = "Pick chart image",
-      uploadChartHint = "Upload any Binance or TradingView chart to inspect trend, support/resistance, volume, and verified SL/TP geometry.",
-      analyzingChartLabel = "Analyzing chart pattern & validating geometry…",
-      patternLabel = "Pattern",
-      invalidationLabel = "Invalidation",
-      youLabel = "You",
-      streamingLabel = "Streaming",
-      askAiHint = "Ask Quant AI about setups, risk, levels…",
-      clearChatLabel = "Clear chat history",
-      sendQuestionLabel = "Send question",
-      aiConfigLabel = "AI config",
-      syncedEquityLabel = "Synced Binance USD-M futures equity",
-      portfolioLedgerLabel = "USD-M futures portfolio & realized ledger",
-      totalPortfolioValueLabel = "Total portfolio value",
-      unrealizedPnlLabel = "Unrealized PnL",
-      realizedPnlLabel = "Realized PnL",
-      freeUsdtLabel = "Free USDT",
-      syncBinanceLabel = "Sync Binance",
-      tradeFuturesLabel = "Trade futures",
-      marginDistributionTitle = "Futures margin distribution",
-      zeroMarginLabel = "Zero margin",
-      activeMarginAssetsLabel = "active margin assets",
-      assetsWord = "Assets",
-      futuresWalletTitle = "Binance USD-M futures wallet",
-      noOpenFuturesTitle = "No open futures positions",
-      noOpenFuturesSub = "Execute a LONG or SHORT futures order in the trade terminal or start the autonomous AI agent.",
-      slTpActiveLabel = "SL/TP ACTIVE",
-      manageSlTpLabel = "MANAGE SL/TP",
-      editSlTpLabel = "EDIT SL/TP",
-      orderDetailsLabel = "Order details",
-      closeFuturesMarketLabel = "Close futures @ market",
-      closePositionMarketLabel = "Close position @ market",
-      openProtectiveOrdersTitle = "Open & protective orders",
-      tapOrderHint = "Tap any order to inspect or cancel",
-      equityCurveTitle = "Cumulative realized equity curve",
-      equityCurveSub = "Strictly computed from closed futures ledger",
-      openPerformanceCenterLabel = "Open full AI performance center",
-      amtLabel = "Amt",
-      authBadgeLabel = "BINANCE USD-M FUTURES • AI TERMINAL",
-      clearPinLabel = "CLR",
-      backspaceLabel = "Backspace",
-      profileAccountTitle = "Profile & account",
-      appearanceAccentTitle = "Appearance & theme accent",
-      quoteCurrencyTitle = "Quote display currency",
-      tradeNotificationsLabel = "Trade & price alert notifications",
-      backendEndpointLabel = "HTTPS backend endpoint",
-      workerTokenLabel = "Worker access token",
-      testWorkerHealthLabel = "Test Cloudflare Worker health & auth",
-      realBalanceTitle = "Real Binance USD-M futures balance",
-      useRealMarginLabel = "Use real futures margin",
-      capitalLimitTitle = "Allocated capital limit (USDT)",
-      capitalLimitLabel = "Capital limit (USDT)",
-      maxExposureLabel = "Max portfolio exposure",
-      resetAllocationLabel = "Reset allocation to \$0.00 USDT",
-      marginLeverageDefaultsTitle = "USD-M futures margin & leverage defaults",
-      defaultMarginLeverageLabel = "Default margin mode & leverage",
-      applyLeverageDefaultsLabel = "Apply futures leverage defaults",
-      executionGuardTitle = "Autonomous execution & position guard",
-      executionGuardSub = "Dynamically adjusts SL/TP with breakeven lock, ATR trail & momentum guard.",
-      scannerSyncNote = "Synchronized across Markets Explorer, Home AI engine, and Worker scanner.",
-      riskPerTradeLabel = "Risk per trade",
-      maxDailyLossLabel = "Max daily loss limit",
-      maxOpenPositionsLabel = "Max open positions",
-      minRiskRewardLabel = "Min risk/reward ratio",
-      defaultSlLabel = "Default SL",
-      defaultTpLabel = "Default TP",
-      safetyPolicyTitle = "STOP AI position safety policy",
-      targetSymbolLabel = "Target symbol",
-      recommendedActionLabel = "Recommended action",
-      diagnosisReadyLabel = "Ready",
-      diagnosisBlockedLabel = "Action needed",
-      activeWordLabel = "Active",
-      allocatedLabel = "Allocated",
-      analyzingLabel = "Analyzing",
-      auditLogLabel = "Audit log",
-      autoMinConfLabel = "Auto min confidence (%)",
-      avgLabel = "Avg",
-      binanceOrderIdLabel = "Binance order ID",
-      closeWordLabel = "Close",
-      cooldownSecLabel = "Cooldown (sec)",
-      defaultAmountLabel = "Default amount (\$)",
-      entryToExitLabel = "Entry → exit",
-      entryToLiveMarkLabel = "Entry → live mark",
-      equityLabel = "Equity",
-      grossPnlFeesLabel = "Gross PnL / fees",
-      inspectOrderLabel = "Inspect order details",
-      investedQtyLabel = "Invested / qty",
-      leverageXLabel = "Leverage (x)",
-      lockedLabel = "Locked",
-      maxDailyLossUsdLabel = "Max daily loss (\$)",
-      maxTradeLabel = "Max trade (\$)",
-      needAtLeastOneLabel = "Not enough data yet",
-      needClosedTradeLabel = "Need at least 1 closed futures exit trade to plot realized performance history.",
-      netProfitAfterFeesLabel = "Net profit after fees",
-      netRealizedLabel = "Net realized",
-      netRealizedPnlLabel = "Net realized PnL",
-      neutralLabel = "Neutral",
-      openWordLabel = "Open",
-      pxLabel = "Px",
-      quickHeroSub = "Real timed LONG/SHORT positions • auto-close on expiry • zero simulation",
-      quickHeroSubDirect = "Encrypted device keystore • auto-close on expiry • zero simulation",
-      realizedStatsSub = "Actual completed Binance mainnet trades only",
-      realizedStatsTitle = "Realized statistics",
-      refreshBalanceLabel = "Refresh live balance",
-      riskTabLabel = "Risk",
-      roeDurationLabel = "ROE / duration",
-      timedFuturesLabel = "TIMED FUTURES",
-      totalClosedExitsLabel = "Total closed exits",
-      totalFeesLabel = "Total trading fees",
-      totalRealizedLossLabel = "Total realized loss",
-      totalRealizedProfitLabel = "Total realized profit",
-      totalWordLabel = "Total",
-      tradeTabLabel = "Trade",
-      unrealizedPnlEstLabel = "Unrealized PnL (est.)",
-      volumeWordLabel = "Vol",
-      winRateLabel = "Win rate",
-      volume24Label = "24h volume",
-      change24Label = "24h %",
-      lastPriceLabel = "Last price",
-      refreshMarketsLabel = "Refresh markets",
-      refreshTickersLabel = "Refresh live tickers",
-      favoriteLabel = "Favorite",
-      listedLabel = "Listed",
-      tradingPerpetualsLabel = "trading perpetuals",
-      buyLongLabel = "BUY / LONG",
-      sellShortLabel = "SELL / SHORT",
-      marketOrderLabel = "Market",
-      limitOrderLabel = "Limit",
-      stopLimitLabel = "Stop limit",
-      estContractQtyLabel = "Est. contract qty",
-      requiredMarginFeeLabel = "Required margin + fee",
-      cancelOrderLabel = "Cancel order",
-      createPriceAlertLabel = "Create price alert",
-      syncingLabel = "Syncing…",
-      quantSignalsTab = "Quant signals",
-      chartVisionTab = "Chart vision",
-      aiChatTab = "AI chat",
-      gatewayLabel = "AI gateway",
-      failoverLabel = "Failover",
-      activeWordLabel2 = "Active",
-      healthyLabel = "Healthy",
-      reachableLabel = "Reachable",
-      configuredLabel = "Configured",
-      zeroFabricationNote = "Zero-fabrication policy: AI decisions verify live Binance telemetry & R:R geometry. Forecasts are probabilistic, not guaranteed.",
-      keepTrackingGuardLabel = "KEEP TRACKING guard",
-      passedLabel = "Passed",
-      blockedLabel = "Blocked",
-      validatedLabel = "Validated",
-      entryZoneLabel = "Entry zone",
-      slTpLabel = "Stop-loss / take-profit",
-      riskRewardLabel = "Risk : reward",
-      emaStackLabel = "EMA stack / regime",
-      vwapDistLabel = "VWAP / dist %",
-      supportResistanceLabel = "Support / resistance",
-      fundingRateLabel = "8h perp funding rate",
-      volatilityRegimeLabel = "Volatility regime",
-      pairMarketLabel = "Pair / market",
-      verdictConfidenceLabel = "Verdict / confidence",
-      entrySlTpLabel = "Entry / SL / TP",
-      selectedChartLabel = "Selected trading chart",
-      promptTrendLabel = "Evaluate focus coin trend, S/R, and R:R",
-      promptLongShortLabel = "Should I open LONG/SHORT now or stay flat?",
-      promptRiskLabel = "Review portfolio risk & daily drawdown",
-      onLabel = "ON",
-      pinnedLabel = "Pinned",
-      allocationTab = "Allocation",
-      positionsTab = "Positions",
-      performanceTab = "Performance",
-      noMarginYetLabel = "No allocated margin or futures positions yet (\$0.00). Link Binance or allocate paper margin in Capital Management to visualize distribution.",
-      marginBalanceLabel = "Margin balance",
-      walletBalanceLabel = "Wallet balance",
-      futuresUnrealizedLabel = "Futures unrealized PnL",
-      notSetLabel = "Not set",
-      slTpProtectionLabel = "SL / TP protection",
-      liquidationLabel = "Est. liquidation price",
-      openFuturesTerminalLabel = "Open futures terminal",
-      marketWordLabel = "Market",
-      newWordLabel = "New",
-      freeMarginLabel = "Free margin",
-      traderLabel = "Trader",
-      emailLabel = "Email",
-      liveExecutionLabel = "Live execution",
-      unlockedLabel = "Unlocked",
-      safeLockedLabel = "Safe locked",
-      architectureLabel = "Architecture",
-      securityLabel = "Security",
-      freeMarginUsdtLabel = "Free margin USDT",
-      totalFuturesEquityLabel = "Total futures equity",
-      binanceNotLinkedNote = "Binance USD-M Futures API is not linked yet. Default capital is \$0.00 (no fake balances). Connect Binance or set paper futures margin below.",
-      validCapitalError = "Enter a valid capital limit (>= 0 USDT).",
-      noLeverageNote = "Locks leverage strictly to 1x with zero automatic leverage increases across AI, eligibility, and Binance execution.",
-      locked1xLabel = "1x locked",
-      maxRiskTradeLabel = "Max risk / trade",
-      dailyBreakerLabel = "Daily circuit breaker",
-      smallCapitalRiskNote = "Binance USD-M Futures requires >= \$5.00 order notional. At \${capital} capital, raise Risk Per Trade (e.g. 4.5%–5.0%) & Leverage (>= 5x) so orders meet \$5.00.",
-      workerTokenNote = "Required for Binance API linking/orders and Worker AI fallback (set WORKER_ACCESS_TOKEN, CREDENTIAL_ENCRYPTION_KEY & GEMINI_API_KEY secrets in Cloudflare Dashboard).",
-      workerTokenPlaceholder = "Must match Cloudflare WORKER_ACCESS_TOKEN secret",
-      keepSlTpLabel = "Keep SL/TP",
-      holdManualLabel = "Hold manual",
-      closeAllMarketLabel = "Close all @ market",
-      signedInLabel = "Signed in",
-      languageHintLabel = "Applies instantly across all screens",
-      rankedQueueTitle = "Multi-candidate AI selection queue",
-      rankedQueueHint = "Tap Scan or START AI to analyze scanner markets, compute quality scores, and rank candidates.",
-      analyzedLabel = "Analyzed",
-      validLongLabel = "Valid LONG",
-      validShortLabel = "Valid SHORT",
-      rejectedLabel = "Rejected",
-      qualityLabel = "Quality",
-      priorSrLabel = "Prior S/R",
-      breakoutLabel = "Breakout",
-      techLabel = "Tech",
-      strategyWordLabel = "Strategy",
-      eligibilityWordLabel = "Eligibility",
-      eligibilityCheckerTitle = "Minimum order eligibility checker",
-      eligibleWordLabel = "eligible",
-      eligibilityHint = "Sync balances or scan futures markets to inspect minimum required capital per pair.",
-      checkMinCapitalLabel = "Check minimum order capital",
-      availableCapitalLabel = "Available capital",
-      minOrderLabel = "Min order",
-      minCapitalReqLabel = "Min capital required",
-      marginFeeLabel = "Margin+fee",
-      exposureShortLabel = "Exposure",
-      liquidationShortLabel = "Liquidation",
-      safeLabel = "Safe",
-      unsafeLabel = "Unsafe",
-      eligibilityLeverageHint = "Hint: minimum exchange order fits available margin+fees at >= {lev}x leverage (current leverage unchanged).",
-      scanNowLabel = "Scan now",
-      showMoreLabel = "Show more",
-      showLessLabel = "Show less",
-      executedLabel = "Executed",
-      selectedWordLabel = "Selected",
-      readyWordLabel = "Ready",
-      noTradeLabel = "No trade",
-      backupValidLabel = "Backup valid",
-      noSignalLabel = "No signal",
-      strategyFailLabel = "Strategy fail",
-      eligibilityFailLabel = "Eligibility fail",
-      riskFailLabel = "Risk fail",
-      selectedCandidateLabel = "Selected",
-      noCandidateLabel = "No candidate executed",
-      showFewerCandidatesLabel = "Show fewer candidates",
-      showAllCandidatesLabel = "Show all {count} ranked candidates",
-      rankedSubtitleLabel = "Ranks setups & advances past rejected pairs automatically",
-      rescanLabel = "Rescan ranked candidates",
-      collapseLabel = "Collapse details",
-      expandLabel = "Expand details",
-      bullBreakoutLabel = "Bull breakout",
-      bearBreakoutLabel = "Bear breakout",
-      lowestEligibleReqLabel = "Lowest eligible req",
-      lowestPairReqLabel = "Lowest pair req",
-      showFewerMarketsLabel = "Show fewer markets",
-      showAllMarketsLabel = "Show all {count} checked markets",
-      recheckLabel = "Recheck order eligibility",
-      scannedWordLabel = "scanned",
-      rankedWordLabel = "ranked",
-      controlSuiteTitle = "Control & trading suite",
+    AppStrings(isArabic = false).apply {
+      appName = "NEMOTRADE AI"
+      tagline = "Institutional USD-M Perpetual Futures Terminal & Autonomous Gemini AI Quant Engine"
+      signInGoogle = "Sign in with Google"
+      signOut = "Lock / Sign Out"
+      navHome = "Home"
+      navMarkets = "Markets"
+      navTrade = "Trade"
+      navAiCenter = "AI Center"
+      navPortfolio = "Portfolio"
+      navMore = "Control"
+      startAi = "START AI"
+      stopAi = "STOP AI"
+      emergencyStop = "EMERGENCY STOP"
+      engineRunning = "AUTONOMOUS RUNNING"
+      engineStopped = "STOPPED"
+      engineHalted = "EMERGENCY HALT"
+      modePaper = "Paper Trading"
+      modeTestnet = "Futures Testnet"
+      modeLive = "Live Autonomous"
+      liveLockedNotice = "Live Autonomous mode remains locked until explicitly unlocked after verification."
+      unlockLive = "Unlock Live Mode"
+      lockLive = "Lock Live Mode"
+      allocatedCapital = "Allocated Margin"
+      capitalUsed = "Margin Deployed"
+      dailyPnl = "Daily PnL"
+      totalPnl = "Realized PnL"
+      openPositions = "Open Positions"
+      scanMarketsNow = "Analyze Markets Now"
+      runWalkForward = "Run Walk-Forward Validation"
+      screenDashboard = "Dashboard"
+      screenAiAgent = "AI Center"
+      screenLiveMarkets = "USD-M Markets"
+      screenTradeTerminal = "Futures Terminal"
+      screenPortfolio = "Futures Portfolio"
+      screenStrategies = "Strategies"
+      screenTools = "Trading Toolbox"
+      screenNotifications = "Notifications"
+      screenCoinDetail = "Contract Analytics"
+      screenTradingHistory = "Trading History"
+      screenAiDecisionLogs = "AI Decision Logs"
+      screenBinanceConnection = "Binance USD-M Futures Connection"
+      screenAiAgentConfig = "AI Agent Configuration"
+      screenCapitalManagement = "Capital & Leverage"
+      screenRiskManagement = "Risk Management"
+      screenAppSettings = "Settings & Control"
+      binanceFuturesOnlyNote = "Binance USD-M Perpetual Futures (LONG & SHORT, Isolated/Cross 1x–20x, No Withdrawal)."
+      aiAgentSecurityNote = "AI Agent runs via Firebase AI Logic & Cloud Engine; Binance API secrets remain strictly server-side."
+      languageLabel = "Interface Language"
+      backendUrlLabel = "Cloudflare Worker URL (Free HTTPS)"
+      saveSettings = "Save Configuration"
+      testConnection = "Verify AI Agent"
+      connectBinance = "Connect Binance Futures Keys"
+      disconnectBinance = "Revoke Keys"
+      noDataYet = "No records yet — run a market scan, place a paper futures order, or sync Binance to populate."
+      futuresOnlyBadge = "USD-M FUTURES"
+      withdrawalsDisabledBadge = "NO WITHDRAWAL"
+      pinTitle = "4-Digit Access Code Login"
+      pinSubtitle = "Enter 4-digit security code to unlock terminal"
+      pinInvalidError = "Incorrect 4-digit access code. Please try again."
+      pinOrDivider = "OR CLOUD SYNC WITH"
+      keepTrackingLabel = "KEEP TRACKING (Real-Time SL/TP Guard)"
+      scanAllMarketsLabel = "Scan All Available USD-M Markets"
+      liveFeedTitle = "Live Trading Process Feed"
+      screenAiPerformance = "AI Performance Center"
+      performanceSubtitle = "Verified closed trades, cumulative equity curve & net PnL after fees"
+      performanceEmptyTitle = "No Verified Closed Trades Yet"
+      performanceEmptySubtitle = "Equity curve, win rate, profit factor, and drawdown appear automatically once a Futures position closes."
+      scannerCategoryLabel = "AI Scanner Category Sync"
+      selfDiagnosisTitle = "AI Self-Diagnosis"
+      backLabel = "Back"
+      closeLabel = "Close"
+      cancelLabel = "Cancel"
+      doneLabel = "Done"
+      clearLabel = "Clear"
+      dismissLabel = "Dismiss"
+      loadingLabel = "Loading…"
+      exploreLabel = "Explore"
+      statsLabel = "Stats"
+      historyLabel = "History"
+      confidenceLabel = "Confidence"
+      riskLabel = "Risk"
+      entryLabel = "Entry"
+      markLabel = "Mark"
+      qtyLabel = "Qty"
+      amountLabel = "Amount"
+      availableLabel = "Available"
+      totalBalanceLabel = "Total balance"
+      freeBalanceLabel = "Free balance"
+      liveLabel = "Live"
+      pausedLabel = "Paused"
+      drawerSubtitle = "Advanced controls & settings"
+      tradingCenterLabel = "Trading Center"
+      quickTradingLabel = "AI Quick Trading"
+      signalTradingLabel = "AI Signal Trading"
+      microGrowthLabel = "AI Micro Growth"
+      autonomousEngineLabel = "Autonomous AI Engine"
+      marketIntelligenceLabel = "AI Market Intelligence"
+      capitalProtectionLabel = "Capital Protection"
+      profitOptimizationLabel = "Profit Optimization"
+      selfLearningLabel = "AI Self-Learning"
+      mainTabLabel = "Main"
+      quickTabLabel = "Quick"
+      signalsTabLabel = "Signals"
+      microTabLabel = "Micro"
+      notificationsLabel = "Notifications"
+      controlHubLabel = "Control Hub"
+      futuresEquityLabel = "Futures equity"
+      availableMarginLabel = "Available margin"
+      syncRealCapitalLabel = "Sync real capital"
+      linkBinanceLabel = "Link Binance"
+      capitalConfigLabel = "Capital settings"
+      aiEngineTitle = "Autonomous AI engine"
+      stageLabel = "Stage"
+      modelLabel = "Model"
+      scannedLabel = "Scanned"
+      lockedSuffix = "Locked"
+      noLeverageModeLabel = "No leverage mode (strict 1x)"
+      leverageLabel = "Futures leverage"
+      leverageSyncedNote = "Synced across UI, AI engine & Binance"
+      breakevenActiveLabel = "Breakeven + ATR trail active"
+      positionsAndOrdersLabel = "Positions & orders"
+      positionsWord = "positions"
+      ordersWord = "orders"
+      noPositionsTitle = "No active positions or open orders"
+      noPositionsSub = "Start the AI engine or open the trade terminal to place a managed trade."
+      openTradeTerminalLabel = "Open trade terminal"
+      watchlistPairsLabel = "watchlist pairs"
+      syncedPairsLabel = "perpetuals synced"
+      syncingMarketsLabel = "Syncing live Binance tickers…"
+      loggedDecisionsLabel = "logged decisions"
+      quickNavTitle = "Quick navigation"
+      quickNavSub = "Terminal, analytics & risk tools"
+      recentFillsLabel = "recent fills"
+      allTradesLabel = "All trades"
+      noTradesYetLabel = "No executed trades recorded yet."
+      customizeWidgetsLabel = "Customize dashboard widgets"
+      balanceHeroHint = "Your USD-M futures balance"
+      searchPairsHint = "Search all {count} pairs (BTC, TRX, SOL…)"
+      scannerSyncLabel = "AI engine scanner sync:"
+      activeLabel = "Active"
+      sortLabel = "Sort:"
+      allPairsLabel = "All"
+      perPageLabel = "50 / page"
+      noMatchingPairsTitle = "No matching USD-M futures pairs"
+      noMatchingPairsSub = "Adjust your search or refresh live market data."
+      showingRangeLabel = "Showing {from}–{to} of {total} perpetuals"
+      pageLabel = "Page {page} / {pages}"
+      prevPageLabel = "Prev page"
+      nextPageLabel = "Next page"
+      switchPairLabel = "Switch pair"
+      orderTicketTitle = "USD-M perpetual order ticket"
+      availMarginLabel = "Available margin"
+      isolatedLabel = "Isolated"
+      crossLabel = "Cross"
+      syncLeverageLabel = "Sync {lev}x"
+      orderNotionalLabel = "Order notional (USDT)"
+      stopTriggerLabel = "Stop trigger"
+      limitPriceLabel = "Limit price"
+      stopLossOptLabel = "Stop loss (optional)"
+      takeProfitOptLabel = "Take profit (optional)"
+      reduceOnlyLabel = "Reduce-only order"
+      placeLongLabel = "Place LONG {symbol} ({lev}x)"
+      placeShortLabel = "Place SHORT {symbol} ({lev}x)"
+      openOrdersPositionsTitle = "Open orders & active positions"
+      noOpenOrdersTitle = "No open orders"
+      noOpenOrdersSub = "Submitted limit/stop orders and active futures positions appear here in real time."
+      recentFillsTitle = "Recent execution fills"
+      lastTradesLabel = "Last {count} trades"
+      selectPairTitle = "Select USD-M perpetual"
+      searchPairHint = "Search pair (e.g. TRXUSDT)"
+      armPriceAlertTitle = "Arm price alert ({symbol})"
+      currentMarkPriceLabel = "Current mark price: {price}"
+      targetPriceLabel = "Target price (USDT)"
+      armAlertLabel = "Arm alert"
+      fundingLabel = "8h funding"
+      modeWordLabel = "Mode"
+      availableUsdtRealLabel = "Available USDT (real)"
+      keysLabel = "Keys"
+      hubLabel = "Hub"
+      openBinanceConnectionLabel = "Open Binance connection"
+      liveChartSuffix = "1m live chart"
+      realFuturesIsolatedLabel = "Real Binance USD-M futures • {lev}x isolated"
+      aiDirectionTitle = "AI market direction"
+      timedDurationLabel = "Timed duration (auto-close on expiry)"
+      minutesSuffix = "min"
+      orderNotionalRealLabel = "Order notional (USDT • real funds)"
+      estMarginFeesLabel = "Est. margin+fees ({lev}x isolated, \${notional} notional)"
+      smallBalanceNote = "Small-balance mode: amounts from \$1 are accepted; the order executes at the Binance minimum notional (~\$5) when margin+fees fit your balance."
+      sendingLabel = "Sending…"
+      upLongLabel = "UP • LONG"
+      downShortLabel = "DOWN • SHORT"
+      aiAutoTradingTitle = "AI auto trading (real mainnet)"
+      autoEntryNote = "Enters when confidence ≥ {conf}% • max 1 open position"
+      noRealTradesTitle = "No completed real trades yet"
+      noRealTradesSub = "Only verified closed Binance mainnet trades appear here with exact entry/exit prices, fees, and order IDs."
+      auditEmptyTitle = "Audit log empty"
+      auditEmptySub = "Every order open, rejection, sync close, and risk update is recorded on the backend."
+      closePositionNowLabel = "Close position now"
+      closingOnBinanceLabel = "Closing on Binance…"
+      entryReasonLabel = "Entry reason"
+      exitReasonLabel = "Exit reason"
+      riskControlsTitle = "Real-money risk controls"
+      riskControlsNote = "Default amount accepts \$1 and up. Below the Binance minimum (~\$5 notional) the order is raised to that minimum when margin+fees fit your balance — e.g. \$4.50 at 5x needs about \$1.01 margin+fees."
+      instantNotificationsLabel = "Instant push notifications"
+      saveRiskControlsLabel = "Save & sync risk controls"
+      directMainnetLabel = "DIRECT MAINNET"
+      binanceMainnetLabel = "BINANCE MAINNET"
+      visionLabel = "Vision"
+      strategyGateTitle = "Strategy gate & market scan"
+      runScanHint = "Run a scan or start AI to inspect multi-market scoring and strategy gate checks."
+      quantMatrixTitle = "Quant perp matrix"
+      noSignalsYetLabel = "No structured signals yet. Tap Analyze Markets Now to scan {scope}."
+      guardNoteLabel = "Guard note"
+      chartReaderTitle = "Multimodal chart screenshot reader"
+      chartContextHint = "Optional context (timeframe, LONG/SHORT setup)"
+      pickChartImageLabel = "Pick chart image"
+      uploadChartHint = "Upload any Binance or TradingView chart to inspect trend, support/resistance, volume, and verified SL/TP geometry."
+      analyzingChartLabel = "Analyzing chart pattern & validating geometry…"
+      patternLabel = "Pattern"
+      invalidationLabel = "Invalidation"
+      youLabel = "You"
+      streamingLabel = "Streaming"
+      askAiHint = "Ask Quant AI about setups, risk, levels…"
+      clearChatLabel = "Clear chat history"
+      sendQuestionLabel = "Send question"
+      aiConfigLabel = "AI config"
+      syncedEquityLabel = "Synced Binance USD-M futures equity"
+      portfolioLedgerLabel = "USD-M futures portfolio & realized ledger"
+      totalPortfolioValueLabel = "Total portfolio value"
+      unrealizedPnlLabel = "Unrealized PnL"
+      realizedPnlLabel = "Realized PnL"
+      freeUsdtLabel = "Free USDT"
+      syncBinanceLabel = "Sync Binance"
+      tradeFuturesLabel = "Trade futures"
+      marginDistributionTitle = "Futures margin distribution"
+      zeroMarginLabel = "Zero margin"
+      activeMarginAssetsLabel = "active margin assets"
+      assetsWord = "Assets"
+      futuresWalletTitle = "Binance USD-M futures wallet"
+      noOpenFuturesTitle = "No open futures positions"
+      noOpenFuturesSub = "Execute a LONG or SHORT futures order in the trade terminal or start the autonomous AI agent."
+      slTpActiveLabel = "SL/TP ACTIVE"
+      manageSlTpLabel = "MANAGE SL/TP"
+      editSlTpLabel = "EDIT SL/TP"
+      orderDetailsLabel = "Order details"
+      closeFuturesMarketLabel = "Close futures @ market"
+      closePositionMarketLabel = "Close position @ market"
+      openProtectiveOrdersTitle = "Open & protective orders"
+      tapOrderHint = "Tap any order to inspect or cancel"
+      equityCurveTitle = "Cumulative realized equity curve"
+      equityCurveSub = "Strictly computed from closed futures ledger"
+      openPerformanceCenterLabel = "Open full AI performance center"
+      amtLabel = "Amt"
+      authBadgeLabel = "BINANCE USD-M FUTURES • AI TERMINAL"
+      clearPinLabel = "CLR"
+      backspaceLabel = "Backspace"
+      profileAccountTitle = "Profile & account"
+      appearanceAccentTitle = "Appearance & theme accent"
+      quoteCurrencyTitle = "Quote display currency"
+      tradeNotificationsLabel = "Trade & price alert notifications"
+      backendEndpointLabel = "HTTPS backend endpoint"
+      workerTokenLabel = "Worker access token"
+      testWorkerHealthLabel = "Test Cloudflare Worker health & auth"
+      realBalanceTitle = "Real Binance USD-M futures balance"
+      useRealMarginLabel = "Use real futures margin"
+      capitalLimitTitle = "Allocated capital limit (USDT)"
+      capitalLimitLabel = "Capital limit (USDT)"
+      maxExposureLabel = "Max portfolio exposure"
+      resetAllocationLabel = "Reset allocation to \$0.00 USDT"
+      marginLeverageDefaultsTitle = "USD-M futures margin & leverage defaults"
+      defaultMarginLeverageLabel = "Default margin mode & leverage"
+      applyLeverageDefaultsLabel = "Apply futures leverage defaults"
+      executionGuardTitle = "Autonomous execution & position guard"
+      executionGuardSub = "Dynamically adjusts SL/TP with breakeven lock, ATR trail & momentum guard."
+      scannerSyncNote = "Synchronized across Markets Explorer, Home AI engine, and Worker scanner."
+      riskPerTradeLabel = "Risk per trade"
+      maxDailyLossLabel = "Max daily loss limit"
+      maxOpenPositionsLabel = "Max open positions"
+      minRiskRewardLabel = "Min risk/reward ratio"
+      defaultSlLabel = "Default SL"
+      defaultTpLabel = "Default TP"
+      safetyPolicyTitle = "STOP AI position safety policy"
+      targetSymbolLabel = "Target symbol"
+      recommendedActionLabel = "Recommended action"
+      diagnosisReadyLabel = "Ready"
+      diagnosisBlockedLabel = "Action needed"
+      activeWordLabel = "Active"
+      allocatedLabel = "Allocated"
+      analyzingLabel = "Analyzing"
+      auditLogLabel = "Audit log"
+      autoMinConfLabel = "Auto min confidence (%)"
+      avgLabel = "Avg"
+      binanceOrderIdLabel = "Binance order ID"
+      closeWordLabel = "Close"
+      cooldownSecLabel = "Cooldown (sec)"
+      defaultAmountLabel = "Default amount (\$)"
+      entryToExitLabel = "Entry → exit"
+      entryToLiveMarkLabel = "Entry → live mark"
+      equityLabel = "Equity"
+      grossPnlFeesLabel = "Gross PnL / fees"
+      inspectOrderLabel = "Inspect order details"
+      investedQtyLabel = "Invested / qty"
+      leverageXLabel = "Leverage (x)"
+      lockedLabel = "Locked"
+      maxDailyLossUsdLabel = "Max daily loss (\$)"
+      maxTradeLabel = "Max trade (\$)"
+      needAtLeastOneLabel = "Not enough data yet"
+      needClosedTradeLabel = "Need at least 1 closed futures exit trade to plot realized performance history."
+      netProfitAfterFeesLabel = "Net profit after fees"
+      netRealizedLabel = "Net realized"
+      netRealizedPnlLabel = "Net realized PnL"
+      neutralLabel = "Neutral"
+      openWordLabel = "Open"
+      pxLabel = "Px"
+      quickHeroSub = "Real timed LONG/SHORT positions • auto-close on expiry • zero simulation"
+      quickHeroSubDirect = "Encrypted device keystore • auto-close on expiry • zero simulation"
+      realizedStatsSub = "Actual completed Binance mainnet trades only"
+      realizedStatsTitle = "Realized statistics"
+      refreshBalanceLabel = "Refresh live balance"
+      riskTabLabel = "Risk"
+      roeDurationLabel = "ROE / duration"
+      timedFuturesLabel = "TIMED FUTURES"
+      totalClosedExitsLabel = "Total closed exits"
+      totalFeesLabel = "Total trading fees"
+      totalRealizedLossLabel = "Total realized loss"
+      totalRealizedProfitLabel = "Total realized profit"
+      totalWordLabel = "Total"
+      tradeTabLabel = "Trade"
+      unrealizedPnlEstLabel = "Unrealized PnL (est.)"
+      volumeWordLabel = "Vol"
+      winRateLabel = "Win rate"
+      volume24Label = "24h volume"
+      change24Label = "24h %"
+      lastPriceLabel = "Last price"
+      refreshMarketsLabel = "Refresh markets"
+      refreshTickersLabel = "Refresh live tickers"
+      favoriteLabel = "Favorite"
+      listedLabel = "Listed"
+      tradingPerpetualsLabel = "trading perpetuals"
+      buyLongLabel = "BUY / LONG"
+      sellShortLabel = "SELL / SHORT"
+      marketOrderLabel = "Market"
+      limitOrderLabel = "Limit"
+      stopLimitLabel = "Stop limit"
+      estContractQtyLabel = "Est. contract qty"
+      requiredMarginFeeLabel = "Required margin + fee"
+      cancelOrderLabel = "Cancel order"
+      createPriceAlertLabel = "Create price alert"
+      syncingLabel = "Syncing…"
+      quantSignalsTab = "Quant signals"
+      chartVisionTab = "Chart vision"
+      aiChatTab = "AI chat"
+      gatewayLabel = "AI gateway"
+      failoverLabel = "Failover"
+      activeWordLabel2 = "Active"
+      healthyLabel = "Healthy"
+      reachableLabel = "Reachable"
+      configuredLabel = "Configured"
+      zeroFabricationNote = "Zero-fabrication policy: AI decisions verify live Binance telemetry & R:R geometry. Forecasts are probabilistic, not guaranteed."
+      keepTrackingGuardLabel = "KEEP TRACKING guard"
+      passedLabel = "Passed"
+      blockedLabel = "Blocked"
+      validatedLabel = "Validated"
+      entryZoneLabel = "Entry zone"
+      slTpLabel = "Stop-loss / take-profit"
+      riskRewardLabel = "Risk : reward"
+      emaStackLabel = "EMA stack / regime"
+      vwapDistLabel = "VWAP / dist %"
+      supportResistanceLabel = "Support / resistance"
+      fundingRateLabel = "8h perp funding rate"
+      volatilityRegimeLabel = "Volatility regime"
+      pairMarketLabel = "Pair / market"
+      verdictConfidenceLabel = "Verdict / confidence"
+      entrySlTpLabel = "Entry / SL / TP"
+      selectedChartLabel = "Selected trading chart"
+      promptTrendLabel = "Evaluate focus coin trend, S/R, and R:R"
+      promptLongShortLabel = "Should I open LONG/SHORT now or stay flat?"
+      promptRiskLabel = "Review portfolio risk & daily drawdown"
+      onLabel = "ON"
+      pinnedLabel = "Pinned"
+      allocationTab = "Allocation"
+      positionsTab = "Positions"
+      performanceTab = "Performance"
+      noMarginYetLabel = "No allocated margin or futures positions yet (\$0.00). Link Binance or allocate paper margin in Capital Management to visualize distribution."
+      marginBalanceLabel = "Margin balance"
+      walletBalanceLabel = "Wallet balance"
+      futuresUnrealizedLabel = "Futures unrealized PnL"
+      notSetLabel = "Not set"
+      slTpProtectionLabel = "SL / TP protection"
+      liquidationLabel = "Est. liquidation price"
+      openFuturesTerminalLabel = "Open futures terminal"
+      marketWordLabel = "Market"
+      newWordLabel = "New"
+      freeMarginLabel = "Free margin"
+      traderLabel = "Trader"
+      emailLabel = "Email"
+      liveExecutionLabel = "Live execution"
+      unlockedLabel = "Unlocked"
+      safeLockedLabel = "Safe locked"
+      architectureLabel = "Architecture"
+      securityLabel = "Security"
+      freeMarginUsdtLabel = "Free margin USDT"
+      totalFuturesEquityLabel = "Total futures equity"
+      binanceNotLinkedNote = "Binance USD-M Futures API is not linked yet. Default capital is \$0.00 (no fake balances). Connect Binance or set paper futures margin below."
+      validCapitalError = "Enter a valid capital limit (>= 0 USDT)."
+      noLeverageNote = "Locks leverage strictly to 1x with zero automatic leverage increases across AI, eligibility, and Binance execution."
+      locked1xLabel = "1x locked"
+      maxRiskTradeLabel = "Max risk / trade"
+      dailyBreakerLabel = "Daily circuit breaker"
+      smallCapitalRiskNote = "Binance USD-M Futures requires >= \$5.00 order notional. At \${capital} capital, raise Risk Per Trade (e.g. 4.5%–5.0%) & Leverage (>= 5x) so orders meet \$5.00."
+      workerTokenNote = "Required for Binance API linking/orders and Worker AI fallback (set WORKER_ACCESS_TOKEN, CREDENTIAL_ENCRYPTION_KEY & GEMINI_API_KEY secrets in Cloudflare Dashboard)."
+      workerTokenPlaceholder = "Must match Cloudflare WORKER_ACCESS_TOKEN secret"
+      keepSlTpLabel = "Keep SL/TP"
+      holdManualLabel = "Hold manual"
+      closeAllMarketLabel = "Close all @ market"
+      signedInLabel = "Signed in"
+      languageHintLabel = "Applies instantly across all screens"
+      rankedQueueTitle = "Multi-candidate AI selection queue"
+      rankedQueueHint = "Tap Scan or START AI to analyze scanner markets, compute quality scores, and rank candidates."
+      analyzedLabel = "Analyzed"
+      validLongLabel = "Valid LONG"
+      validShortLabel = "Valid SHORT"
+      rejectedLabel = "Rejected"
+      qualityLabel = "Quality"
+      priorSrLabel = "Prior S/R"
+      breakoutLabel = "Breakout"
+      techLabel = "Tech"
+      strategyWordLabel = "Strategy"
+      eligibilityWordLabel = "Eligibility"
+      eligibilityCheckerTitle = "Minimum order eligibility checker"
+      eligibleWordLabel = "eligible"
+      eligibilityHint = "Sync balances or scan futures markets to inspect minimum required capital per pair."
+      checkMinCapitalLabel = "Check minimum order capital"
+      availableCapitalLabel = "Available capital"
+      minOrderLabel = "Min order"
+      minCapitalReqLabel = "Min capital required"
+      marginFeeLabel = "Margin+fee"
+      exposureShortLabel = "Exposure"
+      liquidationShortLabel = "Liquidation"
+      safeLabel = "Safe"
+      unsafeLabel = "Unsafe"
+      eligibilityLeverageHint = "Hint: minimum exchange order fits available margin+fees at >= {lev}x leverage (current leverage unchanged)."
+      scanNowLabel = "Scan now"
+      showMoreLabel = "Show more"
+      showLessLabel = "Show less"
+      executedLabel = "Executed"
+      selectedWordLabel = "Selected"
+      readyWordLabel = "Ready"
+      noTradeLabel = "No trade"
+      backupValidLabel = "Backup valid"
+      noSignalLabel = "No signal"
+      strategyFailLabel = "Strategy fail"
+      eligibilityFailLabel = "Eligibility fail"
+      riskFailLabel = "Risk fail"
+      selectedCandidateLabel = "Selected"
+      noCandidateLabel = "No candidate executed"
+      showFewerCandidatesLabel = "Show fewer candidates"
+      showAllCandidatesLabel = "Show all {count} ranked candidates"
+      rankedSubtitleLabel = "Ranks setups & advances past rejected pairs automatically"
+      rescanLabel = "Rescan ranked candidates"
+      collapseLabel = "Collapse details"
+      expandLabel = "Expand details"
+      bullBreakoutLabel = "Bull breakout"
+      bearBreakoutLabel = "Bear breakout"
+      lowestEligibleReqLabel = "Lowest eligible req"
+      lowestPairReqLabel = "Lowest pair req"
+      showFewerMarketsLabel = "Show fewer markets"
+      showAllMarketsLabel = "Show all {count} checked markets"
+      recheckLabel = "Recheck order eligibility"
+      scannedWordLabel = "scanned"
+      rankedWordLabel = "ranked"
+      controlSuiteTitle = "Control & trading suite"
       controlSuiteSub = "Strategies, quant tools, Binance security & AI configuration."
-    )
+    }
   }
 }

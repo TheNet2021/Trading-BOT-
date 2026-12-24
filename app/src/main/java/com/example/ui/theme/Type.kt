@@ -30,14 +30,14 @@ fun nemotradeTypography(isArabic: Boolean): Typography {
   val displayTracking = if (isArabic) 0.sp else (-0.8).sp
   val headlineTracking = if (isArabic) 0.sp else (-0.4).sp
   val titleTracking = if (isArabic) 0.sp else (-0.2).sp
-  val lineBoost = if (isArabic) 3.sp else 0.sp
+  val lineBoost = if (isArabic) 3f else 0f
 
   return Typography(
     displaySmall = TextStyle(
       fontFamily = displayFamily,
       fontWeight = FontWeight.Bold,
       fontSize = 32.sp,
-      lineHeight = 40.sp + lineBoost,
+      lineHeight = (40f + lineBoost).sp,
       letterSpacing = displayTracking,
       fontFeatureSettings = "tnum"
     ),
@@ -45,71 +45,71 @@ fun nemotradeTypography(isArabic: Boolean): Typography {
       fontFamily = displayFamily,
       fontWeight = FontWeight.Bold,
       fontSize = 26.sp,
-      lineHeight = 32.sp + lineBoost,
+      lineHeight = (32f + lineBoost).sp,
       letterSpacing = headlineTracking
     ),
     headlineSmall = TextStyle(
       fontFamily = displayFamily,
       fontWeight = FontWeight.Bold,
       fontSize = 22.sp,
-      lineHeight = 28.sp + lineBoost,
+      lineHeight = (28f + lineBoost).sp,
       letterSpacing = titleTracking
     ),
     titleLarge = TextStyle(
       fontFamily = displayFamily,
       fontWeight = FontWeight.SemiBold,
       fontSize = 20.sp,
-      lineHeight = 26.sp + lineBoost,
+      lineHeight = (26f + lineBoost).sp,
       letterSpacing = titleTracking
     ),
     titleMedium = TextStyle(
       fontFamily = bodyFamily,
       fontWeight = FontWeight.SemiBold,
       fontSize = 16.sp,
-      lineHeight = 22.sp + lineBoost
+      lineHeight = (22f + lineBoost).sp
     ),
     titleSmall = TextStyle(
       fontFamily = bodyFamily,
       fontWeight = FontWeight.SemiBold,
       fontSize = 14.sp,
-      lineHeight = 19.sp + lineBoost
+      lineHeight = (19f + lineBoost).sp
     ),
     bodyLarge = TextStyle(
       fontFamily = bodyFamily,
       fontWeight = FontWeight.Normal,
       fontSize = 15.sp,
-      lineHeight = 22.sp + lineBoost
+      lineHeight = (22f + lineBoost).sp
     ),
     bodyMedium = TextStyle(
       fontFamily = bodyFamily,
       fontWeight = FontWeight.Normal,
       fontSize = 14.sp,
-      lineHeight = 20.sp + lineBoost
+      lineHeight = (20f + lineBoost).sp
     ),
     bodySmall = TextStyle(
       fontFamily = bodyFamily,
       fontWeight = FontWeight.Normal,
       fontSize = 12.5.sp,
-      lineHeight = 17.sp + lineBoost
+      lineHeight = (17f + lineBoost).sp
     ),
     labelLarge = TextStyle(
       fontFamily = bodyFamily,
       fontWeight = FontWeight.SemiBold,
       fontSize = 14.sp,
-      lineHeight = 19.sp + lineBoost
+      lineHeight = (19f + lineBoost).sp
     ),
     labelMedium = TextStyle(
       fontFamily = monoFamily,
       fontWeight = FontWeight.Medium,
       fontSize = 13.sp,
-      lineHeight = 18.sp + lineBoost,
+      lineHeight = (18f + lineBoost).sp,
       fontFeatureSettings = "tnum"
     ),
     labelSmall = TextStyle(
       fontFamily = monoFamily,
       fontWeight = FontWeight.Medium,
       fontSize = 12.sp,
-      lineHeight = 16.sp + lineBoost,
+      lineHeight = (16f + lineBoost).sp,
       fontFeatureSettings = "tnum"
     )
   )

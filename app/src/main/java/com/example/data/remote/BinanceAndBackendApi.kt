@@ -350,7 +350,9 @@ data class BinanceSpotOrderRequest(
   // Idempotency key for this order intent (C2): generated once by the caller and
   // reused verbatim for the Worker request and any permitted direct execution,
   // so the same intent can never become two orders.
-  val clientOrderId: String? = null
+  val clientOrderId: String? = null,
+  // Full-close intents verify positionRisk is flat before success is declared.
+  val verifyFlatAfterClose: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -448,7 +450,9 @@ data class BinanceOpenOrderDto(
   val origQty: Double = 0.0,
   val executedQty: Double = 0.0,
   val time: Long = 0L,
-  val clientOrderId: String = ""
+  val clientOrderId: String = "",
+  val positionSide: String = "",
+  val reduceOnly: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)

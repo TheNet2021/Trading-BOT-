@@ -450,7 +450,7 @@ fun BinanceConnectionScreen(
           PremiumOutlinedButton(
             text = strings.revokeKeysLabel,
             onClick = { showRevokeConfirm = true },
-            enabled = !isBusy,
+            enabled = true,
             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("binance_revoke_keys_button"),
             accentColor = LossCrimson
           )
@@ -508,8 +508,9 @@ fun BinanceConnectionScreen(
       },
       text = {
         Text(
-          if (env == "TESTNET") strings.quickDeleteTestnetConfirmBody
-          else strings.revokeMainnetKeysConfirmBody
+          (if (env == "TESTNET") strings.quickDeleteTestnetConfirmBody
+          else strings.revokeMainnetKeysConfirmBody) +
+            "\n\n" + strings.revokeOpenPositionWarning
         )
       },
       confirmButton = {
@@ -518,11 +519,14 @@ fun BinanceConnectionScreen(
             showRevokeConfirm = false
             onDisconnectBinance(env)
           },
-          modifier = Modifier.testTag("binance_revoke_confirm_button")
+          modifier = Modifier.heightIn(min = 52.dp).testTag("binance_revoke_confirm_button")
         ) { Text(strings.quickConfirmLabel) }
       },
       dismissButton = {
-        TextButton(onClick = { showRevokeConfirm = false }) {
+        TextButton(
+          onClick = { showRevokeConfirm = false },
+          modifier = Modifier.heightIn(min = 52.dp)
+        ) {
           Text(strings.cancelLabel)
         }
       }

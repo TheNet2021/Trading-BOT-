@@ -299,7 +299,7 @@ fun QuickTradingScreen(
       QuickEnvironmentSwitcher(
         strings = strings,
         environment = environment,
-        enabled = state.activePosition == null,
+        enabled = state.activePosition == null || (isTestnet && state.testnetKeyMasked == null),
         onSelect = { target ->
           when {
             target == environment -> Unit
@@ -309,7 +309,7 @@ fun QuickTradingScreen(
           }
         }
       )
-      if (state.activePosition != null) {
+      if (state.activePosition != null && !(isTestnet && state.testnetKeyMasked == null)) {
         Text(
           text = strings.quickEnvSwitchBlockedLabel,
           style = MaterialTheme.typography.labelSmall,
@@ -319,6 +319,16 @@ fun QuickTradingScreen(
       }
     }
 
+    item {
+      PremiumOutlinedButton(
+        text = strings.emergencyStop,
+        onClick = { viewModel.emergencyStop() },
+        accentColor = LossCrimson,
+        leadingIcon = Icons.Default.Warning,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("quick_emergency_stop_btn")
+      )
+    }
+
     if (isTestnet) {
       item {
         TestnetKeysCard(
@@ -326,6 +336,7 @@ fun QuickTradingScreen(
           savedKeyMasked = state.testnetKeyMasked,
           isSaving = state.isSavingTestnetKeys,
           onSave = { key, secret -> viewModel.saveTestnetKeys(key, secret) },
+          hasOpenPosition = state.activePosition != null,
           onDelete = { viewModel.deleteTestnetKeys() }
         )
       }
@@ -1177,6 +1188,7 @@ private fun TestnetKeysCard(
   strings: AppStrings,
   savedKeyMasked: String?,
   isSaving: Boolean,
+  hasOpenPosition: Boolean = false,
   onSave: (String, String) -> Unit,
   onDelete: () -> Unit
 ) {
@@ -1276,18 +1288,26 @@ private fun TestnetKeysCard(
     AlertDialog(
       onDismissRequest = { showDeleteConfirm = false },
       title = { Text(strings.quickDeleteTestnetConfirmTitle) },
-      text = { Text(strings.quickDeleteTestnetConfirmBody) },
+      text = {
+        Text(
+          strings.quickDeleteTestnetConfirmBody +
+            if (hasOpenPosition) "\n\n" + strings.revokeOpenPositionWarning else ""
+        )
+      },
       confirmButton = {
         TextButton(
           onClick = {
             showDeleteConfirm = false
             onDelete()
           },
-          modifier = Modifier.testTag("quick_testnet_delete_confirm_btn")
+          modifier = Modifier.heightIn(min = 52.dp).testTag("quick_testnet_delete_confirm_btn")
         ) { Text(strings.quickConfirmLabel) }
       },
       dismissButton = {
-        TextButton(onClick = { showDeleteConfirm = false }) {
+        TextButton(
+          onClick = { showDeleteConfirm = false },
+          modifier = Modifier.heightIn(min = 52.dp)
+        ) {
           Text(strings.cancelLabel)
         }
       }

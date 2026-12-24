@@ -6,6 +6,8 @@ import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 
 /**
  * Central, pure (network-free) safety policy for direct order execution.
@@ -81,6 +83,102 @@ object OrderSafetyPolicy {
     val tail = if (cleanSuffix.isBlank()) hash else "$cleanSuffix-$hash"
     return parent.take(MAX_CLIENT_ORDER_ID_LENGTH - tail.length - 1) + "-" + tail
   }
+
+  // ---------------------------------------------------------------------------
+  // PERCENT_PRICE close fallback + bounded auto-close retries
+  // ---------------------------------------------------------------------------
+
+  /** Binance USD-M -4131 (COIN-M -4113): best counterparty price outside band. */
+  fun isPercentPriceMarketReject(err: Throwable): Boolean {
+    val text = combinedErrorText(err)
+    return text.contains("-4131") || text.contains("-4113") ||
+      text.contains("PERCENT_PRICE", ignoreCase = true)
+  }
+
+  fun isPercentPriceMarketRejectText(text: String?): Boolean {
+    val t = text.orEmpty()
+    return t.contains("-4131") || t.contains("-4113") ||
+      t.contains("PERCENT_PRICE", ignoreCase = true) ||
+      t.contains("CLOSE_PENDING_PERCENT_PRICE", ignoreCase = true)
+  }
+
+  /**
+   * Most aggressive legal LIMIT close price inside PERCENT_PRICE.
+   * SELL (close LONG): ceil(mark*multiplierDown) to tick, plus one tick inward
+   * so a tiny mark move does not turn it into -4024. BUY mirrors with floor-1.
+   * Returns null (fail-closed) when filter/mark/tick data is missing/invalid.
+   */
+  fun percentPriceLimitClosePrice(
+    side: String,
+    markPrice: Double,
+    multiplierUp: Double,
+    multiplierDown: Double,
+    tickSize: Double
+  ): Double? {
+    if (!markPrice.isFinite() || markPrice <= 0.0 || !tickSize.isFinite() || tickSize <= 0.0) return null
+    return when (side.uppercase()) {
+      "SELL" -> {
+        if (!multiplierDown.isFinite() || multiplierDown <= 0.0 || multiplierDown > 1.0) null
+        else (ceil((markPrice * multiplierDown) / tickSize - 1e-9) + 1.0) * tickSize
+      }
+      "BUY" -> {
+        if (!multiplierUp.isFinite() || multiplierUp < 1.0) null
+        else ((floor((markPrice * multiplierUp) / tickSize + 1e-9) - 1.0) * tickSize).takeIf { it > 0.0 }
+      }
+      else -> null
+    }
+  }
+
+  const val MAX_AUTO_CLOSE_ATTEMPTS = 3
+
+  /** Delay before next automatic attempt; null means stop auto-retrying. */
+  fun autoCloseRetryDelayMs(failedAttempts: Int): Long? = when (failedAttempts) {
+    1 -> 15_000L
+    2 -> 45_000L
+    else -> null
+  }
+
+  fun shouldAutoRetryClose(failedAttempts: Int, nowMs: Long, nextRetryAtMs: Long): Boolean =
+    failedAttempts < MAX_AUTO_CLOSE_ATTEMPTS && nowMs >= nextRetryAtMs
+
+  /** Stable across retries/time: one failure alert per position+error class. */
+  fun closeFailureNotificationKey(module: String, environment: String, positionId: String, errorText: String?): String {
+    val cls = if (isPercentPriceMarketRejectText(errorText)) "percent_price" else "close_failed"
+    return "${module.lowercase()}_close_err_${environment.uppercase()}_${positionId}_$cls"
+  }
+
+  enum class RevokeDecision { DELETE, DELETE_WITH_OPEN_POSITION_WARNING }
+
+  /**
+   * Revoke is never silently blocked by an open position: the user may always
+   * remove device keys after an explicit warning; Auto must stop and the
+   * position remains on Binance unmanaged until keys are re-added/closed there.
+   */
+  fun revokeDecision(hasOpenPosition: Boolean): RevokeDecision =
+    if (hasOpenPosition) RevokeDecision.DELETE_WITH_OPEN_POSITION_WARNING else RevokeDecision.DELETE
+
+
+  // Emergency stop planning: every environment with device keys is swept,
+  // regardless of the main engine's PAPER/TESTNET/LIVE mode selector. The
+  // old behaviour keyed off that selector (and a Mainnet-preferring legacy
+  // credential read), so a Testnet Quick position was silently skipped.
+  fun emergencyEnvironmentsToSweep(hasMainnetKeys: Boolean, hasTestnetKeys: Boolean): List<String> =
+    listOfNotNull(
+      if (hasTestnetKeys) "TESTNET" else null,
+      if (hasMainnetKeys) "MAINNET" else null
+    )
+
+  enum class EmergencyOutcome { ALL_CLOSED, PENDING_EXIT, STILL_OPEN, NO_KEYS }
+
+  fun emergencyOutcome(closed: Int, pending: Int, failed: Int, sweptEnvironments: Int): EmergencyOutcome = when {
+    sweptEnvironments == 0 -> EmergencyOutcome.NO_KEYS
+    failed > 0 -> EmergencyOutcome.STILL_OPEN
+    pending > 0 -> EmergencyOutcome.PENDING_EXIT
+    else -> EmergencyOutcome.ALL_CLOSED
+  }
+
+  fun emergencyResultNotificationKey(outcome: EmergencyOutcome, symbols: List<String>): String =
+    "emergency_stop_result_${outcome.name}_${symbols.map { it.uppercase() }.sorted().joinToString("-").ifBlank { "none" }}"
 
   private fun sha256Hex(value: String): String =
     MessageDigest.getInstance("SHA-256")
@@ -374,19 +472,20 @@ object OrderSafetyPolicy {
  * (or a future UI can call [clear] after explicit confirmation).
  */
 object DirectTradingHalt {
-  @Volatile
-  private var haltedEnvironment: String? = null
+  private val haltedEnvironments = mutableSetOf<String>()
 
   @Volatile
   private var haltReason: String? = null
 
+  @Synchronized
   fun trip(environment: String, reason: String) {
-    haltedEnvironment = environment.trim().uppercase()
+    haltedEnvironments.add(environment.trim().uppercase())
     haltReason = reason
   }
 
+  @Synchronized
   fun reasonFor(environment: String): String? =
-    if (haltedEnvironment == environment.trim().uppercase()) haltReason else null
+    if (environment.trim().uppercase() in haltedEnvironments) haltReason else null
 
   /** Throws when new direct entries on [environment] are halted. */
   fun checkEntryAllowed(environment: String) {
@@ -398,8 +497,9 @@ object DirectTradingHalt {
     }
   }
 
+  @Synchronized
   fun clear() {
-    haltedEnvironment = null
+    haltedEnvironments.clear()
     haltReason = null
   }
 }

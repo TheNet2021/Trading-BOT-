@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.repository.MarketDataRepository
 import com.example.domain.TechnicalIndicators
 import com.example.domain.formatCryptoPrice
+import com.example.data.remote.OrderSafetyPolicy
+import com.example.domain.stringsFor
 import com.example.modules.common.ModulePositionDto
 import com.example.modules.common.ModuleStateDto
 import com.example.modules.common.OpenSignalModuleRequest
@@ -522,19 +524,28 @@ class SignalTradingViewModel(
           _uiState.update { it.copy(account = acc, accountError = acc.blockerReason) }
         }
       }.onFailure { err ->
+        val strings = stringsFor(notificationDispatcher.currentLanguage())
+        val raw = err.message.orEmpty()
+        val isLiquidity = OrderSafetyPolicy.isPercentPriceMarketRejectText(raw)
+        val isPending = raw.contains("CLOSE_PENDING", ignoreCase = true)
+        val code = Regex("-\\d{4}").find(raw)?.value ?: if (isPending) "CLOSE_PENDING" else "CLOSE_FAILED"
+        val body = when {
+          isLiquidity && isPending -> strings.closeLiquidityPendingBody.replace("{code}", code)
+          isLiquidity -> strings.closeLiquidityFailedBody.replace("{code}", code)
+          else -> strings.closeFailedBody.replace("{symbol}", position.symbol).replace("{code}", code)
+        }
         _uiState.update {
-          it.copy(
-            closingPositionId = null,
-            bannerMessage = "Close failed: ${err.message ?: "Retry after syncing"}"
-          )
+          it.copy(closingPositionId = null, bannerMessage = body)
         }
         notificationDispatcher.postGenericNotification(
-          idKey = "signal_close_err_${position.id}_${System.currentTimeMillis() / 10_000L}",
-          title = "AI Signal Trading • Close Failed (${position.symbol})",
-          body = "${position.side} • Entry ${formatCryptoPrice(position.entryPrice)} • Status CLOSE_FAILED • ${err.message}",
+          idKey = OrderSafetyPolicy.closeFailureNotificationKey("signal", "MAINNET", position.id, raw),
+          title = strings.closeLiquidityTitle.replace("{symbol}", position.symbol),
+          body = "${position.side} • Entry ${formatCryptoPrice(position.entryPrice)} • $body",
           notificationsEnabled = _uiState.value.riskConfig.notificationsEnabled,
           highPriority = true,
-          destination = TradeNotificationDispatcher.DEST_SIGNAL
+          destination = TradeNotificationDispatcher.DEST_SIGNAL,
+          symbol = position.symbol,
+          environment = "MAINNET"
         )
       }
     }

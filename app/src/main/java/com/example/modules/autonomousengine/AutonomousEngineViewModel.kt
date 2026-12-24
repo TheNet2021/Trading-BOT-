@@ -207,7 +207,7 @@ class AutonomousEngineViewModel(
   fun emergencyStop() {
     if (_uiState.value.isActionInFlight) return
     viewModelScope.launch {
-      _uiState.update { it.copy(isActionInFlight = true, errorMessage = null, bannerMessage = null) }
+      _uiState.update { it.copy(isActionInFlight = true, errorMessage = null, bannerMessage = "EMERGENCY STOP running — cancelling pending orders and closing exposure…") }
       val res = client.emergencyStop()
       res.onSuccess { st ->
         _uiState.update {
@@ -221,9 +221,17 @@ class AutonomousEngineViewModel(
             }
           )
         }
+        notificationDispatcher.postGenericNotification(
+          idKey = "emergency_stop_result_autonomous_${st.activePosition?.symbol ?: "none"}_${st.pendingOrder?.symbol ?: "none"}",
+          title = "EMERGENCY STOP",
+          body = _uiState.value.bannerMessage ?: "Emergency stop finished.",
+          notificationsEnabled = notificationsEnabled,
+          highPriority = true,
+          destination = TradeNotificationDispatcher.DEST_AUTONOMOUS
+        )
         refreshAll(silent = true)
       }.onFailure { e ->
-        _uiState.update { it.copy(isActionInFlight = false, errorMessage = e.message ?: "Emergency stop failed.") }
+        _uiState.update { it.copy(isActionInFlight = false, errorMessage = "EMERGENCY STOP failed — auto may still be running and exposure may remain open: ${e.message ?: "unknown error"}. Close manually on Binance.") }
       }
     }
   }

@@ -312,3 +312,39 @@ export async function withKeyedLock<T>(key: string, fn: () => Promise<T>): Promi
     if (keyedLockChains.get(key) === chain) keyedLockChains.delete(key);
   }
 }
+
+/** Binance USD-M -4131 (COIN-M -4113): best counterparty price outside band. */
+export function isPercentPriceMarketReject(err: unknown): boolean {
+  const text = err instanceof Error ? err.message : String(err ?? "");
+  const code = (err as { binanceCode?: unknown } | null)?.binanceCode;
+  return code === -4131 || code === -4113 || text.includes("-4131") || text.includes("-4113") ||
+    /PERCENT_PRICE/i.test(text) || /CLOSE_PENDING_PERCENT_PRICE/i.test(text);
+}
+
+/**
+ * Most aggressive legal LIMIT close price inside PERCENT_PRICE, one tick
+ * inward from the band edge. Null = fail-closed on missing/invalid filters.
+ */
+export function percentPriceLimitClosePrice(
+  side: "BUY" | "SELL",
+  markPrice: number,
+  multiplierUp: number,
+  multiplierDown: number,
+  tickSize: number
+): number | null {
+  if (!Number.isFinite(markPrice) || markPrice <= 0 || !Number.isFinite(tickSize) || tickSize <= 0) return null;
+  if (side === "SELL") {
+    if (!Number.isFinite(multiplierDown) || multiplierDown <= 0 || multiplierDown > 1) return null;
+    return (Math.ceil((markPrice * multiplierDown) / tickSize - 1e-9) + 1) * tickSize;
+  }
+  if (!Number.isFinite(multiplierUp) || multiplierUp < 1) return null;
+  const px = (Math.floor((markPrice * multiplierUp) / tickSize + 1e-9) - 1) * tickSize;
+  return px > 0 ? px : null;
+}
+
+export const MAX_AUTO_CLOSE_ATTEMPTS = 3;
+export function autoCloseRetryDelayMs(failedAttempts: number): number | null {
+  if (failedAttempts === 1) return 15_000;
+  if (failedAttempts === 2) return 45_000;
+  return null;
+}

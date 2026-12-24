@@ -22,6 +22,7 @@ import java.util.TimeZone
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Pure, testable helper for real-money direct Binance math, ledger stats, and Edge-WAF bypass decisions.
@@ -341,6 +342,8 @@ class RealModulesDirectGateway(
   private val quickTestnetLedger = DirectModuleLedger(context, userId, "QUICK_TESTNET")
   private val signalLedger = DirectModuleLedger(context, userId, "SIGNAL")
   private val stateMutex = Mutex()
+  // Bounded automatic expired-close retries: posKey -> (failedAttempts, nextRetryAtMs)
+  private val autoCloseRetryState = mutableMapOf<String, Pair<Int, Long>>()
 
   @Volatile
   private var workerBlockedUntilMs: Long = 0L
@@ -591,9 +594,11 @@ class RealModulesDirectGateway(
     )
   }.rethrowCancellation()
 
-  /** Deletes only the Testnet slot; Mainnet keys are untouched. */
-  fun deleteTestnetKeys() {
+  /** Deletes only the Testnet slot; Mainnet keys are untouched. Returns verified-gone. */
+  fun deleteTestnetKeys(): Boolean {
     secureBinanceVault.clearCredentials(userId, BinanceEnvironment.TESTNET)
+    autoCloseRetryState.keys.removeAll { it.startsWith("TESTNET|") }
+    return secureBinanceVault.getCredentials(userId, BinanceEnvironment.TESTNET) == null
   }
 
   suspend fun fetchAccount(
@@ -844,8 +849,27 @@ class RealModulesDirectGateway(
 
       var finalState = reconciledState
       for (exp in expiredToClose) {
+        // A resting PERCENT_PRICE exit already owns the close; do not stack orders.
+        val pendingExit = openOrdersAll.any { o ->
+          o.symbol.equals(exp.symbol, true) && o.type.equals("LIMIT", true) &&
+            o.clientOrderId.endsWith("-PP")
+        }
+        if (pendingExit) continue
+        val retryKey = "${env.name}|$module|${exp.id}"
+        val (failedAttempts, nextRetryAtMs) = autoCloseRetryState[retryKey] ?: (0 to 0L)
+        if (!OrderSafetyPolicy.shouldAutoRetryClose(failedAttempts, System.currentTimeMillis(), nextRetryAtMs)) {
+          continue // bounded: manual close remains available in the UI
+        }
         val closedRes = closeDirectPosition(creds, module, exp.id, "Timer Expired (${exp.durationMinutes ?: 1}m)", env)
-        closedRes.onSuccess { finalState = it.state }
+        closedRes.onSuccess {
+          finalState = it.state
+          autoCloseRetryState.remove(retryKey)
+        }.onFailure {
+          val attempts = failedAttempts + 1
+          val delayMs = OrderSafetyPolicy.autoCloseRetryDelayMs(attempts)
+          autoCloseRetryState[retryKey] = attempts to
+            (if (delayMs == null) Long.MAX_VALUE else System.currentTimeMillis() + delayMs)
+        }
       }
       finalState
     }
@@ -1207,6 +1231,18 @@ class RealModulesDirectGateway(
     }
 
     val closeSide = if (target.side == "SHORT") "BUY" else "SELL"
+    // Size from the LIVE position (never above it), so a partial fill or an
+    // adopted/recovered position cannot be over-closed into the opposite side.
+    val liveQty = runCatching {
+      directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, env.name).positions
+        .firstOrNull { pos ->
+          pos.symbol.equals(target.symbol, true) && abs(pos.positionAmt) > 0.0 &&
+            ((target.side == "LONG" && pos.positionAmt > 0.0) ||
+              (target.side == "SHORT" && pos.positionAmt < 0.0) ||
+              pos.positionSide.equals(target.side, true))
+        }?.let { abs(it.positionAmt) }
+    }.getOrNull()
+    val closeQty = if (liveQty != null && liveQty > 0.0) min(target.quantity, liveQty) else target.quantity
     val closeResp = directBinanceClient.placeFuturesOrder(
       apiKey = creds.apiKey,
       apiSecret = creds.apiSecret,
@@ -1215,12 +1251,13 @@ class RealModulesDirectGateway(
         symbol = target.symbol,
         side = closeSide,
         type = "MARKET",
-        quantity = target.quantity,
+        quantity = closeQty,
         marketCategory = "FUTURES",
         leverage = target.leverage,
         noLeverageMode = target.leverage == 1,
         marginType = target.marginType,
         reduceOnly = true,
+        verifyFlatAfterClose = true,
         clientOrderId = OrderSafetyPolicy.resolveClientOrderId(null, "close-${target.id}", "NMCLS")
       )
     )

@@ -1,4 +1,5 @@
 import { BinanceFuturesClient } from "./binanceClient";
+import { autoCloseRetryDelayMs, MAX_AUTO_CLOSE_ATTEMPTS, resolveClientOrderId } from "./criticalSafety";
 import { FreePlanStorageVault } from "./storageVault";
 import {
   BinanceEnvironment,
@@ -14,6 +15,8 @@ import {
 } from "./types";
 
 const DAY_MS = 86_400_000;
+// Bounded automatic overdue-close retries per position (manual close bypasses).
+const autoCloseRetryState = new Map<string, { attempts: number; nextRetryAtMs: number }>();
 
 /** Smallest Quick Default Amount a user may configure (small-balance support). */
 export const MIN_CONFIGURABLE_QUICK_AMOUNT_USDT = 1.0;
@@ -580,7 +583,7 @@ async function closeModulePositionInternal(
 ): Promise<{ closedTrade: StoredModuleClosedTrade; state: StoredModuleState }> {
   const { creds } = await requireLiveMainnetFuturesCreds(uid, vault, client);
   const closeSide: "BUY" | "SELL" = pos.side === "LONG" ? "SELL" : "BUY";
-  const clientOrderId = makeClientOrderId(module, "C");
+  const clientOrderId = resolveClientOrderId(null, `close-${pos.id}`, module === "QUICK" ? "NMQC" : "NMSC");
   let state = await vault.getModuleState(uid, module);
 
   let closeOrderId = "";
@@ -595,6 +598,12 @@ async function closeModulePositionInternal(
   });
 
   if (matchingLive && Math.abs(matchingLive.positionAmt) > 0) {
+    // Cancel known brackets first so they cannot conflict with the exit.
+    for (const bracketId of [pos.stopLossOrderId, pos.takeProfitOrderId]) {
+      if (bracketId) {
+        await client.cancelFuturesOrder(creds.apiKey, creds.apiSecret, "MAINNET", pos.symbol, bracketId).catch(() => undefined);
+      }
+    }
     const closeQty = Math.min(pos.quantity, Math.abs(matchingLive.positionAmt));
     const closeRes = await client.placeFuturesOrder(creds.apiKey, creds.apiSecret, "MAINNET", {
       symbol: pos.symbol,
@@ -605,6 +614,7 @@ async function closeModulePositionInternal(
       positionSide: pos.side,
       skipBalanceCheck: true,
       newClientOrderId: clientOrderId,
+      verifyFlatAfterClose: true,
     });
     closeOrderId = closeRes.orderId;
     exitPrice = closeRes.avgFillPrice > 0 ? closeRes.avgFillPrice : closeRes.price > 0 ? closeRes.price : matchingLive.markPrice || exitPrice;
@@ -884,7 +894,10 @@ export async function syncModuleWithBinance(
   for (const pos of positionsSnapshot) {
     // Auto-close overdue Quick Trading position
     if (module === "QUICK" && pos.expiresAtMs && now >= pos.expiresAtMs) {
-      try {
+      const retry = autoCloseRetryState.get(pos.id);
+      if (retry && (retry.attempts >= MAX_AUTO_CLOSE_ATTEMPTS || now < retry.nextRetryAtMs)) {
+        // Bounded auto-retry exhausted/not due; manual close remains available.
+      } else try {
         const res = await closeModulePositionInternal(
           uid,
           "QUICK",
@@ -895,9 +908,15 @@ export async function syncModuleWithBinance(
           "EXPIRED_CLOSED"
         );
         state = res.state;
+        autoCloseRetryState.delete(pos.id);
         continue;
       } catch {
-        // Retry on next sync tick
+        const attempts = (retry?.attempts || 0) + 1;
+        const delayMs = autoCloseRetryDelayMs(attempts);
+        autoCloseRetryState.set(pos.id, {
+          attempts,
+          nextRetryAtMs: delayMs === null ? Number.MAX_SAFE_INTEGER : now + delayMs,
+        });
       }
     }
 

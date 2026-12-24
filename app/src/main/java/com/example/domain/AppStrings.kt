@@ -561,6 +561,19 @@ class AppStrings(val isArabic: Boolean) {
   var revokeKeysLabel: String = ""
   var revokeMainnetKeysConfirmTitle: String = ""
   var revokeMainnetKeysConfirmBody: String = ""
+  var closeLiquidityTitle: String = ""
+  var closeLiquidityPendingBody: String = ""
+  var closeLiquidityFailedBody: String = ""
+  var closeFailedBody: String = ""
+  var closeAutoRetryStoppedLabel: String = ""
+  var revokeOpenPositionWarning: String = ""
+  var revokeSuccessLabel: String = ""
+  var revokeFailedLabel: String = ""
+  var emergencyProgressLabel: String = ""
+  var emergencyAllClosedLabel: String = ""
+  var emergencyPendingLabel: String = ""
+  var emergencyStillOpenLabel: String = ""
+  var emergencyNoKeysLabel: String = ""
 }
 
 // One cached instance per language: rebuilding ~500 strings on every
@@ -1133,6 +1146,19 @@ private fun buildStrings(lang: String): AppStrings {
       revokeKeysLabel = "إلغاء المفاتيح (Revoke)"
       revokeMainnetKeysConfirmTitle = "إلغاء مفاتيح Mainnet؟"
       revokeMainnetKeysConfirmBody = "ستُحذف مفاتيح Mainnet من هذا الجهاز فقط. مفاتيح Testnet/Demo لن تتأثر."
+      closeLiquidityTitle = "إغلاق {symbol} معلّق بسبب السيولة"
+      closeLiquidityPendingBody = "رفضت Binance الإغلاق بسعر السوق لأن أفضل سعر متاح بعيد جداً عن سعر العلامة (سيولة ضعيفة، رمز {code}). وضع التطبيق أمر خروج LIMIT آمناً عند حد النطاق المسموح؛ المركز لم يُغلق بعد وسيُغلق عند تنفيذ الأمر. يمكنك أيضاً إغلاقه يدوياً من Binance Demo/Mainnet."
+      closeLiquidityFailedBody = "رفضت Binance الإغلاق بسعر السوق لأن أفضل سعر متاح بعيد جداً عن سعر العلامة (سيولة ضعيفة، رمز {code}). المركز قد يبقى مفتوحاً؛ جرّب الإغلاق اليدوي لاحقاً أو من Binance Demo/Mainnet."
+      closeFailedBody = "تعذّر إغلاق {symbol} الآن. المركز قد يبقى مفتوحاً؛ تحقق من الاتصال ثم جرّب الإغلاق اليدوي. رمز التشخيص: {code}"
+      closeAutoRetryStoppedLabel = "توقفت إعادة المحاولة التلقائية بعد الحد الأقصى. المركز ما زال ظاهراً ويمكنك الإغلاق يدوياً."
+      revokeOpenPositionWarning = "تنبيه: إذا كان لديك مركز مفتوح أو إغلاق معلّق، سيبقى على Binance ولن يستطيع التطبيق إدارته أو إغلاقه بعد حذف المفاتيح. سيتوقف التداول التلقائي فوراً. أعد إضافة المفاتيح أو أغلق المركز من Binance مباشرة."
+      revokeSuccessLabel = "تم حذف مفاتيح {env} من هذا الجهاز. البيئة الأخرى لم تتأثر."
+      revokeFailedLabel = "تعذّر حذف مفاتيح {env}. أعد المحاولة؛ لم تُحذف المفاتيح بعد."
+      emergencyProgressLabel = "إيقاف الطوارئ يعمل الآن: أُوقف التداول التلقائي، وجارٍ إلغاء الأوامر المعلقة وإغلاق كل المراكز في Testnet وMainnet…"
+      emergencyAllClosedLabel = "اكتمل إيقاف الطوارئ: التداول التلقائي موقوف، أُلغيت الأوامر المعلقة، وأُغلق {closed} مركز وتحقّقنا من الإغلاق على Binance."
+      emergencyPendingLabel = "إيقاف الطوارئ: التداول التلقائي موقوف وأُغلق {closed} مركز. ما زال {pending} مركزاً بانتظار تنفيذ أمر خروج آمن بسبب السيولة ({symbols})؛ لم يُغلق بعد. راقبه أو أغلقه يدوياً من Binance."
+      emergencyStillOpenLabel = "إيقاف الطوارئ: التداول التلقائي موقوف، لكن تعذّر إغلاق {failed} مركز ({symbols}). قد تبقى مفتوحة على Binance؛ أغلقها يدوياً من Binance Demo/Mainnet الآن."
+      emergencyNoKeysLabel = "إيقاف الطوارئ: التداول التلقائي موقوف، لكن لا توجد مفاتيح محفوظة على الجهاز لإغلاق المراكز. تحقق من Binance وأغلق أي مركز يدوياً."
     }
   } else {
     AppStrings(isArabic = false).apply {
@@ -1684,6 +1710,19 @@ private fun buildStrings(lang: String): AppStrings {
       revokeKeysLabel = "Revoke keys"
       revokeMainnetKeysConfirmTitle = "Revoke Mainnet keys?"
       revokeMainnetKeysConfirmBody = "Your Mainnet keys will be removed from this device only. Testnet/Demo keys are not affected."
+      closeLiquidityTitle = "{symbol} close pending — low liquidity"
+      closeLiquidityPendingBody = "Binance rejected the market close because the best available price is too far from the mark price (thin liquidity, code {code}). The app placed a safe reduce-only LIMIT exit at the allowed band edge; the position is not closed yet and will close when that order fills. You can also close it manually on Binance Demo/Mainnet."
+      closeLiquidityFailedBody = "Binance rejected the market close because the best available price is too far from the mark price (thin liquidity, code {code}). The position may still be open; retry manually later or close it on Binance Demo/Mainnet."
+      closeFailedBody = "Could not close {symbol} now. The position may still be open; check the connection and retry manually. Diagnostic code: {code}"
+      closeAutoRetryStoppedLabel = "Automatic close retries stopped after the maximum. The position remains visible and manual close is available."
+      revokeOpenPositionWarning = "Warning: if you have an open position or pending close, it will remain on Binance and the app will not be able to manage or close it after the keys are removed. Auto-trading stops immediately. Re-add the keys or close the position directly on Binance."
+      revokeSuccessLabel = "{env} keys were removed from this device. The other environment was not touched."
+      revokeFailedLabel = "Could not remove {env} keys. Please retry; the keys have not been removed yet."
+      emergencyProgressLabel = "Emergency stop running: auto-trading is off; cancelling pending orders and closing every Testnet and Mainnet position…"
+      emergencyAllClosedLabel = "Emergency stop complete: auto-trading is off, pending orders cancelled, and {closed} position(s) closed and verified flat on Binance."
+      emergencyPendingLabel = "Emergency stop: auto-trading is off and {closed} position(s) closed. {pending} position(s) still await a safe liquidity exit order ({symbols}); not closed yet. Monitor or close manually on Binance."
+      emergencyStillOpenLabel = "Emergency stop: auto-trading is off, but {failed} position(s) could not be closed ({symbols}). They may still be open on Binance; close them manually on Binance Demo/Mainnet now."
+      emergencyNoKeysLabel = "Emergency stop: auto-trading is off, but no device keys are saved to close positions. Check Binance and close any position manually."
     }
   }
 }

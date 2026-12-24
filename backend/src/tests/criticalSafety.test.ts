@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BinanceFuturesClient } from "../binanceClient";
+import { BinanceFuturesClient, ClosePendingError } from "../binanceClient";
 import {
   canUseGlobalWorkerCredentials,
   computeDailyPnlUsdt,
   deriveChildClientOrderId,
   evaluateGlobalExposure,
   DEFAULT_GLOBAL_EXPOSURE_LIMITS,
+  autoCloseRetryDelayMs,
+  isPercentPriceMarketReject,
   isSafeToRetryAmbiguousRequest,
+  percentPriceLimitClosePrice,
   isUidAllowedWhenAllowlistConfigured,
   resolveClientOrderId,
 } from "../criticalSafety";
@@ -284,4 +287,89 @@ test("C2: ambiguous Spot POST is re-sent only with the same client order id", as
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("PERCENT_PRICE close price is band-edge, tick-rounded, fail-closed", () => {
+  assert.equal(percentPriceLimitClosePrice("SELL", 0.203, 1.05, 0.95, 0.0001)?.toFixed(4), "0.1930");
+  assert.equal(percentPriceLimitClosePrice("BUY", 0.203, 1.05, 0.95, 0.0001)?.toFixed(4), "0.2130");
+  assert.equal(percentPriceLimitClosePrice("SELL", 0.203, 0, 0, 0.0001), null);
+  assert.equal(isPercentPriceMarketReject(new Error("Binance Futures API error (400/-4131): PERCENT_PRICE")), true);
+  assert.equal(autoCloseRetryDelayMs(1), 15_000);
+  assert.equal(autoCloseRetryDelayMs(2), 45_000);
+  assert.equal(autoCloseRetryDelayMs(3), null);
+});
+
+function percentPriceMockFetch(limitStatus: string, limitExecQty: string, posts: string[]): typeof fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/fapi/v1/time")) return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+    if (url.includes("/fapi/v1/positionSide/dual")) return new Response(JSON.stringify({ dualSidePosition: false }), { status: 200 });
+    if (url.includes("/fapi/v1/exchangeInfo")) {
+      return new Response(JSON.stringify({ symbols: [{
+        symbol: "INITUSDT", status: "TRADING", contractType: "PERPETUAL", marketTakeBound: "0.05",
+        filters: [
+          { filterType: "LOT_SIZE", stepSize: "1", minQty: "1", maxQty: "1000000" },
+          { filterType: "PRICE_FILTER", tickSize: "0.0001", minPrice: "0.0001" },
+          { filterType: "MIN_NOTIONAL", notional: "5" },
+          { filterType: "PERCENT_PRICE", multiplierUp: "1.05", multiplierDown: "0.95" },
+        ],
+      }] }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/premiumIndex")) return new Response(JSON.stringify({ symbol: "INITUSDT", markPrice: "0.2030" }), { status: 200 });
+    if (url.includes("/fapi/v2/account")) return new Response(JSON.stringify({ canTrade: true, totalWalletBalance: "100", availableBalance: "100", assets: [], positions: [] }), { status: 200 });
+    if (url.includes("/fapi/v2/positionRisk")) return new Response(JSON.stringify([]), { status: 200 });
+    if (url.includes("/fapi/v1/openOrders") || url.includes("/fapi/v1/openAlgoOrders")) return new Response(JSON.stringify([]), { status: 200 });
+    if (url.includes("/fapi/v1/order") && init?.method === "POST") {
+      const body = String(init.body || "");
+      posts.push(body);
+      if (body.includes("type=MARKET")) {
+        return new Response(JSON.stringify({ code: -4131, msg: "The counterparty's best price does not meet the PERCENT_PRICE filter limit." }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ orderId: 9300, status: limitStatus, executedQty: limitExecQty, avgPrice: "0.1930", price: "0.1930", cumQuote: "5.79" }), { status: 200 });
+    }
+    if (url.includes("/fapi/v1/order")) {
+      return new Response(JSON.stringify({ orderId: 9300, status: limitStatus, executedQty: limitExecQty, avgPrice: "0.1930", price: "0.1930", cumQuote: "5.79" }), { status: 200 });
+    }
+    return new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+}
+
+test("-4131 market close falls back to one reduce-only LIMIT GTC at band edge (pending, not closed)", async () => {
+  const originalFetch = globalThis.fetch;
+  const posts: string[] = [];
+  globalThis.fetch = percentPriceMockFetch("NEW", "0", posts);
+  try {
+    const client = new BinanceFuturesClient();
+    await assert.rejects(
+      () => client.placeFuturesOrder("k", "s", "TESTNET", {
+        symbol: "INITUSDT", side: "SELL", type: "MARKET", quantity: 30,
+        reduceOnly: true, positionSide: "LONG", skipBalanceCheck: true,
+        newClientOrderId: "NMCLS_test1", verifyFlatAfterClose: true,
+      }),
+      (err: unknown) => err instanceof ClosePendingError && /CLOSE_PENDING_PERCENT_PRICE/.test(err.message)
+    );
+    assert.equal(posts.length, 2);
+    assert.match(posts[1], /type=LIMIT/);
+    assert.match(posts[1], /price=0\.1930/);
+    assert.match(posts[1], /timeInForce=GTC/);
+    assert.match(posts[1], /reduceOnly=true/);
+    assert.match(posts[1], /newClientOrderId=NMCLS_test1_PP/);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("-4131 fallback LIMIT that fills returns filled close after flat verification", async () => {
+  const originalFetch = globalThis.fetch;
+  const posts: string[] = [];
+  globalThis.fetch = percentPriceMockFetch("FILLED", "30", posts);
+  try {
+    const client = new BinanceFuturesClient();
+    const placed = await client.placeFuturesOrder("k", "s", "TESTNET", {
+      symbol: "INITUSDT", side: "SELL", type: "MARKET", quantity: 30,
+      reduceOnly: true, positionSide: "LONG", skipBalanceCheck: true,
+      newClientOrderId: "NMCLS_test2", verifyFlatAfterClose: true,
+    });
+    assert.equal(placed.status, "FILLED");
+    assert.equal(placed.executedQty, 30);
+    assert.equal(posts.length, 2);
+  } finally { globalThis.fetch = originalFetch; }
 });

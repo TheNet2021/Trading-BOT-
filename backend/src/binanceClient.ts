@@ -5,13 +5,30 @@ import {
   globalExposureLimitsFromEnv,
   globalInFlightExposure,
   GlobalExposureLimits,
+  isPercentPriceMarketReject,
   isSafeToRetryAmbiguousRequest,
+  percentPriceLimitClosePrice,
   resolveClientOrderId,
 } from "./criticalSafety";
 import { maskApiKey, signBinanceQuery } from "./cryptoWeb";
 import { fetchWithTimeout } from "./rateLimit";
 import { OHLCVCandle } from "./technicalAnalysis";
 import { BinanceEnvironment, BinanceSpotAccount, BinanceSpotOrderResult, WorkerEnv } from "./types";
+
+/** A reduce-only exit is resting on Binance; the position is NOT closed yet. */
+export class ClosePendingError extends Error {
+  readonly code = "CLOSE_PENDING_PERCENT_PRICE";
+  constructor(
+    readonly symbol: string,
+    readonly orderId: string,
+    readonly limitPrice: number,
+    readonly executedQty: number,
+    message: string
+  ) {
+    super(message);
+    this.name = "ClosePendingError";
+  }
+}
 
 export interface BinanceBalance {
   asset: string;
@@ -59,6 +76,8 @@ export interface BinanceOpenOrderDto {
   origQty: number;
   executedQty: number;
   time: number;
+  clientOrderId?: string;
+  reduceOnly?: boolean;
 }
 
 export interface BinanceAccountTradeDto {
@@ -88,6 +107,9 @@ export interface SymbolFilters {
   minPrice: number;
   maxPrice: number;
   minNotional: number;
+  multiplierUp: number;
+  multiplierDown: number;
+  marketTakeBound: number;
 }
 
 export interface ApiRestrictionCheck {
@@ -1116,6 +1138,7 @@ export class BinanceFuturesClient {
         baseAsset?: string;
         quoteAsset?: string;
         contractType?: string;
+        marketTakeBound?: string;
         filters: Array<Record<string, string>>;
       }>;
     };
@@ -1128,6 +1151,7 @@ export class BinanceFuturesClient {
       const notional =
         sym.filters.find((f) => f.filterType === "MIN_NOTIONAL") ||
         sym.filters.find((f) => f.filterType === "NOTIONAL");
+      const percentPrice = sym.filters.find((f) => f.filterType === "PERCENT_PRICE");
       result.set(cleanSym, {
         symbol: cleanSym,
         status: sym.status || "TRADING",
@@ -1141,6 +1165,9 @@ export class BinanceFuturesClient {
         minPrice: Number(price?.minPrice || "0.0001"),
         maxPrice: Number(price?.maxPrice || "100000000"),
         minNotional: Number(notional?.notional || notional?.minNotional || "5"),
+        multiplierUp: Number(percentPrice?.multiplierUp || 0),
+        multiplierDown: Number(percentPrice?.multiplierDown || 0),
+        marketTakeBound: Number(sym.marketTakeBound || 0),
       });
     }
     if (result.size >= 10) {
@@ -1718,6 +1745,8 @@ export class BinanceFuturesClient {
         origQty: Number(o.origQty || 0),
         executedQty: Number(o.executedQty || 0),
         time: Number(o.time || 0),
+        clientOrderId: String(o.clientOrderId || ""),
+        reduceOnly: String(o.reduceOnly || "").toLowerCase() === "true",
       });
     }
 
@@ -1740,6 +1769,8 @@ export class BinanceFuturesClient {
         origQty: Number(o.quantity ?? o.origQty ?? 0),
         executedQty: Number(o.executedQty || 0),
         time: Number(o.createTime ?? o.updateTime ?? o.time ?? 0),
+        clientOrderId: String(o.clientAlgoId || o.clientOrderId || ""),
+        reduceOnly: String(o.reduceOnly || "").toLowerCase() === "true",
       });
     }
 
@@ -1889,6 +1920,79 @@ export class BinanceFuturesClient {
     throw lastErr || new Error(`${type} bracket rejected.`);
   }
 
+
+  private async percentPriceCloseFallback(
+    apiKey: string,
+    apiSecret: string,
+    env: BinanceEnvironment,
+    opts: {
+      symbol: string; side: "BUY" | "SELL"; quantity: number; leverage?: number;
+      noLeverageMode?: boolean; marginType?: "ISOLATED" | "CROSSED";
+      positionSide?: "LONG" | "SHORT"; verifyFlatAfterClose?: boolean;
+    },
+    cleanSym: string,
+    roundedQty: number,
+    resolvedPositionSide: "LONG" | "SHORT",
+    parentClientOrderId: string,
+    original: unknown
+  ): Promise<BinanceOrderResult> {
+    const ppClientId = deriveChildClientOrderId(parentClientOrderId, "PP");
+    const existing = (await this.getFuturesOpenOrders(apiKey, apiSecret, env, cleanSym).catch(() => []))
+      .find((o) =>
+        o.clientOrderId === ppClientId ||
+        (o.type === "LIMIT" && o.side === opts.side &&
+          (o.reduceOnly || o.positionSide === resolvedPositionSide) &&
+          (o.clientOrderId || "").endsWith("_PP"))
+      );
+    if (existing) {
+      throw new ClosePendingError(cleanSym, existing.orderId, existing.price, existing.executedQty,
+        `CLOSE_PENDING_PERCENT_PRICE (-4131): ${cleanSym} exit LIMIT ${existing.orderId} ` +
+        `is already resting at ${existing.price}; position is not closed yet.`);
+    }
+    const freshMap = await this.getAllFuturesSymbolFiltersMap(env, true);
+    const fresh = freshMap.get(cleanSym);
+    const freshMark = await this.getFuturesMarkPrice(cleanSym, env).catch(() => 0);
+    const limitPrice = fresh
+      ? percentPriceLimitClosePrice(opts.side, freshMark, fresh.multiplierUp, fresh.multiplierDown, fresh.tickSize)
+      : null;
+    if (!fresh || limitPrice === null) {
+      throw new BinanceApiError({
+        message: `CLOSE_FAILED_PERCENT_PRICE (-4131): ${cleanSym} market close rejected and ` +
+          `PERCENT_PRICE filters/mark unavailable (mark=${freshMark} up=${fresh?.multiplierUp} ` +
+          `down=${fresh?.multiplierDown} marketTakeBound=${fresh?.marketTakeBound}). ` +
+          `Position may still be open. Original: ${original instanceof Error ? original.message : String(original)}`,
+        component: "BINANCE_ORDER_ENGINE", httpStatus: 400, binanceCode: -4131,
+      });
+    }
+    let placed: BinanceOrderResult;
+    try {
+      placed = await this.placeFuturesOrder(apiKey, apiSecret, env, {
+        symbol: cleanSym, side: opts.side, type: "LIMIT", quantity: roundedQty,
+        price: limitPrice, leverage: opts.leverage, noLeverageMode: opts.noLeverageMode,
+        marginType: opts.marginType, reduceOnly: true, positionSide: resolvedPositionSide,
+        skipBalanceCheck: true, newClientOrderId: ppClientId,
+        verifyFlatAfterClose: opts.verifyFlatAfterClose,
+      });
+    } catch (err) {
+      if (BinanceFuturesClient.isDuplicateClientOrderIdError(err)) {
+        const dup = (await this.getFuturesOpenOrders(apiKey, apiSecret, env, cleanSym).catch(() => []))
+          .find((o) => o.clientOrderId === ppClientId);
+        if (dup) {
+          throw new ClosePendingError(cleanSym, dup.orderId, dup.price, dup.executedQty,
+            `CLOSE_PENDING_PERCENT_PRICE (-4131): ${cleanSym} exit LIMIT ${dup.orderId} ` +
+            `is resting at ${dup.price}; position is not closed yet.`);
+        }
+      }
+      throw err;
+    }
+    if (placed.status === "FILLED" && placed.executedQty > 0) return placed;
+    throw new ClosePendingError(cleanSym, placed.orderId, limitPrice, placed.executedQty,
+      `CLOSE_PENDING_PERCENT_PRICE (-4131): ${cleanSym} market close was rejected because the ` +
+      `available book price is too far from mark ${freshMark}; a reduce-only LIMIT exit ` +
+      `${placed.orderId} is resting at ${limitPrice} (executed ${placed.executedQty}/${roundedQty}). ` +
+      `Position is not closed yet.`);
+  }
+
   async placeFuturesOrder(
     apiKey: string,
     apiSecret: string,
@@ -1913,6 +2017,7 @@ export class BinanceFuturesClient {
       clientOrderSeed?: string;
       /** Autonomous entries: refuse to enter without a valid stop-loss. */
       requireStopLoss?: boolean;
+      verifyFlatAfterClose?: boolean;
     }
   ): Promise<BinanceOrderResult> {
     const cleanSym = opts.symbol.toUpperCase();
@@ -2179,7 +2284,12 @@ export class BinanceFuturesClient {
         buildSubmissionParams(submittedViaAlgo)
       )) as typeof res;
     } catch (err) {
-      if (isConditionalOrder && !submittedViaAlgo && BinanceFuturesClient.isAlgoOrderEndpointRequired(err)) {
+      if (opts.reduceOnly && mappedType === "MARKET" && isPercentPriceMarketReject(err)) {
+        return this.percentPriceCloseFallback(
+          apiKey, apiSecret, env, opts, cleanSym, roundedQty,
+          resolvedPositionSide, entryClientOrderId, err
+        );
+      } else if (isConditionalOrder && !submittedViaAlgo && BinanceFuturesClient.isAlgoOrderEndpointRequired(err)) {
         submittedViaAlgo = true;
         this.algoOrderEndpointPreferred.set(env, true);
         res = (await this.signedRequestAcrossHosts(
@@ -2265,6 +2375,12 @@ export class BinanceFuturesClient {
       }
     }
 
+    if (opts.reduceOnly && executedQty > 0 && executedQty < roundedQty - filters.stepSize / 2 &&
+        (verifiedStatus === "CANCELED" || verifiedStatus === "EXPIRED" || verifiedStatus === "REJECTED")) {
+      throw new ClosePendingError(cleanSym, orderIdStr, avgFillPrice, executedQty,
+        `CLOSE_PENDING_PARTIAL: ${cleanSym} close order ${orderIdStr} was ${verifiedStatus} after ` +
+        `executing ${executedQty}/${roundedQty}; the remainder may still be open.`);
+    }
     if (mappedType === "MARKET" && (executedQty <= 0 || verifiedStatus === "CANCELED" || verifiedStatus === "EXPIRED" || verifiedStatus === "REJECTED")) {
       throw new BinanceApiError({
         message: `Binance MARKET order ${orderIdStr} was not filled (status=${verifiedStatus}, executedQty=${executedQty}).`,
@@ -2275,6 +2391,28 @@ export class BinanceFuturesClient {
 
     if (cumQuote <= 0 && executedQty > 0 && avgFillPrice > 0) {
       cumQuote = executedQty * avgFillPrice;
+    }
+
+    if (opts.reduceOnly && opts.verifyFlatAfterClose && executedQty > 0 && verifiedStatus === "FILLED") {
+      let risk: BinanceFuturesPositionDto[];
+      try {
+        risk = await this.getFuturesPositionRisk(apiKey, apiSecret, env, cleanSym);
+      } catch (err) {
+        throw new ClosePendingError(cleanSym, orderIdStr, avgFillPrice, executedQty,
+          `CLOSE_PENDING_VERIFY: ${cleanSym} close order ${orderIdStr} filled but live position ` +
+          `could not be verified flat (${err instanceof Error ? err.message : "error"}).`);
+      }
+      const remaining = risk
+        .filter((pos) => Math.abs(pos.positionAmt) > filters.stepSize / 2 &&
+          (!dualSidePosition || pos.positionSide.toUpperCase() === resolvedPositionSide) &&
+          ((resolvedPositionSide === "LONG" && pos.positionAmt > 0) ||
+            (resolvedPositionSide === "SHORT" && pos.positionAmt < 0) || dualSidePosition))
+        .reduce((sum, pos) => sum + Math.abs(pos.positionAmt), 0);
+      if (remaining > filters.stepSize / 2) {
+        throw new ClosePendingError(cleanSym, orderIdStr, avgFillPrice, executedQty,
+          `CLOSE_PENDING_PARTIAL: ${cleanSym} close order ${orderIdStr} filled ${executedQty} but ` +
+          `${remaining} remains open on Binance; position is not fully closed.`);
+      }
     }
 
     // Step 10: Confirm resulting position via GET /fapi/v2/positionRisk (for new entries)
@@ -2413,6 +2551,7 @@ export class BinanceFuturesClient {
           positionSide: resolvedPositionSide,
           skipBalanceCheck: true,
           newClientOrderId: deriveChildClientOrderId(entryClientOrderId, "EMG"),
+          verifyFlatAfterClose: true,
         });
         throw new BinanceApiError({
           message: `CRITICAL: stop-loss bracket failed after ${cleanSym} entry (${warnings.join("; ") || "SL not placed"}); position emergency-closed reduce-only (order ${emergency.orderId}).`,

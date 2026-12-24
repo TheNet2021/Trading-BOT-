@@ -324,7 +324,7 @@ class MicroGrowthViewModel(
           )
         }
         notificationDispatcher.postGenericNotification(
-          idKey = "mg_scan_err_${System.currentTimeMillis() / 60_000L}",
+          idKey = "mg_scan_err_${MicroGrowthAnalysisEngine.utcDayKey(System.currentTimeMillis())}_${(e.message ?: "scan").hashCode()}",
           title = "Micro Growth • Scanner Error",
           body = e.message ?: "Market scan failed.",
           notificationsEnabled = _uiState.value.state.config.notificationsEnabled,
@@ -417,7 +417,7 @@ class MicroGrowthViewModel(
         val errMsg = res.exceptionOrNull()?.message ?: "Failed to close position."
         _uiState.update { it.copy(isClosingPosition = false, bannerMessage = errMsg) }
         notificationDispatcher.postGenericNotification(
-          idKey = "mg_close_err_${System.currentTimeMillis()}",
+          idKey = "mg_close_err_${pos.id}_${errMsg.hashCode()}",
           title = "Micro Growth • Close Error (${pos.symbol})",
           body = errMsg,
           notificationsEnabled = _uiState.value.state.config.notificationsEnabled,

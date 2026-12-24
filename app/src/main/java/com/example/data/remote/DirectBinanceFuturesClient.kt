@@ -28,6 +28,15 @@ import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+/** A reduce-only exit is resting on Binance; the position is NOT closed yet. */
+class ClosePendingException(
+  val symbol: String,
+  val orderId: String,
+  val limitPrice: Double,
+  val executedQty: Double,
+  message: String
+) : IllegalStateException(message)
+
 class DirectBinanceFuturesClient {
 
   data class PublicSymbolFilterSummary(
@@ -49,7 +58,10 @@ class DirectBinanceFuturesClient {
     val maxQty: Double,
     val tickSize: Double,
     val minNotional: Double,
-    val cachedAtMs: Long
+    val cachedAtMs: Long,
+    val multiplierUp: Double = 0.0,
+    val multiplierDown: Double = 0.0,
+    val marketTakeBound: Double = 0.0
   )
 
   private data class CachedMode(val enabled: Boolean, val cachedAtMs: Long)
@@ -921,6 +933,9 @@ class DirectBinanceFuturesClient {
       var maxQty = 1_000_000.0
       var tickSize = 0.01
       var minNotional = 5.0
+      var multiplierUp = 0.0
+      var multiplierDown = 0.0
+      val marketTakeBound = s.optString("marketTakeBound", "0").toDoubleOrNull() ?: 0.0
       val filters = s.optJSONArray("filters") ?: JSONArray()
       for (j in 0 until filters.length()) {
         val f = filters.optJSONObject(j) ?: continue
@@ -933,12 +948,16 @@ class DirectBinanceFuturesClient {
           "PRICE_FILTER" -> {
             tickSize = f.optString("tickSize", "0.01").toDoubleOrNull() ?: 0.01
           }
+          "PERCENT_PRICE" -> {
+            multiplierUp = f.optString("multiplierUp", "0").toDoubleOrNull() ?: 0.0
+            multiplierDown = f.optString("multiplierDown", "0").toDoubleOrNull() ?: 0.0
+          }
           "MIN_NOTIONAL", "NOTIONAL" -> {
             minNotional = f.optString("notional", f.optString("minNotional", "5")).toDoubleOrNull() ?: 5.0
           }
         }
       }
-      val entry = SymbolFilters(sym, stepSize, minQty, maxQty, tickSize, minNotional, now)
+      val entry = SymbolFilters(sym, stepSize, minQty, maxQty, tickSize, minNotional, now, multiplierUp, multiplierDown, marketTakeBound)
       symbolFilterCache["${normEnv}_$sym"] = entry
       parsed[sym] = PublicSymbolFilterSummary(
         symbol = sym,
@@ -958,13 +977,13 @@ class DirectBinanceFuturesClient {
     return parsed
   }
 
-  private suspend fun getSymbolFilters(symbol: String, env: String): SymbolFilters {
+  private suspend fun getSymbolFilters(symbol: String, env: String, forceRefresh: Boolean = false): SymbolFilters {
     val normEnv = normalizeEnv(env)
     val cleanSym = symbol.uppercase()
     val cacheKey = "${normEnv}_$cleanSym"
     val now = System.currentTimeMillis()
     val cached = symbolFilterCache[cacheKey]
-    if (cached != null && now - cached.cachedAtMs < 600_000L) {
+    if (!forceRefresh && cached != null && now - cached.cachedAtMs < 600_000L) {
       return cached
     }
     getAllSymbolFilters(normEnv, forceRefresh = true)
@@ -1108,6 +1127,91 @@ class DirectBinanceFuturesClient {
         "Binance Futures (-2021): $type trigger $stopPrice would immediately trigger ($rel markPrice $markPrice)."
       )
     }
+  }
+
+
+  /**
+   * -4131 fallback: MARKET was definitively rejected because the best
+   * counterparty price is outside PERCENT_PRICE. Place ONE deterministic
+   * reduce-only LIMIT GTC at the most aggressive legal band-edge price.
+   * It fills immediately if the book is back inside the band; otherwise it
+   * rests and ClosePendingException is thrown — never a false "closed".
+   */
+  private suspend fun percentPriceCloseFallback(
+    apiKey: String,
+    apiSecret: String,
+    env: String,
+    req: BinanceSpotOrderRequest,
+    cleanSym: String,
+    cleanSide: String,
+    roundedQty: Double,
+    inferredPosSide: String,
+    parentClientOrderId: String,
+    original: Exception
+  ): PlaceBinanceOrderResponse {
+    val ppClientId = OrderSafetyPolicy.deriveChildClientOrderId(parentClientOrderId, "PP")
+    val existing = runCatching { getOpenOrders(apiKey, apiSecret, env, cleanSym) }
+      .getOrDefault(emptyList())
+      .firstOrNull { o ->
+        o.clientOrderId == ppClientId ||
+          (o.type.equals("LIMIT", true) && o.side.equals(cleanSide, true) &&
+            (o.reduceOnly || o.positionSide.equals(inferredPosSide, true)) &&
+            o.clientOrderId.endsWith("-PP"))
+      }
+    if (existing != null) {
+      throw ClosePendingException(
+        cleanSym, existing.orderId, existing.price, existing.executedQty,
+        "CLOSE_PENDING_PERCENT_PRICE (-4131): $cleanSym exit LIMIT ${existing.orderId} " +
+          "is already resting at ${existing.price}; position is not closed yet."
+      )
+    }
+    val freshFilters = getSymbolFilters(cleanSym, env, forceRefresh = true)
+    val freshMark = getFuturesMarkPrice(cleanSym, env)
+    val limitPrice = OrderSafetyPolicy.percentPriceLimitClosePrice(
+      cleanSide, freshMark, freshFilters.multiplierUp, freshFilters.multiplierDown, freshFilters.tickSize
+    ) ?: throw IllegalStateException(
+      "CLOSE_FAILED_PERCENT_PRICE (-4131): $cleanSym market close rejected and PERCENT_PRICE " +
+        "filters/mark are unavailable (mark=$freshMark up=${freshFilters.multiplierUp} " +
+        "down=${freshFilters.multiplierDown} marketTakeBound=${freshFilters.marketTakeBound}). " +
+        "Position may still be open. Original: ${original.message}",
+      original
+    )
+    val placed = try {
+      placeFuturesOrder(
+        apiKey, apiSecret, env,
+        req.copy(
+          type = "LIMIT",
+          quantity = roundedQty,
+          price = limitPrice,
+          reduceOnly = true,
+          clientOrderId = ppClientId
+        )
+      )
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      if (isDuplicateClientOrderIdError(e.message.orEmpty())) {
+        val dup = runCatching { getOpenOrders(apiKey, apiSecret, env, cleanSym) }
+          .getOrDefault(emptyList()).firstOrNull { it.clientOrderId == ppClientId }
+        if (dup != null) {
+          throw ClosePendingException(
+            cleanSym, dup.orderId, dup.price, dup.executedQty,
+            "CLOSE_PENDING_PERCENT_PRICE (-4131): $cleanSym exit LIMIT ${dup.orderId} " +
+              "is resting at ${dup.price}; position is not closed yet."
+          )
+        }
+      }
+      throw e
+    }
+    val ord = placed.order
+    if (ord.status.equals("FILLED", true) && ord.executedQty > 0.0) return placed
+    throw ClosePendingException(
+      cleanSym, ord.orderId, limitPrice, ord.executedQty,
+      "CLOSE_PENDING_PERCENT_PRICE (-4131): $cleanSym market close was rejected because the " +
+        "available book price is too far from mark $freshMark; a reduce-only LIMIT exit " +
+        "${ord.orderId} is resting at $limitPrice (executed ${ord.executedQty}/$roundedQty). " +
+        "Position is not closed yet."
+    )
   }
 
   /**
@@ -1286,7 +1390,12 @@ class DirectBinanceFuturesClient {
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      if (isConditionalOrder && !submittedViaAlgo && isAlgoOrderUnsupportedError(e.message.orEmpty())) {
+      if (req.reduceOnly && mappedType == "MARKET" && OrderSafetyPolicy.isPercentPriceMarketReject(e)) {
+        return percentPriceCloseFallback(
+          apiKey, apiSecret, normEnv, req, cleanSym, cleanSide, roundedQty,
+          inferredPosSide, clientOrderId, e
+        )
+      } else if (isConditionalOrder && !submittedViaAlgo && isAlgoOrderUnsupportedError(e.message.orEmpty())) {
         // -4120 is a definitive pre-execution rejection; resubmitting via the
         // Algo endpoint with the SAME clientOrderId cannot duplicate (C2).
         submittedViaAlgo = true
@@ -1355,6 +1464,13 @@ class DirectBinanceFuturesClient {
       }
     }
     if (status in setOf("CANCELED", "REJECTED", "EXPIRED")) {
+      if (req.reduceOnly && execQty > 0.0 && execQty < roundedQty - filters.stepSize / 2.0) {
+        throw ClosePendingException(
+          cleanSym, orderId, verifiedOrder.optString("avgPrice", "0").toDoubleOrNull() ?: 0.0, execQty,
+          "CLOSE_PENDING_PARTIAL: $cleanSym close order $orderId was $status after " +
+            "executing $execQty/$roundedQty; the remainder may still be open."
+        )
+      }
       throw IllegalStateException("Binance Futures order $orderId was $status and did not fill.")
     }
     if (mappedType == "MARKET" && execQty <= 0.0) {
@@ -1369,6 +1485,30 @@ class DirectBinanceFuturesClient {
 
     // Step 10: Confirm open position on /fapi/v2/positionRisk
     var positionConfirmed = req.reduceOnly
+    if (req.reduceOnly && req.verifyFlatAfterClose && execQty > 0.0 && status == "FILLED") {
+      val riskList = runCatching { getFuturesPositionRisk(apiKey, apiSecret, normEnv, cleanSym) }
+        .getOrElse {
+          throw ClosePendingException(
+            cleanSym, orderId, avgPx, execQty,
+            "CLOSE_PENDING_VERIFY: $cleanSym close order $orderId filled but live position " +
+              "could not be verified flat (${it.message}); sync before declaring success."
+          )
+        }
+      val remaining = riskList.filter {
+        abs(it.positionAmt) > filters.stepSize / 2.0 &&
+          (!dualSidePosition || it.positionSide.equals(inferredPosSide, true)) &&
+          ((inferredPosSide == "LONG" && it.positionAmt > 0.0) ||
+            (inferredPosSide == "SHORT" && it.positionAmt < 0.0) || dualSidePosition)
+      }.sumOf { abs(it.positionAmt) }
+      if (remaining > filters.stepSize / 2.0) {
+        throw ClosePendingException(
+          cleanSym, orderId, avgPx, execQty,
+          "CLOSE_PENDING_PARTIAL: $cleanSym close order $orderId filled $execQty but " +
+            "$remaining remains open on Binance; position is not fully closed."
+        )
+      }
+      positionConfirmed = true
+    }
     if (!req.reduceOnly && execQty > 0.0) {
       val riskList = runCatching { getFuturesPositionRisk(apiKey, apiSecret, normEnv, cleanSym) }.getOrDefault(emptyList())
       positionConfirmed = riskList.any { abs(it.positionAmt) > 0.0 && (!dualSidePosition || it.positionSide.equals(inferredPosSide, true)) }
@@ -1488,6 +1628,7 @@ class DirectBinanceFuturesClient {
               leverage = effectiveLev,
               marginType = effectiveMargin,
               reduceOnly = true,
+              verifyFlatAfterClose = true,
               clientOrderId = OrderSafetyPolicy.deriveChildClientOrderId(clientOrderId, "EMG")
             )
           ).order.orderId
@@ -2252,7 +2393,9 @@ class DirectBinanceFuturesClient {
       createTime: Long,
       updateTime: Long,
       isAlgo: Boolean,
-      clientOrderId: String = ""
+      clientOrderId: String = "",
+      positionSide: String = "",
+      reduceOnly: Boolean = false
     ): BinanceOpenOrderDto {
       val id = if (isAlgo) algoId.ifBlank { orderId } else orderId.ifBlank { algoId }
       val resolvedType = if (isAlgo) {
@@ -2295,7 +2438,9 @@ class DirectBinanceFuturesClient {
         origQty = resolvedQty,
         executedQty = executedQty.toDoubleOrNull() ?: 0.0,
         time = resolvedTime,
-        clientOrderId = clientOrderId
+        clientOrderId = clientOrderId,
+        positionSide = positionSide,
+        reduceOnly = reduceOnly
       )
     }
 
@@ -2320,7 +2465,9 @@ class DirectBinanceFuturesClient {
         createTime = o.optLong("createTime", 0L),
         updateTime = o.optLong("updateTime", 0L),
         isAlgo = isAlgo,
-        clientOrderId = o.optString("clientOrderId", "").ifBlank { o.optString("clientAlgoId", "") }
+        clientOrderId = o.optString("clientOrderId", "").ifBlank { o.optString("clientAlgoId", "") },
+        positionSide = o.optString("positionSide", ""),
+        reduceOnly = o.optBoolean("reduceOnly", false) || o.optString("reduceOnly", "").equals("true", true)
       )
     }
   }

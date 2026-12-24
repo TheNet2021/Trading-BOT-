@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.domain.stringsFor
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
@@ -49,6 +50,9 @@ import com.example.data.remote.BinanceSpotOrderRequest
 import com.example.data.remote.ConnectBinanceRequest
 import com.example.data.remote.DiagnosticCheckDto
 import com.example.data.remote.DirectBinanceFuturesClient
+import com.example.data.remote.DirectTradingHalt
+import com.example.data.remote.ClosePendingException
+import com.example.data.remote.BinanceEnvironment
 import com.example.data.remote.EngineConfigSyncDto
 import com.example.data.remote.NemotradeBackendApi
 import com.example.data.remote.NetworkFactory
@@ -3773,11 +3777,22 @@ class TradingViewModel(
    * The other environment's encrypted slot is never touched.
    */
   fun disconnectBinance(env: String) = viewModelScope.launch {
-    _isBusy.value = true
+    // Local key removal must never be trapped by a busy flag or an open
+    // position: the dialog already warned that any open position stays on
+    // Binance unmanaged. Deletion is synchronous and verified in the vault.
+    val strings = stringsFor(languageState.value)
     try {
       val parsed = com.example.data.remote.BinanceEnvironment.requireStrict(env)
-      secureBinanceVault?.clearCredentials(currentUserId, parsed)
+      if (parsed == com.example.data.remote.BinanceEnvironment.MAINNET) {
+        activeCycleJob?.cancel()
+        activeCycleJob = null
+      }
+      val deleted = secureBinanceVault?.clearCredentials(currentUserId, parsed) ?: false
       refreshSavedBinanceKeyMasks()
+      if (!deleted) {
+        _actionBanner.value = strings.revokeFailedLabel.replace("{env}", parsed.name)
+        return@launch
+      }
       val cur = _workerBinanceStatus.value
         ?: (binanceStatusState.value as? UiState.Success)?.data
       if (cur != null && cur.environment.equals(parsed.name, ignoreCase = true)) {
@@ -3791,16 +3806,19 @@ class TradingViewModel(
           spotPermissionVerified = false,
           futuresPermissionVerified = false,
           withdrawalsDisabledVerified = true,
-          lastSyncMessage = "${parsed.name} keys revoked from this device."
+          lastSyncMessage = strings.revokeSuccessLabel.replace("{env}", parsed.name)
         )
         _workerBinanceStatus.value = st
         if (LocalPinSession.isLocalUser(currentUserId)) {
           LocalPinTradingStore.updateBinanceStatus(st)
         }
       }
-      _actionBanner.value = "${parsed.name} keys revoked from this device. " +
-        "The other environment was not touched."
-    } catch (e: Exception) { _actionBanner.value = formatNetworkThrowable(e) } finally { _isBusy.value = false }
+      _actionBanner.value = strings.revokeSuccessLabel.replace("{env}", parsed.name) +
+        " " + strings.revokeOpenPositionWarning
+    } catch (e: Exception) {
+      _actionBanner.value = strings.revokeFailedLabel.replace("{env}", env.uppercase()) +
+        " (${formatNetworkThrowable(e)})"
+    }
   }
 
   fun startAiEngine() = viewModelScope.launch {
@@ -3972,22 +3990,16 @@ class TradingViewModel(
   }
 
   fun stopAiEngine(emergency: Boolean = false) = viewModelScope.launch {
+    val strings = stringsFor(languageState.value)
     _isBusy.value = true
+    // Immediate visible progress; never a silent no-op.
+    if (emergency) _actionBanner.value = strings.emergencyProgressLabel
     try {
       activeCycleJob?.cancel()
       activeCycleJob = null
       val cfg = (tradingConfigState.value as? UiState.Success)?.data ?: TradingConfig(userId = currentUserId)
       val eng = (engineState.value as? UiState.Success)?.data ?: EngineState(userId = currentUserId)
       val openPos = ((positionsState.value as? UiState.Success)?.data ?: emptyList()).filter { it.status == "OPEN" }
-      val api = NetworkFactory.createBackendApi(currentBackendUrl())
-      val workerMsg = if (api != null) {
-        withTimeoutOrNull(8_000L) {
-          runCatching {
-            val (b, ac) = authTokens()
-            (if (emergency) api.emergencyStop(b, ac) else api.stopEngine(b, ac)).message
-          }.getOrNull()
-        }
-      } else null
 
       var realized = 0.0; var remOpen = openPos.size.toLong(); var remUsed = eng.allocatedUsedUsdt
       if (emergency || cfg.stopSafetyPolicy == "CLOSE_ALL_MARKET") {
@@ -4002,128 +4014,171 @@ class TradingViewModel(
               remUsed = max(0.0, remUsed - p.effectiveMarginUsdt())
               remOpen = max(0L, remOpen - 1L)
               orderCoordinator.notifyTradeClosed(
-                position = p,
-                exitPrice = exitPx,
-                netPnlUsdt = pnl,
-                closingReason = closeReason
+                position = p, exitPrice = exitPx, netPnlUsdt = pnl, closingReason = closeReason
               )
             }
         }
       }
-      // H11: an emergency stop must not merely flip local/Worker status while
-      // LIVE Direct positions stay open. When a matching device key exists,
-      // cancel open Futures orders and reduce-only close every live position
-      // directly, and report any failure instead of claiming success.
-      // (Spot holdings are not auto-sold: their cost basis/ownership is not
-      // tracked here, so they are flagged for manual reconciliation.)
-      var directEmergencyNote = ""
-      if (emergency && cfg.tradingMode != "PAPER") {
-        val localCreds = localCredsOrNull()
-        if (localCreds != null && OrderSafetyPolicy.environmentMatches(cfg.tradingMode, localCreds.environment)) {
-          val failures = mutableListOf<String>()
-          var closedCount = 0
+
+      var summary: String
+      if (emergency) {
+        // Sweep EVERY environment that has device keys, independent of the
+        // main engine mode selector. Previously PAPER mode skipped the close
+        // entirely and a Mainnet-preferring credential read mismatched a
+        // Testnet Quick position, so EMERGENCY STOP silently did nothing
+        // for the stuck INITUSDT Demo position.
+        DirectTradingHalt.trip("TESTNET", "Emergency stop pressed by user.")
+        DirectTradingHalt.trip("MAINNET", "Emergency stop pressed by user.")
+        val mainnetCreds = secureBinanceVault?.getCredentials(currentUserId, BinanceEnvironment.MAINNET)
+        val testnetCreds = secureBinanceVault?.getCredentials(currentUserId, BinanceEnvironment.TESTNET)
+        val envs = OrderSafetyPolicy.emergencyEnvironmentsToSweep(
+          hasMainnetKeys = mainnetCreds != null,
+          hasTestnetKeys = testnetCreds != null
+        )
+        var closedCount = 0
+        val pendingSymbols = mutableListOf<String>()
+        val failedSymbols = mutableListOf<String>()
+        var cancelledOrders = 0
+        for (envName in envs) {
+          val creds = if (envName == "TESTNET") testnetCreds!! else mainnetCreds!!
           try {
-            val liveAccount = directBinanceClient.getFuturesAccount(
-              localCreds.apiKey, localCreds.apiSecret, localCreds.environment
-            )
+            val liveAccount = directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, envName)
             val livePositions = liveAccount.positions.filter { abs(it.positionAmt) > 0.0 }
+            // Cancel pending orders first (entries/brackets), per symbol.
+            val openOrders = runCatching {
+              directBinanceClient.getOpenOrders(creds.apiKey, creds.apiSecret, envName)
+            }.getOrDefault(emptyList())
+            for (ord in openOrders) {
+              if (runCatching {
+                  directBinanceClient.cancelOrder(creds.apiKey, creds.apiSecret, envName, ord.symbol, ord.orderId)
+                }.isSuccess
+              ) cancelledOrders++
+            }
             for (pos in livePositions) {
-              runCatching {
-                directBinanceClient.getOpenOrders(
-                  localCreds.apiKey, localCreds.apiSecret, localCreds.environment, pos.symbol
-                ).forEach { ord ->
-                  runCatching {
-                    directBinanceClient.cancelOrder(
-                      localCreds.apiKey, localCreds.apiSecret, localCreds.environment, pos.symbol, ord.orderId
-                    )
-                  }
-                }
-              }
               try {
-                val emergencyRes = directBinanceClient.placeFuturesOrder(
-                  localCreds.apiKey, localCreds.apiSecret, localCreds.environment,
+                val res = directBinanceClient.placeFuturesOrder(
+                  creds.apiKey, creds.apiSecret, envName,
                   BinanceSpotOrderRequest(
                     symbol = pos.symbol,
-                    side = if (pos.positionSide.equals("SHORT", ignoreCase = true) || pos.positionAmt < 0.0) "BUY" else "SELL",
+                    side = if (pos.positionSide.equals("SHORT", true) || pos.positionAmt < 0.0) "BUY" else "SELL",
                     type = "MARKET",
                     quantity = abs(pos.positionAmt),
                     marketCategory = "FUTURES",
                     leverage = pos.leverage,
                     marginType = pos.marginType,
                     reduceOnly = true,
+                    verifyFlatAfterClose = true,
                     clientOrderId = OrderSafetyPolicy.resolveClientOrderId(
-                      null, "emergency-${pos.symbol}-${pos.positionSide}-${abs(pos.positionAmt)}", "NMEMG"
+                      null, "emergency-$envName-${pos.symbol}-${pos.positionSide}", "NMEMG"
                     )
                   )
                 )
                 closedCount++
-                val emergencyQty = abs(pos.positionAmt)
-                val emergencyExit = emergencyRes.order.avgFillPrice.takeIf { it > 0.0 }
+                recentlyClosedLiveKeys["${pos.symbol}_${pos.positionSide}"] = System.currentTimeMillis()
+                val exit = res.order.avgFillPrice.takeIf { it > 0.0 }
                   ?: pos.markPrice.takeIf { it > 0.0 } ?: pos.entryPrice
-                val emergencyFees = emergencyRes.order.commissionTotal.takeIf { it > 0.0 }
-                  ?: ((pos.entryPrice + emergencyExit) * emergencyQty * 0.0004)
-                val emergencyNet = pos.unrealizedProfit - emergencyFees
-                val emergencyMargin = pos.isolatedMargin.takeIf { it > 0.0 }
+                val qty = abs(pos.positionAmt)
+                val fees = res.order.commissionTotal.takeIf { it > 0.0 }
+                  ?: ((pos.entryPrice + exit) * qty * 0.0004)
+                val margin = pos.isolatedMargin.takeIf { it > 0.0 }
                   ?: (abs(pos.notional) / pos.leverage.coerceAtLeast(1))
-                recentlyClosedLiveKeys["${pos.symbol}_${pos.positionSide}"] =
-                  System.currentTimeMillis()
                 notificationDispatcher?.postTradeClosedNotification(
                   TradeCloseSummary(
-                    symbol = pos.symbol,
-                    positionSide = pos.positionSide,
-                    leverage = pos.leverage.coerceAtLeast(1),
-                    mode = cfg.tradingMode,
-                    entryPrice = pos.entryPrice,
-                    exitPrice = emergencyExit,
-                    quantity = emergencyQty,
-                    netPnlUsdt = emergencyNet,
-                    roePct = if (emergencyMargin > 0.0) {
-                      emergencyNet / emergencyMargin * 100.0
-                    } else 0.0,
-                    totalFeesUsdt = emergencyFees,
-                    durationMs = 1000L,
+                    symbol = pos.symbol, positionSide = pos.positionSide,
+                    leverage = pos.leverage.coerceAtLeast(1), mode = envName,
+                    entryPrice = pos.entryPrice, exitPrice = exit, quantity = qty,
+                    netPnlUsdt = pos.unrealizedProfit - fees,
+                    roePct = if (margin > 0.0) (pos.unrealizedProfit - fees) / margin * 100.0 else 0.0,
+                    totalFeesUsdt = fees, durationMs = 1000L,
                     closingReason = "Emergency Stop Market Exit",
-                    orderId = emergencyRes.order.orderId.takeIf { it.isNotBlank() }
+                    orderId = res.order.orderId.takeIf { it.isNotBlank() }
                   ),
                   notificationsEnabledState.value
                 )
+              } catch (e: ClosePendingException) {
+                // -4131 liquidity exit resting: explicitly pending, not closed.
+                pendingSymbols.add("$envName ${pos.symbol}")
               } catch (e: CancellationException) {
                 throw e
               } catch (e: Exception) {
-                failures.add("${pos.symbol} ${pos.positionSide}: ${e.message}")
+                failedSymbols.add("$envName ${pos.symbol} (${e.message})")
               }
-            }
-            directEmergencyNote = when {
-              livePositions.isEmpty() -> " No live Direct Futures positions were open."
-              failures.isEmpty() -> " Direct emergency close: $closedCount/${livePositions.size} Futures position(s) closed reduce-only."
-              else -> " Direct emergency close: $closedCount/${livePositions.size} closed; FAILURES (positions may still be open): ${failures.joinToString("; ")}"
             }
           } catch (e: CancellationException) {
             throw e
           } catch (e: Exception) {
-            directEmergencyNote = " Direct emergency close could not verify/close live Futures positions: ${e.message}. Check Binance immediately."
+            failedSymbols.add("$envName account check (${e.message})")
           }
-        } else if (localCreds != null) {
-          directEmergencyNote = " Device key environment (${localCreds.environment}) does not match mode ${cfg.tradingMode}; " +
-            "no direct emergency close was attempted. Check Binance immediately."
-        } else {
-          directEmergencyNote = " No device key for a direct emergency close; verify on Binance that the Worker closed all positions."
         }
+        // Worker emergency stop too, but it never blocks/replaces direct close.
+        val api = NetworkFactory.createBackendApi(currentBackendUrl())
+        val workerMsg = if (api != null) {
+          withTimeoutOrNull(8_000L) {
+            runCatching {
+              val (b, ac) = authTokens()
+              api.emergencyStop(b, ac).message
+            }.getOrNull()
+          }
+        } else null
+        val outcome = OrderSafetyPolicy.emergencyOutcome(
+          closedCount, pendingSymbols.size, failedSymbols.size, envs.size
+        )
+        val base = when (outcome) {
+          OrderSafetyPolicy.EmergencyOutcome.ALL_CLOSED ->
+            strings.emergencyAllClosedLabel.replace("{closed}", closedCount.toString())
+          OrderSafetyPolicy.EmergencyOutcome.PENDING_EXIT ->
+            strings.emergencyPendingLabel
+              .replace("{closed}", closedCount.toString())
+              .replace("{pending}", pendingSymbols.size.toString())
+              .replace("{symbols}", pendingSymbols.joinToString(", "))
+          OrderSafetyPolicy.EmergencyOutcome.STILL_OPEN ->
+            strings.emergencyStillOpenLabel
+              .replace("{failed}", failedSymbols.size.toString())
+              .replace("{symbols}", failedSymbols.joinToString(", "))
+          OrderSafetyPolicy.EmergencyOutcome.NO_KEYS -> strings.emergencyNoKeysLabel
+        }
+        summary = base + " Cancelled orders: $cancelledOrders." +
+          (workerMsg?.takeIf { it.isNotBlank() }?.let { " Worker: $it" } ?: "")
+        // Exactly one result notification (stable key; repeats update it).
+        notificationDispatcher?.postGenericNotification(
+          idKey = OrderSafetyPolicy.emergencyResultNotificationKey(
+            outcome, pendingSymbols + failedSymbols
+          ),
+          title = strings.emergencyStop,
+          body = summary,
+          notificationsEnabled = notificationsEnabledState.value,
+          highPriority = true,
+          destination = TradeNotificationDispatcher.DEST_HOME
+        )
+      } else {
+        val api = NetworkFactory.createBackendApi(currentBackendUrl())
+        val workerMsg = if (api != null) {
+          withTimeoutOrNull(8_000L) {
+            runCatching {
+              val (b, ac) = authTokens()
+              api.stopEngine(b, ac).message
+            }.getOrNull()
+          }
+        } else null
+        summary = workerMsg?.ifBlank { null } ?: "STOP AI (${cfg.stopSafetyPolicy})."
       }
       val status = if (emergency) "EMERGENCY_HALT" else "STOPPED"
-      val summary = (workerMsg?.ifBlank { null } ?: if (emergency) "EMERGENCY STOP triggered." else "STOP AI (${cfg.stopSafetyPolicy}).") + directEmergencyNote
       tradingRepo.updateEngineState(currentUserId, status, cfg.tradingMode, remUsed, eng.dailyPnlUsdt + realized, eng.totalRealizedPnlUsdt + realized, remOpen, eng.cycleCount, summary)
       emitLiveEvent(
         "STOPPED",
         if (emergency) "EMERGENCY STOP Activated" else "Autonomous Engine Stopped",
-        summary,
-        "",
-        !emergency
+        summary, "", !emergency
       )
       _actionBanner.value = summary
     } catch (e: CancellationException) {
       throw e
-    } catch (e: Exception) { _actionBanner.value = formatNetworkThrowable(e) } finally { _isBusy.value = false }
+    } catch (e: Exception) {
+      _actionBanner.value = if (emergency) {
+        strings.emergencyStillOpenLabel
+          .replace("{failed}", "?")
+          .replace("{symbols}", formatNetworkThrowable(e))
+      } else formatNetworkThrowable(e)
+    } finally { _isBusy.value = false }
   }
 
   fun analyzeMarketsNow() = viewModelScope.launch {

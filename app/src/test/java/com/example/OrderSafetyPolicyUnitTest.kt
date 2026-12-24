@@ -338,4 +338,83 @@ class OrderSafetyPolicyUnitTest {
     // Non-finite existing exposure fails closed.
     assertNotNull(OrderSafetyPolicy.exposureRejection(listOf(Double.NaN), 10.0))
   }
+
+  // --- PERCENT_PRICE close fallback / bounded retries / revoke ---
+
+  @Test
+  fun percentPriceClosePrice_sellIsInsideBandTickRounded() {
+    // INIT-like cheap symbol: mark 0.2030, down 0.95, tick 0.0001
+    val px = OrderSafetyPolicy.percentPriceLimitClosePrice("SELL", 0.2030, 1.05, 0.95, 0.0001)!!
+    assertTrue(px >= 0.2030 * 0.95)
+    assertEquals(0.1930, px, 1e-9) // ceil(0.19285)+1 tick
+  }
+
+  @Test
+  fun percentPriceClosePrice_buyIsInsideBandTickRounded() {
+    val px = OrderSafetyPolicy.percentPriceLimitClosePrice("BUY", 0.2030, 1.05, 0.95, 0.0001)!!
+    assertTrue(px <= 0.2030 * 1.05)
+    assertEquals(0.2130, px, 1e-9) // floor(0.21315)-1 tick
+  }
+
+  @Test
+  fun percentPriceClosePrice_missingFiltersFailClosed() {
+    assertNull(OrderSafetyPolicy.percentPriceLimitClosePrice("SELL", 0.2030, 0.0, 0.0, 0.0001))
+    assertNull(OrderSafetyPolicy.percentPriceLimitClosePrice("SELL", 0.0, 1.05, 0.95, 0.0001))
+    assertNull(OrderSafetyPolicy.percentPriceLimitClosePrice("HOLD", 1.0, 1.05, 0.95, 0.01))
+  }
+
+  @Test
+  fun percentPriceRejectDetection() {
+    assertTrue(OrderSafetyPolicy.isPercentPriceMarketRejectText(
+      "Binance Futures API error (400/-4131): The counterparty's best price does not meet the PERCENT_PRICE filter limit."))
+    assertTrue(OrderSafetyPolicy.isPercentPriceMarketRejectText("CLOSE_PENDING_PERCENT_PRICE (-4131)"))
+    assertFalse(OrderSafetyPolicy.isPercentPriceMarketRejectText("Binance error -2019 margin insufficient"))
+  }
+
+  @Test
+  fun autoCloseRetry_isBoundedWithBackoff() {
+    assertEquals(15_000L, OrderSafetyPolicy.autoCloseRetryDelayMs(1))
+    assertEquals(45_000L, OrderSafetyPolicy.autoCloseRetryDelayMs(2))
+    assertNull(OrderSafetyPolicy.autoCloseRetryDelayMs(3))
+    assertTrue(OrderSafetyPolicy.shouldAutoRetryClose(0, 1000L, 0L))
+    assertFalse(OrderSafetyPolicy.shouldAutoRetryClose(1, 1000L, 2000L))
+    assertFalse(OrderSafetyPolicy.shouldAutoRetryClose(3, Long.MAX_VALUE - 1, 0L))
+  }
+
+  @Test
+  fun closeFailureNotificationKey_isStableAcrossRetries() {
+    val a = OrderSafetyPolicy.closeFailureNotificationKey("quick", "TESTNET", "pos1", "error -4131 PERCENT_PRICE")
+    val b = OrderSafetyPolicy.closeFailureNotificationKey("quick", "TESTNET", "pos1", "CLOSE_PENDING_PERCENT_PRICE (-4131) resting")
+    assertEquals(a, b)
+    assertFalse(a.contains("1700000000"))
+  }
+
+  @Test
+  fun revoke_neverSilentlyBlockedByOpenPosition() {
+    assertEquals(OrderSafetyPolicy.RevokeDecision.DELETE, OrderSafetyPolicy.revokeDecision(false))
+    assertEquals(
+      OrderSafetyPolicy.RevokeDecision.DELETE_WITH_OPEN_POSITION_WARNING,
+      OrderSafetyPolicy.revokeDecision(true)
+    )
+  }
+
+  @Test
+  fun emergencyStop_sweepsEveryEnvironmentWithKeysRegardlessOfMode() {
+    assertEquals(listOf("TESTNET", "MAINNET"), OrderSafetyPolicy.emergencyEnvironmentsToSweep(true, true))
+    assertEquals(listOf("TESTNET"), OrderSafetyPolicy.emergencyEnvironmentsToSweep(false, true))
+    assertEquals(listOf("MAINNET"), OrderSafetyPolicy.emergencyEnvironmentsToSweep(true, false))
+    assertEquals(emptyList<String>(), OrderSafetyPolicy.emergencyEnvironmentsToSweep(false, false))
+  }
+
+  @Test
+  fun emergencyStop_outcomeNeverClaimsClosedWhenPendingOrFailed() {
+    assertEquals(OrderSafetyPolicy.EmergencyOutcome.ALL_CLOSED, OrderSafetyPolicy.emergencyOutcome(1, 0, 0, 1))
+    assertEquals(OrderSafetyPolicy.EmergencyOutcome.PENDING_EXIT, OrderSafetyPolicy.emergencyOutcome(0, 1, 0, 1))
+    assertEquals(OrderSafetyPolicy.EmergencyOutcome.STILL_OPEN, OrderSafetyPolicy.emergencyOutcome(1, 1, 1, 2))
+    assertEquals(OrderSafetyPolicy.EmergencyOutcome.NO_KEYS, OrderSafetyPolicy.emergencyOutcome(0, 0, 0, 0))
+    assertEquals(
+      OrderSafetyPolicy.emergencyResultNotificationKey(OrderSafetyPolicy.EmergencyOutcome.PENDING_EXIT, listOf("INITUSDT")),
+      OrderSafetyPolicy.emergencyResultNotificationKey(OrderSafetyPolicy.EmergencyOutcome.PENDING_EXIT, listOf("initusdt"))
+    )
+  }
 }

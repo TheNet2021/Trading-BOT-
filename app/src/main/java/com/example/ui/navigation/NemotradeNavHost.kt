@@ -774,7 +774,7 @@ private fun AuthenticatedAppShell(
                             vm.startAiEngine()
                           },
                           onStopAi = { vm.stopAiEngine(false) },
-                          onEmergencyStop = { vm.stopAiEngine(true) },
+                          onEmergencyStop = { quickVm.emergencyStopAutoOnly(); vm.stopAiEngine(true) },
                           onSelectMode = { mode -> vm.updateTradingConfig(tradingConfig.copy(tradingMode = mode)) },
                           onSelectLeverage = { lev -> vm.setFuturesLeverage(selectedSymbol, lev, tradingConfig.futuresMarginType) },
                           onToggleNoLeverageMode = { enabled -> vm.setNoLeverageMode(enabled) },

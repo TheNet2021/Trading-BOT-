@@ -3,6 +3,8 @@ package com.example.modules.quicktrading
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.remote.BinanceEnvironment
+import com.example.data.remote.OrderSafetyPolicy
+import com.example.domain.stringsFor
 import com.example.data.repository.MarketDataRepository
 import com.example.domain.TechnicalIndicators
 import com.example.domain.formatCryptoPrice
@@ -40,6 +42,9 @@ class QuickTradingViewModel(
 
   private val dispatchedNotifIds = mutableSetOf<String>()
   private var closeAttemptedForPosId: String? = null
+  private var autoCloseFailedAttempts = 0
+  private var nextAutoCloseRetryAtMs = 0L
+  private var autoClosePositionId: String? = null
   private var lastOpportunityNotifAtMs = 0L
 
   private val environment: BinanceEnvironment
@@ -78,7 +83,9 @@ class QuickTradingViewModel(
   fun switchEnvironment(target: BinanceEnvironment) {
     val current = environment
     if (target == current) return
-    if (!QuickEnvironmentPolicy.canSwitch(_uiState.value.activePosition != null)) {
+    val revokedWithOpenPosition = current == BinanceEnvironment.TESTNET &&
+      _uiState.value.testnetKeyMasked == null
+    if (!revokedWithOpenPosition && !QuickEnvironmentPolicy.canSwitch(_uiState.value.activePosition != null)) {
       _uiState.update {
         it.copy(bannerMessage = "Close the active ${current.name} position before switching environment.")
       }
@@ -88,6 +95,7 @@ class QuickTradingViewModel(
     store.saveEnvironment(target)
     val cfg = store.loadConfig(target).copy(autoTradeEnabled = false)
     closeAttemptedForPosId = null
+    autoCloseFailedAttempts = 0; nextAutoCloseRetryAtMs = 0L; autoClosePositionId = null
     _uiState.update {
       it.copy(
         executionMode = QuickExecutionMode.of(target),
@@ -152,25 +160,38 @@ class QuickTradingViewModel(
   }
 
   fun deleteTestnetKeys() {
-    if (environment == BinanceEnvironment.TESTNET && _uiState.value.activePosition != null) {
+    // Never trap the user: Revoke works even with an open/close-failed
+    // position, after the explicit warning shown in the dialog. Auto stops
+    // immediately; the position remains on Binance unmanaged until the keys
+    // are re-added or it is closed directly on Binance Demo.
+    val strings = stringsFor(notificationDispatcher.currentLanguage())
+    val hadOpenPosition = _uiState.value.activePosition != null
+    val deleted = backendClient.deleteTestnetKeys()
+    if (!deleted) {
       _uiState.update {
-        it.copy(bannerMessage = "Close the active TESTNET position before deleting its keys.")
+        it.copy(bannerMessage = strings.revokeFailedLabel.replace("{env}", "TESTNET"))
       }
       return
     }
-    backendClient.deleteTestnetKeys()
+    val cfg = _uiState.value.config.copy(autoTradeEnabled = false)
+    store.saveConfig(cfg, BinanceEnvironment.TESTNET)
+    autoCloseFailedAttempts = 0; nextAutoCloseRetryAtMs = 0L; autoClosePositionId = null
+    closeAttemptedForPosId = null
     _uiState.update { cur ->
       cur.copy(
+        config = if (environment == BinanceEnvironment.TESTNET) cfg else cur.config,
         testnetKeyMasked = null,
         account = if (environment == BinanceEnvironment.TESTNET) {
           com.example.modules.common.ModulesAccountSummaryDto(
             environment = BinanceEnvironment.TESTNET.name,
             blockerReason = "Add your Binance Testnet/Demo API keys to practice with virtual funds."
           )
-        } else {
-          cur.account
-        },
-        bannerMessage = "Testnet keys deleted from this device. Mainnet keys were not touched."
+        } else cur.account,
+        accountError = if (environment == BinanceEnvironment.TESTNET) {
+          "Add your Binance Testnet/Demo API keys to practice with virtual funds."
+        } else cur.accountError,
+        bannerMessage = strings.revokeSuccessLabel.replace("{env}", "TESTNET") +
+          if (hadOpenPosition) " " + strings.revokeOpenPositionWarning else ""
       )
     }
   }
@@ -327,7 +348,14 @@ class QuickTradingViewModel(
         val active = _uiState.value.activePosition
         // Protective stop/target monitor (Quick has no exchange bracket;
         // enforced while the app is alive, like the timer itself).
-        if (active != null && closeAttemptedForPosId != active.id && !_uiState.value.isClosingPosition) {
+        val autoCloseDue = active != null &&
+          (environment != BinanceEnvironment.TESTNET || _uiState.value.testnetKeyMasked != null) &&
+          OrderSafetyPolicy.shouldAutoRetryClose(
+            if (autoClosePositionId == active.id) autoCloseFailedAttempts else 0,
+            now,
+            if (autoClosePositionId == active.id) nextAutoCloseRetryAtMs else 0L
+          )
+        if (active != null && autoCloseDue && closeAttemptedForPosId != active.id && !_uiState.value.isClosingPosition) {
           val mark = _uiState.value.livePrices[active.symbol] ?: active.lastMarkPrice
           val stop = _uiState.value.protectiveStopPrice
           val target = _uiState.value.protectiveTargetPrice
@@ -340,13 +368,13 @@ class QuickTradingViewModel(
           }
           if (breach != null) {
             closeAttemptedForPosId = active.id
-            closeActivePosition(reason = breach)
+            closeActivePosition(reason = breach, automatic = true)
           }
         }
         if (active != null && active.expiresAtMs != null && now >= active.expiresAtMs) {
-          if (closeAttemptedForPosId != active.id && !_uiState.value.isClosingPosition) {
+          if (autoCloseDue && closeAttemptedForPosId != active.id && !_uiState.value.isClosingPosition) {
             closeAttemptedForPosId = active.id
-            closeActivePosition(reason = "Timer Expired (${active.durationMinutes ?: 1}m)")
+            closeActivePosition(reason = "Timer Expired (${active.durationMinutes ?: 1}m)", automatic = true)
           }
         }
         delay(1_000L)
@@ -405,6 +433,9 @@ class QuickTradingViewModel(
     val active = dto.activePositions.firstOrNull()
     if (active == null) {
       closeAttemptedForPosId = null
+      autoCloseFailedAttempts = 0; nextAutoCloseRetryAtMs = 0L; autoClosePositionId = null
+    } else if (autoClosePositionId != null && autoClosePositionId != active.id) {
+      autoCloseFailedAttempts = 0; nextAutoCloseRetryAtMs = 0L; autoClosePositionId = null
     }
     _uiState.update { cur ->
       val mark = if (active != null) cur.livePrices[active.symbol] ?: active.lastMarkPrice else 0.0
@@ -715,9 +746,13 @@ class QuickTradingViewModel(
     }
   }
 
-  fun closeActivePosition(reason: String = "Manual Close") {
+  fun closeActivePosition(reason: String = "Manual Close", automatic: Boolean = false) {
     val active = _uiState.value.activePosition ?: return
     if (_uiState.value.isClosingPosition) return
+    if (!automatic) {
+      // Manual close always remains available and resets the auto budget.
+      autoCloseFailedAttempts = 0; nextAutoCloseRetryAtMs = 0L; autoClosePositionId = null
+    }
     val env = environment
     viewModelScope.launch {
       _uiState.update { it.copy(isClosingPosition = true) }
@@ -726,6 +761,7 @@ class QuickTradingViewModel(
       }
       res.onSuccess { closed ->
         closeAttemptedForPosId = null
+        autoCloseFailedAttempts = 0; nextAutoCloseRetryAtMs = 0L; autoClosePositionId = null
         applyBackendState(closed.state)
         val t = closed.closedTrade
         notificationDispatcher.postTradeClosedNotification(
@@ -763,20 +799,66 @@ class QuickTradingViewModel(
         }
       }.onFailure { err ->
         closeAttemptedForPosId = null
+        if (automatic) {
+          if (autoClosePositionId != active.id) autoCloseFailedAttempts = 0
+          autoClosePositionId = active.id
+          autoCloseFailedAttempts += 1
+          val delayMs = OrderSafetyPolicy.autoCloseRetryDelayMs(autoCloseFailedAttempts)
+          nextAutoCloseRetryAtMs =
+            if (delayMs == null) Long.MAX_VALUE else System.currentTimeMillis() + delayMs
+        }
+        val strings = stringsFor(notificationDispatcher.currentLanguage())
+        val raw = err.message.orEmpty()
+        val isLiquidity = OrderSafetyPolicy.isPercentPriceMarketRejectText(raw)
+        val isPending = raw.contains("CLOSE_PENDING", ignoreCase = true)
+        val code = Regex("-\\d{4}").find(raw)?.value ?: if (isPending) "CLOSE_PENDING" else "CLOSE_FAILED"
+        val body = when {
+          isLiquidity && isPending -> strings.closeLiquidityPendingBody.replace("{code}", code)
+          isLiquidity -> strings.closeLiquidityFailedBody.replace("{code}", code)
+          else -> strings.closeFailedBody.replace("{symbol}", active.symbol).replace("{code}", code)
+        }
+        val stopped = automatic &&
+          OrderSafetyPolicy.autoCloseRetryDelayMs(autoCloseFailedAttempts) == null
         _uiState.update {
           it.copy(
             isClosingPosition = false,
-            bannerMessage = "Close failed: ${err.message ?: "Retry after syncing"}"
+            bannerMessage = body + if (stopped) " " + strings.closeAutoRetryStoppedLabel else ""
           )
         }
+        // Stable key (no time bucket): one alert per position+error class.
+        // Successful-close notification uses a different key and is unaffected.
         notificationDispatcher.postGenericNotification(
-          idKey = "quick_close_err_${env.name}_${active.id}_${System.currentTimeMillis() / 10_000L}",
-          title = "${if (env.isTestnet) "[TESTNET] " else ""}AI Quick Trading • Close Failed (${active.symbol})",
-          body = "${active.side} • Entry ${formatCryptoPrice(active.entryPrice)} • Status CLOSE_FAILED • ${err.message}",
+          idKey = OrderSafetyPolicy.closeFailureNotificationKey("quick", env.name, active.id, raw),
+          title = (if (env.isTestnet) "[TESTNET] " else "") +
+            strings.closeLiquidityTitle.replace("{symbol}", active.symbol),
+          body = "${active.side} • Entry ${formatCryptoPrice(active.entryPrice)} • $body",
           notificationsEnabled = _uiState.value.config.notificationsEnabled,
           highPriority = true,
-          destination = TradeNotificationDispatcher.DEST_QUICK
+          destination = TradeNotificationDispatcher.DEST_QUICK,
+          symbol = active.symbol,
+          environment = env.name
         )
+      }
+    }
+  }
+
+  /** Stops Quick Auto immediately (used by Home EMERGENCY STOP sweep). */
+  fun emergencyStopAutoOnly() {
+    val cfg = _uiState.value.config.copy(autoTradeEnabled = false)
+    store.saveConfig(cfg, environment)
+    _uiState.update { it.copy(config = cfg) }
+  }
+
+  /** Quick-screen EMERGENCY STOP: Auto off now + close active position. */
+  fun emergencyStop() {
+    emergencyStopAutoOnly()
+    val strings = stringsFor(notificationDispatcher.currentLanguage())
+    if (_uiState.value.activePosition != null) {
+      _uiState.update { it.copy(bannerMessage = strings.emergencyProgressLabel) }
+      closeActivePosition(reason = "Emergency Stop", automatic = false)
+    } else {
+      _uiState.update {
+        it.copy(bannerMessage = strings.emergencyAllClosedLabel.replace("{closed}", "0"))
       }
     }
   }
@@ -978,7 +1060,7 @@ class QuickTradingViewModel(
     lastOpportunityNotifAtMs = now
     val dirLabel = if (signal.direction == QuickDirection.DOWN) "SHORT" else "LONG"
     notificationDispatcher.postGenericNotification(
-      idKey = "quick_opp_${environment.name}_${signal.symbol}_${now / 60_000L}",
+      idKey = "quick_opp_${environment.name}_${signal.symbol}_$dirLabel_${now / 1_800_000L}",
       title = "${if (environment.isTestnet) "[TESTNET] " else ""}AI Quick Trading • Opportunity $dirLabel ${signal.symbol}",
       body = "Conf ${signal.confidence}% • Entry ${formatCryptoPrice(entryPrice)} • Amt $${"%.2f".format(cfg.defaultAmountUsdt)} • Status SIGNAL_DETECTED • ${signal.rationale}",
       notificationsEnabled = cfg.notificationsEnabled,

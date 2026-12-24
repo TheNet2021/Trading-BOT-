@@ -257,4 +257,39 @@ class TradeNotificationUnitTest {
     assertEquals("Trade opened", TradeNotificationText.channelName(TradeNotificationKind.OPEN, "en"))
     assertEquals("Trade closed", TradeNotificationText.channelName(TradeNotificationKind.CLOSE, "en"))
   }
+
+  @Test
+  fun `dedupe survives restart via persisted blob and canonical id is stable`() {
+    var blob = ""
+    val now = 1_700_000_000_000L
+    val directKeys = TradeNotificationText.closeEventKeys(close)
+    val beforeRestart = SeenEventStore(load = { blob }, save = { blob = it })
+    assertTrue(beforeRestart.tryMark(directKeys, now))
+    assertTrue(blob.isNotBlank())
+    // Simulate process death + relaunch: brand-new store over same persisted blob.
+    val afterRestart = SeenEventStore(load = { blob }, save = { blob = it })
+    assertFalse(afterRestart.tryMark(directKeys, now + 60_000L))
+    // Sync path aliases (module event key + same fingerprint) also suppressed.
+    val syncKeys = listOf("module|QUICK|MAINNET|evt1") + directKeys
+    assertFalse(afterRestart.tryMark(syncKeys, now + 120_000L))
+    // Same Android notification id regardless of alias order/source.
+    assertEquals(
+      TradeNotificationText.notificationIdFor(directKeys, TradeNotificationKind.CLOSE),
+      TradeNotificationText.notificationIdFor(syncKeys.reversed(), TradeNotificationKind.CLOSE)
+    )
+    // A later successful close of a different order still notifies.
+    val other = close.copy(orderId = "99999", quantity = 0.002)
+    assertTrue(afterRestart.tryMark(TradeNotificationText.closeEventKeys(other), now + 180_000L))
+  }
+
+  @Test
+  fun `close liquidity and revoke strings exist in both languages`() {
+    val ar = stringsFor("ar"); val en = stringsFor("en")
+    assertTrue(ar.closeLiquidityPendingBody.contains("{code}"))
+    assertTrue(en.closeLiquidityPendingBody.contains("{code}"))
+    assertTrue(ar.revokeOpenPositionWarning.isNotBlank())
+    assertTrue(en.revokeOpenPositionWarning.contains("remain on Binance"))
+    assertTrue(ar.revokeSuccessLabel.contains("{env}"))
+    assertTrue(en.revokeFailedLabel.contains("{env}"))
+  }
 }

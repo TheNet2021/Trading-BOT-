@@ -247,6 +247,25 @@ object TradeNotificationText {
     )
   )
 
+  /**
+   * Canonical Android notification id for an event: the cross-source
+   * fingerprint when present, otherwise the lexicographically smallest key.
+   * Direct execution and later sync therefore update the SAME notification
+   * instead of stacking copies, regardless of alias order.
+   */
+  fun notificationIdFor(keys: List<String>, kind: TradeNotificationKind): Int {
+    val clean = keys.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    val basis = clean.firstOrNull { it.contains("|fp|") || it.startsWith("fp|") }
+      ?: clean.minOrNull() ?: kind.name
+    val base = when (kind) {
+      TradeNotificationKind.OPEN -> 100_000
+      TradeNotificationKind.CLOSE -> 200_000
+      TradeNotificationKind.PROTECTION -> 300_000
+      TradeNotificationKind.GENERAL -> 400_000
+    }
+    return base + (basis.hashCode() and 0x7FFF)
+  }
+
   fun sideLabel(positionSide: String, lang: String): String {
     val side = positionSide.trim().uppercase(Locale.US)
     return if (isArabic(lang)) {
@@ -597,8 +616,8 @@ class SeenEventStore(
   private val save: (String) -> Unit
 ) {
   companion object {
-    const val RETENTION_MS: Long = 14L * 24L * 60L * 60L * 1000L
-    const val MAX_ENTRIES: Int = 600
+    const val RETENTION_MS: Long = 90L * 24L * 60L * 60L * 1000L
+    const val MAX_ENTRIES: Int = 5000
   }
 
   @Synchronized
@@ -708,7 +727,9 @@ class TradeNotificationDispatcher(private val context: Context) {
 
   private val seenStore = SeenEventStore(
     load = { dedupePrefs.getString(DEDUPE_KEY, "") ?: "" },
-    save = { blob -> dedupePrefs.edit().putString(DEDUPE_KEY, blob).apply() }
+    // commit(), not apply(): dedupe must survive immediate process death /
+    // app restart, otherwise the same event re-notifies after relaunch.
+    save = { blob -> dedupePrefs.edit().putString(DEDUPE_KEY, blob).commit() }
   )
 
   init {
@@ -855,17 +876,6 @@ class TradeNotificationDispatcher(private val context: Context) {
     )
   }
 
-  private fun notificationIdFor(keys: List<String>, kind: TradeNotificationKind): Int {
-    val basis = keys.firstOrNull() ?: kind.name
-    val base = when (kind) {
-      TradeNotificationKind.OPEN -> 100_000
-      TradeNotificationKind.CLOSE -> 200_000
-      TradeNotificationKind.PROTECTION -> 300_000
-      TradeNotificationKind.GENERAL -> 400_000
-    }
-    return base + (basis.hashCode() and 0x7FFF)
-  }
-
   /**
    * Single posting path. Returns true only when a notification was posted.
    * When notifications are disabled or the OS permission is missing the
@@ -886,7 +896,7 @@ class TradeNotificationDispatcher(private val context: Context) {
     if (!notificationsEnabled || !canPostOsNotification()) return false
     if (!seenStore.tryMark(eventKeys, System.currentTimeMillis())) return false
     ensureChannels()
-    val id = notificationIdFor(eventKeys, kind)
+    val id = TradeNotificationText.notificationIdFor(eventKeys, kind)
     val builder = NotificationCompat.Builder(
       appContext,
       if (testnet) CHANNEL_TESTNET_ID else channelIdFor(kind)
@@ -900,6 +910,7 @@ class TradeNotificationDispatcher(private val context: Context) {
       )
       .setCategory(NotificationCompat.CATEGORY_STATUS)
       .setAutoCancel(true)
+      .setOnlyAlertOnce(true)
     contentIntent(id, kind, destination, symbol)?.let { builder.setContentIntent(it) }
     return try {
       NotificationManagerCompat.from(appContext).notify(id, builder.build())
@@ -960,10 +971,9 @@ class TradeNotificationDispatcher(private val context: Context) {
   ): Boolean {
     val lang = currentLanguage()
     val body = TradeNotificationText.protectionBody(newStopLoss, newTakeProfit, reason, lang)
-    val bucket = System.currentTimeMillis() / 60_000L
     val key = "prot|${symbol.uppercase(Locale.US)}|${positionSide.uppercase(Locale.US)}|" +
       "${"%.6g".format(Locale.US, newStopLoss)}|" +
-      "${newTakeProfit?.let { "%.6g".format(Locale.US, it) } ?: "-"}|$bucket"
+      "${newTakeProfit?.let { "%.6g".format(Locale.US, it) } ?: "-"}"
     return post(
       kind = TradeNotificationKind.PROTECTION,
       eventKeys = listOf(key),

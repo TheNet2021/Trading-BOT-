@@ -105,7 +105,7 @@ class SecureBinanceVault(context: Context) {
 
       prefs.edit()
         .putString(entryKey(userId, env), encoded)
-        .apply()
+        .commit()
       true
     }.getOrDefault(false)
   }
@@ -154,13 +154,24 @@ class SecureBinanceVault(context: Context) {
 
   fun hasCredentials(userId: String): Boolean = getCredentials(userId) != null
 
-  /** Deletes only [env]'s slot; the other environment's key is untouched. */
-  fun clearCredentials(userId: String, env: BinanceEnvironment) {
-    val editor = prefs.edit().remove(entryKey(userId, env))
+  /**
+   * Deletes only [env]'s slot; the other environment's key is untouched.
+   * Synchronous commit + verified absence, so Revoke can never report success
+   * while the key is still stored. Legacy migration runs first and the legacy
+   * slot is removed too, otherwise a pre-multi-slot copy could be migrated
+   * back into the just-revoked slot on the next read (keys "coming back").
+   */
+  fun clearCredentials(userId: String, env: BinanceEnvironment): Boolean {
+    migrateLegacySlotIfNeeded(userId)
+    val editor = prefs.edit()
+      .remove(entryKey(userId, env))
+      .remove(legacyEntryKey(userId))
     if (env == BinanceEnvironment.MAINNET) {
       editor.remove(slVerifiedKey(userId)).remove(tpVerifiedKey(userId))
     }
-    editor.apply()
+    val committed = editor.commit()
+    return committed && !prefs.contains(entryKey(userId, env)) &&
+      getCredentials(userId, env) == null
   }
 
   /** Deletes every environment slot (explicit "revoke all keys"). */
@@ -171,7 +182,7 @@ class SecureBinanceVault(context: Context) {
       .remove(legacyEntryKey(userId))
       .remove(slVerifiedKey(userId))
       .remove(tpVerifiedKey(userId))
-      .apply()
+      .commit()
   }
 
   /**

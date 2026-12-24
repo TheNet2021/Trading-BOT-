@@ -13,7 +13,9 @@ import com.example.modules.common.ModulesAccountSummaryDto
 enum class QuickTradeDuration(val minutes: Int, val durationMs: Long, val label: String) {
   ONE_MIN(1, 60_000L, "1m"),
   TWO_MIN(2, 120_000L, "2m"),
-  FIVE_MIN(5, 300_000L, "5m");
+  FIVE_MIN(5, 300_000L, "5m"),
+  FIFTEEN_MIN(15, 900_000L, "15m"),
+  THIRTY_MIN(30, 1_800_000L, "30m");
 
   companion object {
     fun fromLabel(raw: String): QuickTradeDuration =
@@ -57,10 +59,10 @@ val DEFAULT_QUICK_PAIRS = listOf(
 data class QuickTradingConfig(
   val defaultAmountUsdt: Double = 25.0,
   val leverage: Int = 5,
-  val defaultDuration: QuickTradeDuration = QuickTradeDuration.ONE_MIN,
+  val defaultDuration: QuickTradeDuration = QuickTradeDuration.FIVE_MIN,
   val selectedSymbol: String = "BTCUSDT",
   val autoTradeEnabled: Boolean = false,
-  val minAutoConfidence: Int = 78,
+  val minAutoConfidence: Int = 55,
   val maxTradeAmountUsdt: Double = 100.0,
   val maxDailyLossUsdt: Double = 100.0,
   val cooldownSeconds: Int = 25,
@@ -81,7 +83,8 @@ data class QuickMarketSignal(
   val supportLevel: Double,
   val resistanceLevel: Double,
   val rationale: String,
-  val computedAtMs: Long
+  val computedAtMs: Long,
+  val ensemble: QuickEnsembleEngine.Result? = null
 )
 
 data class QuickTradingUiState(
@@ -112,6 +115,8 @@ data class QuickTradingUiState(
   val lastFeedSyncMs: Long = 0L,
   val lastAutoTradeAtMs: Long = 0L,
   val accountError: String? = null,
+  val protectiveStopPrice: Double = 0.0,
+  val protectiveTargetPrice: Double = 0.0,
   val bannerMessage: String? = null,
   val errorMessage: String? = null
 )

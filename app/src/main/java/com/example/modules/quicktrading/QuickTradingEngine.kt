@@ -265,6 +265,8 @@ object QuickTradingEngine {
     if (!config.autoTradeEnabled || signal == null) return false
     if (signal.direction == QuickDirection.NEUTRAL) return false
     if (signal.confidence < config.minAutoConfidence) return false
+    // Ensemble gate: abstention (conflict/costs/volatility) blocks auto entry.
+    if (signal.ensemble != null && !signal.ensemble.tradable) return false
     val cooldownMs = config.cooldownSeconds.coerceAtLeast(15) * 1000L
     if (lastAutoTradeAtMs > 0L && nowMs - lastAutoTradeAtMs < cooldownMs) return false
     return validateRealEntry(

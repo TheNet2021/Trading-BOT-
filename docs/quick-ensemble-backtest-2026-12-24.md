@@ -1,0 +1,80 @@
+# AI Quick Trading — honest backtest & ensemble upgrade (2026-12-24)
+
+## Why
+
+Live Quick history showed 7 trades, 2W/5L (28.6% win rate), net -$0.06
+after $0.1388 fees. Example: ETHUSDT SHORT 20x, 62s, gross +$0.02,
+fees -$0.0198 — fees ate the whole move.
+
+## Diagnosis of the old engine
+
+- Single 1m timeframe, 90 candles, last (unclosed) candle repainting.
+- Correlated votes triple-counted: EMA stack + MACD + 3-bar thrust + VWAP
+  are all the same trend signal.
+- Confidence was a linear formula (56-94), not a measured probability;
+  auto threshold 78 was reachable by EMA+MACD alone.
+- No SL/TP at all in Quick (timer exit only), leverage up to 20x chosen
+  independently of volatility, durations 1/2/5m.
+- No cost gate: round-trip taker fees ~0.10% of notional vs a momentum
+  threshold of 0.12%.
+
+## Backtest methodology
+
+Script: `tools/backtest/quick_ensemble_backtest.py` (rerunnable).
+Data: Binance Vision USD-M futures archive (`data.binance.vision`),
+1m klines BTC/ETH/SOL/DOGE, 172,800 bars each, 2026-08-26 → 2026-12-23,
+no gaps. Split: extra 09-01→11-01, train 11-02→11-29,
+validation 11-30→12-23. Entry at signal-bar close, timed exit 1/2/5m,
+no overlapping trades per symbol, costs 0.12% of notional round trip
+(0.05% taker/side + 0.01% slippage/side). No lookahead: higher
+timeframes use completed bars only. Live fapi/demo-fapi were geo-blocked
+from the dev environment (HTTP 451), hence the archive.
+
+## Results (validation, 4 symbols pooled, avg per trade % of notional)
+
+| Horizon | Strategy | Trades | Net win | PF | Avg net | Avg gross |
+|---|---|---|---|---|---|---|
+| 1m | old (conf>=78) | 43,882 | 10.2% | 0.09 | -0.120% | -0.000% |
+| 1m | ensemble+abstain | 2,162 | 27.1% | 0.34 | -0.112% | +0.008% |
+| 2m | old | 31,332 | 15.7% | 0.16 | -0.120% | -0.000% |
+| 2m | ensemble+abstain | 3,546 | 26.3% | 0.35 | -0.116% | +0.004% |
+| 5m | old | 17,923 | 23.7% | 0.29 | -0.120% | +0.000% |
+| 5m | ensemble+abstain | 4,794 | 25.9% | 0.35 | -0.127% | -0.007% |
+
+Train/extra periods show the same pattern. Gross win rate 44-47% at
+every old-confidence bucket (90-94 bucket was worse than 85-89):
+confidence was uncalibrated and raising its threshold cannot fix it.
+The ensemble abstains on ~81-96% of old candidates, cutting total bleed
+by roughly 75-95%, but average trade expectancy stays negative:
+**neither logic has a proven edge at 1-5m after taker fees.** Break-even
+needs > +0.12% gross per trade; the gap is essentially the whole cost.
+
+Limits: entry at bar close (live app evaluates intra-bar), assumed
+slippage, pooled symbols vs single-position app, mostly downtrend
+periods (extra calmer period agrees), funding ignored at 1-5m.
+
+## What changed in the app
+
+- `QuickEnsembleEngine`: 1m/5m/15m/1h agreement, BTC context for alts,
+  regime detection (trend/range/volatile), overextension guard,
+  stale/insufficient-data abstention.
+- Economics gate: expected move (sigma x sqrt(duration)) must cover
+  round-trip costs >= 2.5x or auto entry abstains. New 15m/30m
+  durations; auto entry minimum 5m and leverage capped at 5x
+  (manual choice unchanged).
+- Calibrated probability capped at 58%; auto threshold default 55 on
+  the new scale (legacy stored values migrate).
+- Protective stop/target computed from costs/volatility and monitored
+  on-device while the app is alive (Quick still has no exchange
+  bracket; timer had the same limitation).
+- Decision explanation in UI (Arabic/English): regime, agreement,
+  expected move vs costs, target/stop, top factors, abstain reasons.
+  Structured decision summary is stored as the trade entry reason, so
+  closed-trade records link factors to net-after-fees outcome.
+
+## Recommendation
+
+Test on Testnet/Demo first with a meaningful sample (50+ auto trades)
+before Mainnet. Do not expect a guaranteed win rate: the honest goal of
+this upgrade is far fewer, better-filtered trades and capital
+protection, not promised profit.

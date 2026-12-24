@@ -571,6 +571,52 @@ fun QuickTradingScreen(
                 QuickStatChip("EMA", sig.emaTrend, ElectricPurple, Modifier.weight(1f))
                 QuickStatChip(strings.volumeWordLabel, "${"%.1f".format(sig.volumeRatio)}x", TextPrimary, Modifier.weight(1f))
               }
+              sig.ensemble?.let { ens ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(strings.quickEnsembleExplainTitle, style = MaterialTheme.typography.labelMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+                val regimeText = when (ens.regime) {
+                  QuickMarketRegime.TREND_UP -> strings.quickRegimeTrendUp
+                  QuickMarketRegime.TREND_DOWN -> strings.quickRegimeTrendDown
+                  QuickMarketRegime.RANGE -> strings.quickRegimeRange
+                  QuickMarketRegime.VOLATILE -> strings.quickRegimeVolatile
+                  QuickMarketRegime.UNKNOWN -> strings.quickAbstainData
+                }
+                Text(
+                  "${strings.quickRegimeLabel}: $regimeText • ${strings.quickAgreementLabel}: ${ltrIsolate(ens.agreementPct.toString() + "%")}",
+                  style = MaterialTheme.typography.bodySmall, color = TextSecondary
+                )
+                Text(
+                  "${strings.quickExpectedMoveLabel}: ${ltrIsolate("%.2f".format(ens.expectedMovePct) + "%")} • " +
+                    "${strings.quickRoundTripCostLabel}: ${ltrIsolate("%.2f".format(ens.roundTripCostPct) + "%")} • " +
+                    "${strings.quickTargetStopLabel}: ${ltrIsolate("+" + "%.2f".format(ens.targetPct) + "% / -" + "%.2f".format(ens.stopPct) + "%")}",
+                  style = MaterialTheme.typography.bodySmall, color = TextSecondary
+                )
+                if (ens.factors.isNotEmpty()) {
+                  Text(
+                    strings.quickTopFactorsLabel + ": " + ens.factors.take(3).joinToString(" • ") {
+                      "${it.code} ${if (it.contribution >= 0) "+" else ""}${"%.0f".format(it.contribution)}"
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = TextSecondary
+                  )
+                }
+                if (ens.abstainReasons.isNotEmpty()) {
+                  val reasonsText = ens.abstainReasons.joinToString(" • ") { reason ->
+                    when (reason) {
+                      QuickAbstainReason.TIMEFRAME_CONFLICT, QuickAbstainReason.BTC_CONFLICT -> strings.quickAbstainConflict
+                      QuickAbstainReason.COSTS_TOO_HIGH -> strings.quickAbstainCosts
+                      QuickAbstainReason.WEAK_EDGE -> strings.quickAbstainWeak
+                      QuickAbstainReason.EXTREME_VOLATILITY -> strings.quickAbstainVolatile
+                      QuickAbstainReason.OVEREXTENDED -> strings.quickAbstainOverextended
+                      QuickAbstainReason.INSUFFICIENT_DATA, QuickAbstainReason.STALE_DATA -> strings.quickAbstainData
+                    }
+                  }
+                  Text(
+                    "${strings.quickAbstainLabel}: $reasonsText",
+                    style = MaterialTheme.typography.bodySmall, color = WarningAmber, fontWeight = FontWeight.SemiBold
+                  )
+                }
+                Text(strings.quickCalibratedNote, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+              }
             }
           }
         }

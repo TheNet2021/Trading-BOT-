@@ -57,7 +57,9 @@ class QuickTradingStore(context: Context, userId: String) {
         defaultDuration = QuickTradeDuration.fromLabel(obj.optString("defaultDuration", "1m")),
         selectedSymbol = obj.optString("selectedSymbol", "BTCUSDT").ifBlank { "BTCUSDT" },
         autoTradeEnabled = obj.optBoolean("autoTradeEnabled", false),
-        minAutoConfidence = obj.optInt("minAutoConfidence", 78).coerceIn(55, 95),
+        // Calibrated probability scale (<=58). Legacy values from the old
+        // uncalibrated 55-95 scale migrate to the new auto threshold.
+        minAutoConfidence = obj.optInt("minAutoConfidence", 55).let { if (it > 58) 55 else it.coerceIn(50, 58) },
         maxTradeAmountUsdt = obj.optDouble("maxTradeAmountUsdt", 100.0).coerceAtLeast(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT),
         maxDailyLossUsdt = obj.optDouble("maxDailyLossUsdt", 100.0).coerceAtLeast(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT),
         cooldownSeconds = obj.optInt("cooldownSeconds", 25).coerceIn(10, 300),

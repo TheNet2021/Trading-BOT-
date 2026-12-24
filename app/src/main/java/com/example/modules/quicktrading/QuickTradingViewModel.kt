@@ -15,6 +15,8 @@ import com.example.ui.notifications.TradeCloseSummary
 import com.example.ui.notifications.TradeNotificationDispatcher
 import com.example.ui.notifications.TradeOpenSummary
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -317,6 +319,24 @@ class QuickTradingViewModel(
         val now = System.currentTimeMillis()
         _uiState.update { it.copy(nowMs = now) }
         val active = _uiState.value.activePosition
+        // Protective stop/target monitor (Quick has no exchange bracket;
+        // enforced while the app is alive, like the timer itself).
+        if (active != null && closeAttemptedForPosId != active.id && !_uiState.value.isClosingPosition) {
+          val mark = _uiState.value.livePrices[active.symbol] ?: active.lastMarkPrice
+          val stop = _uiState.value.protectiveStopPrice
+          val target = _uiState.value.protectiveTargetPrice
+          val isLong = active.side.equals("LONG", ignoreCase = true)
+          val breach = when {
+            mark <= 0.0 -> null
+            stop > 0.0 && ((isLong && mark <= stop) || (!isLong && mark >= stop)) -> "Protective stop"
+            target > 0.0 && ((isLong && mark >= target) || (!isLong && mark <= target)) -> "Protective target"
+            else -> null
+          }
+          if (breach != null) {
+            closeAttemptedForPosId = active.id
+            closeActivePosition(reason = breach)
+          }
+        }
         if (active != null && active.expiresAtMs != null && now >= active.expiresAtMs) {
           if (closeAttemptedForPosId != active.id && !_uiState.value.isClosingPosition) {
             closeAttemptedForPosId = active.id
@@ -521,7 +541,7 @@ class QuickTradingViewModel(
       it.copy(
         defaultAmountUsdt = defaultAmount.coerceIn(QuickTradingEngine.MIN_CONFIGURABLE_AMOUNT_USDT, safeMaxTrade),
         leverage = safeLev,
-        minAutoConfidence = minAutoConfidence.coerceIn(55, 95),
+        minAutoConfidence = minAutoConfidence.coerceIn(50, 58),
         maxTradeAmountUsdt = safeMaxTrade,
         maxDailyLossUsdt = safeDaily,
         cooldownSeconds = safeCooldown,
@@ -563,7 +583,14 @@ class QuickTradingViewModel(
     val config = state.config
     val symbol = config.selectedSymbol
     val amount = amountOverride ?: config.defaultAmountUsdt
-    val duration = durationOverride ?: config.defaultDuration
+    val isAuto = source == "AI_AUTO"
+    val requestedDuration = durationOverride ?: config.defaultDuration
+    val duration = if (isAuto && requestedDuration.minutes < QuickEnsembleEngine.AUTO_MIN_DURATION_MINUTES) {
+      QuickTradeDuration.FIVE_MIN
+    } else requestedDuration
+    val effectiveLeverage = if (isAuto) {
+      minOf(config.leverage, QuickEnsembleEngine.AUTO_MAX_LEVERAGE)
+    } else config.leverage
     val entryPrice = state.livePrices[symbol] ?: state.candles.lastOrNull()?.close ?: 0.0
 
     val env = environment
@@ -597,7 +624,7 @@ class QuickTradingViewModel(
             direction = direction.name,
             amountUsdt = amount,
             durationMinutes = duration.minutes,
-            leverage = config.leverage,
+            leverage = effectiveLeverage,
             entryReason = "$source: $reason",
             aiConfidence = state.aiSignal?.confidence ?: 0,
             clientOrderId = clientOrderId
@@ -609,6 +636,15 @@ class QuickTradingViewModel(
         closeAttemptedForPosId = null
         applyBackendState(opened.state)
         val pos = opened.position
+        val ens = state.aiSignal?.ensemble
+        if (ens != null && pos.entryPrice > 0.0) {
+          val isLong = pos.side.equals("LONG", ignoreCase = true)
+          val stop = if (isLong) pos.entryPrice * (1 - ens.stopPct / 100.0)
+                     else pos.entryPrice * (1 + ens.stopPct / 100.0)
+          val target = if (isLong) pos.entryPrice * (1 + ens.targetPct / 100.0)
+                       else pos.entryPrice * (1 - ens.targetPct / 100.0)
+          _uiState.update { it.copy(protectiveStopPrice = stop, protectiveTargetPrice = target) }
+        }
         // Guarantee a real OS notification for this execution even if the
         // returned state carries no module notification. Dedupe keys
         // (order id + fingerprint, environment-scoped) suppress a second
@@ -703,6 +739,8 @@ class QuickTradingViewModel(
         _uiState.update {
           it.copy(
             isClosingPosition = false,
+            protectiveStopPrice = 0.0,
+            protectiveTargetPrice = 0.0,
             bannerMessage = "${t.result}: ${t.symbol} ${t.side} $sign$${"%.2f".format(t.netRealizedPnlUsdt)} (fees $${"%.4f".format(t.tradingFeesUsdt)})"
           )
         }
@@ -735,19 +773,57 @@ class QuickTradingViewModel(
 
   private suspend fun refreshSelectedChartInternal(showSpinner: Boolean) {
     val symbol = _uiState.value.config.selectedSymbol
+    val env = environment
     if (showSpinner) _uiState.update { it.copy(isLoadingChart = true) }
     try {
-      val result = withContext(Dispatchers.IO) {
-        marketRepo.fetchKlines(symbol = symbol, interval = "1m", limit = 90, testnet = environment.isTestnet)
+      val fetched = coroutineScope {
+        val c1 = async(Dispatchers.IO) { marketRepo.fetchKlines(symbol, "1m", 120, env.isTestnet).getOrNull().orEmpty() }
+        val c5 = async(Dispatchers.IO) { marketRepo.fetchKlines(symbol, "5m", 90, env.isTestnet).getOrNull().orEmpty() }
+        val c15 = async(Dispatchers.IO) { marketRepo.fetchKlines(symbol, "15m", 90, env.isTestnet).getOrNull().orEmpty() }
+        val c1h = async(Dispatchers.IO) { marketRepo.fetchKlines(symbol, "1h", 90, env.isTestnet).getOrNull().orEmpty() }
+        val btc = async(Dispatchers.IO) {
+          if (symbol.equals("BTCUSDT", true)) emptyList()
+          else marketRepo.fetchKlines("BTCUSDT", "15m", 90, env.isTestnet).getOrNull().orEmpty()
+        }
+        listOf(c1.await(), c5.await(), c15.await(), c1h.await(), btc.await())
       }
-      val candles = result.getOrNull().orEmpty()
+      // Guard against symbol/environment races while fetching.
+      if (_uiState.value.config.selectedSymbol != symbol || environment != env) return
+      val candles = fetched[0]
       if (candles.isNotEmpty()) {
-        val snapshot = withContext(Dispatchers.Default) {
-          TechnicalIndicators.analyze(symbol, candles)
+        val snapshot = withContext(Dispatchers.Default) { TechnicalIndicators.analyze(symbol, candles) }
+        val ensemble = withContext(Dispatchers.Default) {
+          QuickEnsembleEngine.analyze(
+            QuickEnsembleEngine.Input(
+              symbol = symbol,
+              candles1m = candles,
+              candles5m = fetched[1],
+              candles15m = fetched[2],
+              candles1h = fetched[3],
+              btcCandles15m = fetched[4],
+              snapshot1m = snapshot,
+              durationMinutes = _uiState.value.config.defaultDuration.minutes
+            )
+          )
         }
-        val signal = withContext(Dispatchers.Default) {
-          QuickTradingEngine.analyzeDirection(symbol, candles, snapshot, System.currentTimeMillis())
-        }
+        val base = QuickTradingEngine.analyzeDirection(symbol, candles, snapshot, System.currentTimeMillis())
+        val signal = base.copy(
+          direction = ensemble.direction,
+          confidence = ensemble.probabilityPct,
+          score = ensemble.score,
+          rationale = buildString {
+            append(QuickEnsembleEngine.MODEL_VERSION)
+            append(" score=").append("%.0f".format(ensemble.score))
+            append(" agree=").append(ensemble.agreementPct).append('%')
+            append(" regime=").append(ensemble.regime.name)
+            if (ensemble.abstainReasons.isNotEmpty()) {
+              append(" abstain=").append(ensemble.abstainReasons.joinToString(",") { it.name })
+            }
+            append(" move=").append("%.2f".format(ensemble.expectedMovePct)).append('%')
+            append(" cost=").append("%.2f".format(ensemble.roundTripCostPct)).append('%')
+          },
+          ensemble = ensemble
+        )
         val lastClose = candles.last().close
         _uiState.update { cur ->
           val updatedPrices = if (lastClose > 0.0) cur.livePrices + (symbol to lastClose) else cur.livePrices
@@ -765,20 +841,14 @@ class QuickTradingViewModel(
         maybeExecuteAutoTrade(signal)
       } else {
         _uiState.update {
-          it.copy(
-            isLoadingChart = false,
-            errorMessage = result.exceptionOrNull()?.message ?: "No live 1m candles returned for $symbol."
-          )
+          it.copy(isLoadingChart = false, errorMessage = "No live 1m candles returned for $symbol.")
         }
       }
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
       _uiState.update {
-        it.copy(
-          isLoadingChart = false,
-          errorMessage = e.message ?: "Unable to fetch live 1m candles."
-        )
+        it.copy(isLoadingChart = false, errorMessage = e.message ?: "Unable to fetch live candles.")
       }
     }
   }
@@ -801,6 +871,7 @@ class QuickTradingViewModel(
   }
 
   private fun maybeExecuteAutoTrade(signal: QuickMarketSignal) {
+    if (signal.ensemble?.tradable != true) return
     val state = _uiState.value
     val now = System.currentTimeMillis()
     val entryPrice = state.livePrices[signal.symbol] ?: state.candles.lastOrNull()?.close ?: 0.0

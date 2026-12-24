@@ -412,7 +412,7 @@ export async function openQuickLivePosition(
 ): Promise<{ position: StoredModulePosition; state: StoredModuleState }> {
   const symbol = input.symbol.trim().toUpperCase();
   if (!/^[A-Z0-9]{5,20}$/.test(symbol)) throw new Error("Invalid Binance trading pair symbol.");
-  const durationMinutes = input.durationMinutes === 2 || input.durationMinutes === 5 ? input.durationMinutes : 1;
+  const durationMinutes = [1, 2, 5, 15, 30].includes(input.durationMinutes) ? input.durationMinutes : 5;
   const side: "LONG" | "SHORT" = input.direction === "DOWN" ? "SHORT" : "LONG";
   const binanceSide: "BUY" | "SELL" = side === "LONG" ? "BUY" : "SELL";
 

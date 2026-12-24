@@ -78,3 +78,25 @@ Test on Testnet/Demo first with a meaningful sample (50+ auto trades)
 before Mainnet. Do not expect a guaranteed win rate: the honest goal of
 this upgrade is far fewer, better-filtered trades and capital
 protection, not promised profit.
+
+## External sources consulted
+
+- Binance Developer Docs, USD-M Futures market data (klines intervals,
+  limits and request weights): https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data
+- Binance public historical data archive (data.binance.vision), used for
+  the backtest klines because live hosts were geo-blocked here.
+- Walk-forward / out-of-sample validation, lookahead and overfitting
+  avoidance, transaction-cost modelling: https://learn.thrive.fi/statistical-edge-backtesting
+  and https://quantneuraledge.com/blog/backtesting-best-practices-building-edge
+
+Applied: completed-bar higher timeframes only (no lookahead), train/
+validation split with parameters fixed before validation, fees+slippage
+in every trade, abstention instead of forced trades, calibrated
+probability caps. No external code or text was copied.
+
+## Mainnet auto-trading decision
+
+Auto execution is restricted to Testnet/Demo until an out-of-sample
+edge after fees is proven. Manual Mainnet trading remains available
+with the same analysis and warnings. Near-zero error is not claimed:
+markets are probabilistic, and the measured gross edge was ~0.

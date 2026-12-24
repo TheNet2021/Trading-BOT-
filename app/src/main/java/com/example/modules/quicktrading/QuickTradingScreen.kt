@@ -619,10 +619,13 @@ fun QuickTradingScreen(
               if (state.scannedCoinsCount > 0) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(strings.quickScanTitle, style = MaterialTheme.typography.labelMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+                if (!isTestnet) {
+                  Text(strings.quickAutoMainnetRestricted, style = MaterialTheme.typography.bodySmall, color = WarningAmber, fontWeight = FontWeight.SemiBold)
+                }
                 Text(
                   "${ltrIsolate(state.scannedCoinsCount.toString())} • deep ${ltrIsolate(state.deepScannedCount.toString())} • " +
-                    if (state.bestCandidateTradable && state.bestCandidateSymbol != null) {
-                      "${strings.quickScanBestLabel}: ${ltrIsolate(state.bestCandidateSymbol)} ${ltrIsolate(state.bestCandidateProbability.toString() + "%")}"
+                    if (state.bestCandidateTradable && !state.bestCandidateSymbol.isNullOrBlank()) {
+                      "${strings.quickScanBestLabel}: ${ltrIsolate(state.bestCandidateSymbol.orEmpty())} ${ltrIsolate(state.bestCandidateProbability.toString() + "%")}"
                     } else strings.quickScanNoneLabel,
                   style = MaterialTheme.typography.bodySmall, color = TextSecondary
                 )

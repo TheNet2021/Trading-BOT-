@@ -941,6 +941,7 @@ class QuickTradingViewModel(
     }
     val bestTradable = QuickOpportunityScanner.bestTradable(candidates) ?: return
     val cur = _uiState.value
+    if (env != BinanceEnvironment.TESTNET) return
     if (!cur.config.autoTradeEnabled || cur.activePosition != null || cur.isSubmittingOrder) return
     if (bestTradable.result.probabilityPct < cur.config.minAutoConfidence) return
     val now = System.currentTimeMillis()
@@ -986,6 +987,9 @@ class QuickTradingViewModel(
   }
 
   private fun maybeExecuteAutoTrade(signal: QuickMarketSignal) {
+    // Backtest showed no positive edge after fees: auto execution is
+    // Testnet/Demo-only until a proven out-of-sample edge exists.
+    if (environment != BinanceEnvironment.TESTNET) return
     if (signal.ensemble?.tradable != true) return
     val state = _uiState.value
     val now = System.currentTimeMillis()

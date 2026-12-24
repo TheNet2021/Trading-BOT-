@@ -104,6 +104,7 @@ fun ControlHubScreen(
     Triple("trading_center", "Trading Center", Icons.Default.CandlestickChart),
     Triple("quick_trading", "AI Quick Trading", Icons.Default.Bolt),
     Triple("signal_trading", "AI Signal Trading", Icons.Default.Radar),
+    Triple("micro_growth", "AI Micro Growth", Icons.AutoMirrored.Filled.TrendingUp),
     Triple("performance", strings.screenAiPerformance, Icons.Default.Analytics),
     Triple("strategies", strings.screenStrategies, Icons.AutoMirrored.Filled.TrendingUp),
     Triple("tools", strings.screenTools, Icons.Default.Build),

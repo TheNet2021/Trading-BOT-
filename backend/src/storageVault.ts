@@ -631,4 +631,87 @@ export class FreePlanStorageVault {
     }
     return trimmed;
   }
+
+  async getMicroGrowthState(uid: string): Promise<import("./types").StoredMicroGrowthState> {
+    const key = `micro_growth_state:${uid}`;
+    const defaultConfig: import("./types").MicroGrowthConfig = {
+      maxAllocationPct: 0.9,
+      targetRiskPct: 0.01,
+      maxRiskPct: 0.02,
+      dailyMaxLossUsdt: 0.09,
+      dailyProfitTargetMinUsdt: 0.1,
+      dailyProfitTargetMaxUsdt: 0.2,
+      maxOpenPositions: 1,
+      maxEntriesPerDay: 2,
+      minNetRewardRisk: 1.5,
+      autoTradeEnabled: false,
+      notificationsEnabled: true,
+      updatedAtMs: 0,
+    };
+    const empty: import("./types").StoredMicroGrowthState = {
+      config: defaultConfig,
+      activePosition: null,
+      closedTrades: [],
+      notifications: [],
+      auditLog: [],
+      entryTimestampsMs: [],
+      lastSyncAtMs: 0,
+    };
+    const stored = this.env.NEMOTRADE_KV
+      ? await this.getJson<import("./types").StoredMicroGrowthState>(key)
+      : (memoryMicroGrowthStates.get(key) || null);
+    if (!stored) return empty;
+    return {
+      ...empty,
+      ...stored,
+      config: {
+        ...defaultConfig,
+        ...(stored.config || {}),
+        maxAllocationPct: Math.min(0.9, Math.max(0.1, Number(stored.config?.maxAllocationPct ?? 0.9))),
+        targetRiskPct: Math.min(0.02, Math.max(0.002, Number(stored.config?.targetRiskPct ?? 0.01))),
+        maxRiskPct: Math.min(0.02, Math.max(0.005, Number(stored.config?.maxRiskPct ?? 0.02))),
+        dailyMaxLossUsdt: Math.min(0.09, Math.max(0.01, Number(stored.config?.dailyMaxLossUsdt ?? 0.09))),
+        maxOpenPositions: 1,
+        maxEntriesPerDay: 2,
+        minNetRewardRisk: Math.max(1.5, Number(stored.config?.minNetRewardRisk ?? 1.5)),
+      },
+      closedTrades: Array.isArray(stored.closedTrades) ? stored.closedTrades : [],
+      notifications: Array.isArray(stored.notifications) ? stored.notifications : [],
+      auditLog: Array.isArray(stored.auditLog) ? stored.auditLog : [],
+      entryTimestampsMs: Array.isArray(stored.entryTimestampsMs) ? stored.entryTimestampsMs : [],
+    };
+  }
+
+  async saveMicroGrowthState(
+    uid: string,
+    state: import("./types").StoredMicroGrowthState
+  ): Promise<import("./types").StoredMicroGrowthState> {
+    const key = `micro_growth_state:${uid}`;
+    const trimmed: import("./types").StoredMicroGrowthState = {
+      ...state,
+      config: {
+        ...state.config,
+        maxAllocationPct: Math.min(0.9, Math.max(0.1, state.config.maxAllocationPct)),
+        maxRiskPct: Math.min(0.02, Math.max(0.005, state.config.maxRiskPct)),
+        dailyMaxLossUsdt: Math.min(0.09, Math.max(0.01, state.config.dailyMaxLossUsdt)),
+        maxOpenPositions: 1,
+        maxEntriesPerDay: 2,
+        minNetRewardRisk: Math.max(1.5, state.config.minNetRewardRisk),
+      },
+      closedTrades: state.closedTrades.slice(0, 200),
+      notifications: state.notifications.slice(0, 120),
+      auditLog: state.auditLog.slice(0, 200),
+      entryTimestampsMs: state.entryTimestampsMs.slice(-50),
+      lastSyncAtMs: Date.now(),
+    };
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(key, trimmed);
+    } else {
+      memoryMicroGrowthStates.set(key, trimmed);
+    }
+    return trimmed;
+  }
 }
+
+const memoryMicroGrowthStates = new Map<string, import("./types").StoredMicroGrowthState>();
+

@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Radar
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.modules.microgrowth.MicroGrowthUiState
 import com.example.modules.quicktrading.QuickTradingUiState
 import com.example.modules.signaltrading.SignalAction
 import com.example.modules.signaltrading.SignalTradingUiState
@@ -61,9 +63,11 @@ fun TradingCenterScreen(
   mainPositionsCount: Int,
   quickState: QuickTradingUiState,
   signalState: SignalTradingUiState,
+  microGrowthState: MicroGrowthUiState = MicroGrowthUiState(),
   onOpenMainTrading: () -> Unit,
   onOpenQuickTrading: () -> Unit,
-  onOpenSignalTrading: () -> Unit
+  onOpenSignalTrading: () -> Unit,
+  onOpenMicroGrowth: () -> Unit = {}
 ) {
   val activeSignalsCount = signalState.signals.count { it.action != SignalAction.HOLD }
 
@@ -80,7 +84,7 @@ fun TradingCenterScreen(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-          StatusPill("3 ISOLATED MODULES", CyanGlow)
+          StatusPill("4 ISOLATED MODULES", CyanGlow)
           StatusPill("ZERO CROSS-MIXING", ProfitEmerald)
         }
         Text(
@@ -90,7 +94,7 @@ fun TradingCenterScreen(
           fontWeight = FontWeight.ExtraBold
         )
         Text(
-          text = "Launch Main Trading (existing core), AI Quick Trading, or AI Signal Trading. Each module keeps its own balances, positions, settings, and trade history.",
+          text = "Launch Main Trading (existing core), AI Quick Trading, AI Signal Trading, or AI Micro Capital Growth Engine. Each module keeps its own balances, positions, settings, and trade history.",
           style = MaterialTheme.typography.bodySmall,
           color = TextSecondary
         )
@@ -166,6 +170,34 @@ fun TradingCenterScreen(
         actionLabel = "Open AI Signal Trading",
         testTag = "trading_center_open_signal",
         onClick = onOpenSignalTrading
+      )
+    }
+
+    // 4. AI Micro Capital Growth Engine (New — Real Binance Spot Only)
+    item {
+      val mAcc = microGrowthState.account
+      val mSt = microGrowthState.state
+      val mReady = mAcc.connected && mAcc.isMainnet && mAcc.spotEnabled && mAcc.withdrawalsDisabled && mAcc.blockerReason == null
+      val mToday = mSt.stats.todayRealizedNetPnlUsdt
+      val mSign = if (mToday >= 0.0) "+" else ""
+      TradingModuleCard(
+        title = "AI Micro Capital Growth",
+        subtitle = "Real Binance Spot-only engine for micro USDT balances (no leverage/borrowing). Enforces 1H+15M confluence, net fees/spread/slippage, ≥1.5:1 NET R:R, native OCO SL/TP & strict daily limits.",
+        icon = Icons.AutoMirrored.Filled.TrendingUp,
+        accentColor = if (mReady) ProfitEmerald else WarningAmber,
+        badges = listOf(
+          "SPOT ONLY" to CyanGlow,
+          "MAINNET" to if (mReady) ProfitEmerald else WarningAmber,
+          (if (mSt.config.autoTradeEnabled) "AUTO ON" else "MANUAL") to if (mSt.config.autoTradeEnabled) ProfitEmerald else TextMuted
+        ),
+        metrics = listOf(
+          "Available USDT (Spot)" to if (mAcc.connected) "$${"%.2f".format(mAcc.availableUsdt)}" else "Not Connected",
+          "Today Net / Entries" to "$mSign$${"%.4f".format(mToday)} • ${mSt.stats.todayEntriesCount}/${mSt.config.maxEntriesPerDay}",
+          "Open Pos / Win Rate" to "${if (mSt.activePosition != null) "1/1" else "0/1"} • ${"%.1f".format(mSt.stats.winRatePct)}%"
+        ),
+        actionLabel = "Open Micro Growth Engine",
+        testTag = "trading_center_open_micro_growth",
+        onClick = onOpenMicroGrowth
       )
     }
 

@@ -138,6 +138,10 @@ import com.example.ui.screens.strategies.StrategiesScreen
 import com.example.ui.screens.strategies.TradingHistoryScreen
 import com.example.modules.common.RealModulesBackendClient
 import com.example.modules.common.RealModulesDirectGateway
+import com.example.modules.microgrowth.MicroGrowthBackendClient
+import com.example.modules.microgrowth.MicroGrowthGateway
+import com.example.modules.microgrowth.MicroGrowthScreen
+import com.example.modules.microgrowth.MicroGrowthViewModel
 import com.example.modules.quicktrading.QuickTradingScreen
 import com.example.modules.quicktrading.QuickTradingStore
 import com.example.modules.quicktrading.QuickTradingViewModel
@@ -272,10 +276,28 @@ fun AppRoot() {
           }
         }
       )
+      val microVm: MicroGrowthViewModel = viewModel(
+        key = "micro_growth_$activeUid",
+        factory = viewModelFactory {
+          initializer {
+            val app = checkNotNull(this[APPLICATION_KEY])
+            MicroGrowthViewModel(
+              gateway = MicroGrowthGateway(
+                context = app,
+                userId = activeUid,
+                backendClient = MicroGrowthBackendClient(AppPreferencesStore(app), activeUid),
+                secureBinanceVault = SecureBinanceVault(app)
+              ),
+              notificationDispatcher = TradeNotificationDispatcher(app)
+            )
+          }
+        }
+      )
       AuthenticatedAppShell(
         vm = vm,
         quickVm = quickVm,
         signalVm = signalVm,
+        microVm = microVm,
         onSignedOut = {
           isPinUnlocked = false
           currentUser = null
@@ -291,6 +313,7 @@ private fun AuthenticatedAppShell(
   vm: TradingViewModel,
   quickVm: QuickTradingViewModel,
   signalVm: SignalTradingViewModel,
+  microVm: MicroGrowthViewModel,
   onSignedOut: () -> Unit
 ) {
   val context = LocalContext.current
@@ -673,15 +696,18 @@ private fun AuthenticatedAppShell(
                       composable("trading_center") {
                         val quickState by quickVm.uiState.collectAsStateWithLifecycle()
                         val signalState by signalVm.uiState.collectAsStateWithLifecycle()
+                        val microState by microVm.uiState.collectAsStateWithLifecycle()
                         TradingCenterScreen(
                           mainTradingMode = tradingConfig.tradingMode,
                           mainEngineRunning = engine.status.equals("RUNNING", ignoreCase = true),
                           mainPositionsCount = positions.size,
                           quickState = quickState,
                           signalState = signalState,
+                          microGrowthState = microState,
                           onOpenMainTrading = { navigateSingleTop("trade") },
                           onOpenQuickTrading = { navController.navigate("quick_trading") { launchSingleTop = true } },
-                          onOpenSignalTrading = { navController.navigate("signal_trading") { launchSingleTop = true } }
+                          onOpenSignalTrading = { navController.navigate("signal_trading") { launchSingleTop = true } },
+                          onOpenMicroGrowth = { navController.navigate("micro_growth") { launchSingleTop = true } }
                         )
                       }
                       composable("quick_trading") {
@@ -711,6 +737,22 @@ private fun AuthenticatedAppShell(
                           )
                           SignalTradingScreen(
                             viewModel = signalVm,
+                            onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } },
+                            onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
+                          )
+                        }
+                      }
+                      composable("micro_growth") {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                          TradingCenterMiniSwitcher(
+                            activeKey = "micro_growth",
+                            onSelect = { target ->
+                              if (target == "trade") navigateSingleTop("trade")
+                              else if (target != "micro_growth") navController.navigate(target) { launchSingleTop = true }
+                            }
+                          )
+                          MicroGrowthScreen(
+                            viewModel = microVm,
                             onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } },
                             onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
                           )
@@ -1038,6 +1080,7 @@ private fun PremiumTopAppBar(
               "trading_center" -> "Trading Center"
               "quick_trading" -> "AI Quick Trading"
               "signal_trading" -> "AI Signal Trading"
+              "micro_growth" -> "AI Micro Growth"
               "agent" -> strings.screenAiAgent
               "portfolio" -> strings.screenPortfolio
               "performance" -> strings.screenAiPerformance
@@ -1284,6 +1327,7 @@ private fun PremiumDrawerContent(
         "Trading Center" to "trading_center",
         "AI Quick Trading" to "quick_trading",
         "AI Signal Trading" to "signal_trading",
+        "AI Micro Growth" to "micro_growth",
         strings.screenBinanceConnection to "binance",
         strings.screenAiAgentConfig to "ai_config",
         strings.screenCapitalManagement to "capital",
@@ -1342,8 +1386,9 @@ private fun TradingCenterMiniSwitcher(
 ) {
   val tabs = listOf(
     Triple("trade", "Main", ElectricPurple),
-    Triple("quick_trading", "Quick Live", WarningAmber),
-    Triple("signal_trading", "Signals", ElectricBlue)
+    Triple("quick_trading", "Quick", WarningAmber),
+    Triple("signal_trading", "Signals", ElectricBlue),
+    Triple("micro_growth", "Micro", ProfitEmerald)
   )
   Row(
     modifier = Modifier

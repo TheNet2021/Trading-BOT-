@@ -534,3 +534,177 @@ export interface StoredModuleState {
   lastSyncAtMs: number;
 }
 
+// --- AI Micro Capital Growth Engine (Real Binance SPOT Only) ---
+
+export type MicroGrowthOrderStatus =
+  | "PENDING"
+  | "OPEN"
+  | "PARTIALLY_FILLED"
+  | "PROTECTED"
+  | "UNPROTECTED_ALERT"
+  | "CLOSED"
+  | "FAILED"
+  | "REJECTED";
+
+export interface MicroGrowthConfig {
+  maxAllocationPct: number; // default 0.90 (keep >=10% reserve)
+  targetRiskPct: number; // default 0.01 (1% of total capital)
+  maxRiskPct: number; // default 0.02 (2% hard cap)
+  dailyMaxLossUsdt: number; // default 0.09
+  dailyProfitTargetMinUsdt: number; // default 0.10 (stop opening new entries)
+  dailyProfitTargetMaxUsdt: number; // default 0.20 (informational target range)
+  maxOpenPositions: number; // locked to 1
+  maxEntriesPerDay: number; // locked to 2
+  minNetRewardRisk: number; // default 1.5
+  autoTradeEnabled: boolean;
+  notificationsEnabled: boolean;
+  updatedAtMs: number;
+}
+
+export interface MicroGrowthSymbolFilters {
+  symbol: string;
+  baseAsset: string;
+  quoteAsset: string;
+  status: string;
+  minQty: number;
+  maxQty: number;
+  stepSize: number;
+  minPrice: number;
+  maxPrice: number;
+  tickSize: number;
+  minNotional: number;
+}
+
+export interface MicroGrowthAccountSummary {
+  connected: boolean;
+  environment: BinanceEnvironment | "NONE";
+  isMainnet: boolean;
+  spotEnabled: boolean;
+  withdrawalsDisabled: boolean;
+  canTrade: boolean;
+  availableUsdt: number;
+  lockedUsdt: number;
+  investedUsdt: number;
+  totalEquityUsdt: number;
+  reserveUsdt: number;
+  maxAllocationUsdt: number;
+  makerFeeRate: number;
+  takerFeeRate: number;
+  blockerReason: string | null;
+  syncedAtMs: number;
+}
+
+export interface MicroGrowthPosition {
+  id: string;
+  symbol: string;
+  baseAsset: string;
+  orderStatus: MicroGrowthOrderStatus;
+  buyOrderId: string;
+  clientOrderId: string;
+  entryPrice: number;
+  lastPrice: number;
+  quantity: number;
+  investedUsdt: number;
+  entryFeeUsdt: number;
+  entryFeeAsset: string;
+  stopLoss: number;
+  takeProfit: number;
+  expectedGrossProfitUsdt: number;
+  expectedFeesUsdt: number;
+  expectedNetProfitUsdt: number;
+  netRewardRisk: number;
+  ocoOrderListId: number;
+  slOrderId?: string;
+  tpOrderId?: string;
+  slVerified: boolean;
+  tpVerified: boolean;
+  protectionError?: string;
+  unrealizedPnlUsdt: number;
+  openedAtMs: number;
+  entryReason: string;
+  environment: BinanceEnvironment;
+  lastSyncedAtMs: number;
+}
+
+export interface MicroGrowthClosedTrade {
+  id: string;
+  symbol: string;
+  result: "WIN" | "LOSS" | "BREAK_EVEN";
+  entryPrice: number;
+  exitPrice: number;
+  quantity: number;
+  investedUsdt: number;
+  exitNotionalUsdt: number;
+  grossPnlUsdt: number;
+  tradingFeesUsdt: number;
+  feeSource: "BINANCE_EXACT" | "ESTIMATED_SPOT";
+  netRealizedPnlUsdt: number;
+  pnlPct: number;
+  durationMs: number;
+  openedAtMs: number;
+  closedAtMs: number;
+  entryReason: string;
+  exitReason: string;
+  buyOrderId: string;
+  sellOrderId: string;
+  ocoOrderListId: number;
+  environment: BinanceEnvironment;
+}
+
+export interface MicroGrowthNotification {
+  id: string;
+  eventType:
+    | "OPPORTUNITY_DETECTED"
+    | "BUY_CONFIRMED"
+    | "PROTECTION_PLACED"
+    | "PROTECTION_FAILED"
+    | "SL_TRIGGERED"
+    | "TP_TRIGGERED"
+    | "TRADE_CLOSED"
+    | "DAILY_TARGET_REACHED"
+    | "DAILY_LOSS_LIMIT_REACHED"
+    | "API_ERROR";
+  symbol: string;
+  title: string;
+  body: string;
+  createdAtMs: number;
+  acknowledged: boolean;
+}
+
+export interface MicroGrowthAuditEntry {
+  id: string;
+  action: string;
+  symbol: string;
+  status: string;
+  orderId?: string;
+  detail: string;
+  timestampMs: number;
+}
+
+export interface MicroGrowthStats {
+  totalTrades: number;
+  winningTrades: number;
+  losingTrades: number;
+  breakEvenTrades: number;
+  winRatePct: number;
+  totalCumulativeProfitUsdt: number;
+  totalRealizedLossUsdt: number;
+  totalFeesUsdt: number;
+  todayRealizedNetPnlUsdt: number;
+  todayEntriesCount: number;
+  dailyTargetReached: boolean;
+  dailyLossLimitReached: boolean;
+  tradingHaltedReason: string | null;
+}
+
+export interface StoredMicroGrowthState {
+  config: MicroGrowthConfig;
+  activePosition: MicroGrowthPosition | null;
+  closedTrades: MicroGrowthClosedTrade[];
+  notifications: MicroGrowthNotification[];
+  auditLog: MicroGrowthAuditEntry[];
+  entryTimestampsMs: number[];
+  lastSyncAtMs: number;
+}
+
+

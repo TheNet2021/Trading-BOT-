@@ -42,6 +42,16 @@ import {
   updateModuleRiskConfig,
 } from "./modulesService";
 import {
+  ackMicroGrowthNotifications,
+  closeMicroGrowthSpotPosition,
+  computeMicroGrowthStats,
+  fetchMicroGrowthAccount,
+  monitorMicroGrowthForUser,
+  openMicroGrowthSpotPosition,
+  syncMicroGrowthWithBinance,
+  updateMicroGrowthConfig,
+} from "./microGrowthService";
+import {
   buildTechnicalSnapshot,
   evaluateKeepTrackingAdjustment,
   OHLCVCandle,
@@ -3991,6 +4001,71 @@ export default {
         return jsonResponse(request, env, 200, { ...state, stats: computeModuleStats(state.closedTrades) });
       }
 
+      // --- AI Micro Capital Growth Engine (Real Binance SPOT Only — Completely Independent) ---
+      if (method === "GET" && path === "/api/v1/micro-growth/account") {
+        const summary = await fetchMicroGrowthAccount(uid, vault, binanceClient);
+        return jsonResponse(request, env, 200, summary);
+      }
+
+      if (method === "GET" && path === "/api/v1/micro-growth/state") {
+        const state = await vault.getMicroGrowthState(uid);
+        return jsonResponse(request, env, 200, {
+          ...state,
+          stats: computeMicroGrowthStats(state.closedTrades, state.entryTimestampsMs, state.config),
+        });
+      }
+
+      if (method === "POST" && path === "/api/v1/micro-growth/config") {
+        const body = await readJsonBody(request);
+        const updated = await updateMicroGrowthConfig(uid, vault, {
+          maxAllocationPct: body.maxAllocationPct !== undefined ? Number(body.maxAllocationPct) : undefined,
+          targetRiskPct: body.targetRiskPct !== undefined ? Number(body.targetRiskPct) : undefined,
+          maxRiskPct: body.maxRiskPct !== undefined ? Number(body.maxRiskPct) : undefined,
+          dailyMaxLossUsdt: body.dailyMaxLossUsdt !== undefined ? Number(body.dailyMaxLossUsdt) : undefined,
+          dailyProfitTargetMinUsdt: body.dailyProfitTargetMinUsdt !== undefined ? Number(body.dailyProfitTargetMinUsdt) : undefined,
+          dailyProfitTargetMaxUsdt: body.dailyProfitTargetMaxUsdt !== undefined ? Number(body.dailyProfitTargetMaxUsdt) : undefined,
+          minNetRewardRisk: body.minNetRewardRisk !== undefined ? Number(body.minNetRewardRisk) : undefined,
+          autoTradeEnabled: body.autoTradeEnabled !== undefined ? Boolean(body.autoTradeEnabled) : undefined,
+          notificationsEnabled: body.notificationsEnabled !== undefined ? Boolean(body.notificationsEnabled) : undefined,
+        });
+        return jsonResponse(request, env, 200, updated);
+      }
+
+      if (method === "POST" && path === "/api/v1/micro-growth/open") {
+        const body = await readJsonBody(request);
+        const res = await openMicroGrowthSpotPosition(uid, vault, binanceClient, {
+          symbol: String(body.symbol || ""),
+          stopLoss: Number(body.stopLoss || 0),
+          takeProfit: Number(body.takeProfit || 0),
+          entryReason: typeof body.entryReason === "string" ? body.entryReason : undefined,
+          clientOrderId: typeof body.clientOrderId === "string" ? body.clientOrderId : undefined,
+        });
+        return jsonResponse(request, env, 200, res);
+      }
+
+      if (method === "POST" && path === "/api/v1/micro-growth/close") {
+        const body = await readJsonBody(request);
+        const res = await closeMicroGrowthSpotPosition(
+          uid,
+          vault,
+          binanceClient,
+          typeof body.reason === "string" ? body.reason : "Manual Close"
+        );
+        return jsonResponse(request, env, 200, res);
+      }
+
+      if (method === "POST" && path === "/api/v1/micro-growth/sync") {
+        const state = await syncMicroGrowthWithBinance(uid, vault, binanceClient);
+        return jsonResponse(request, env, 200, state);
+      }
+
+      if (method === "POST" && path === "/api/v1/micro-growth/notifications/ack") {
+        const body = await readJsonBody(request);
+        const ids = Array.isArray(body.ids) ? body.ids.map((x: unknown) => String(x)) : undefined;
+        const updated = await ackMicroGrowthNotifications(uid, vault, ids);
+        return jsonResponse(request, env, 200, updated);
+      }
+
       return jsonResponse(request, env, 404, { error: `Route not found: ${method} ${path}` });
     } catch (err) {
       const info = extractBinanceErrorDetails(err);
@@ -4039,6 +4114,9 @@ export default {
           });
           await monitorAllModulesForUser(uid, vault, binanceClient).catch(() => {
             // Isolate independent Quick/Signal module monitoring failures
+          });
+          await monitorMicroGrowthForUser(uid, vault, binanceClient).catch(() => {
+            // Isolate independent Micro Capital Growth Engine monitoring failures
           });
         }
       })()

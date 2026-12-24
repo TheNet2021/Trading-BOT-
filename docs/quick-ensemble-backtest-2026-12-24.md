@@ -100,3 +100,28 @@ Auto execution is restricted to Testnet/Demo until an out-of-sample
 edge after fees is proven. Manual Mainnet trading remains available
 with the same analysis and warnings. Near-zero error is not claimed:
 markets are probabilistic, and the measured gross edge was ~0.
+
+## External engines evaluated (ideas adapted, no code copied)
+
+- Freqtrade (GPL-3.0, Python): protections (StoplossGuard, MaxDrawdown,
+  CooldownPeriod, LowProfitPairs) and hyperopt discipline. Adopted:
+  loss-streak guard concept, reimplemented in Kotlin
+  (`QuickLossGuard`). Rejected: embedding the Python engine/hyperopt on
+  a phone; hyperopt without out-of-sample discipline overfits.
+  https://www.freqtrade.io/en/2022.2/hyperopt/
+- NautilusTrader (LGPL-3.0, Rust/Python): event-driven backtest/live
+  parity and pre-trade risk checks. Adopted: parity principle — same
+  ensemble code path for analysis, scan and auto decisions, risk gates
+  before execution. Rejected: heavy Rust runtime for an Android app.
+  https://www.marketcalls.in/python/vectorbt-vs-nautilustrader.html
+- VectorBT (Apache-2.0 + Commons Clause): vectorized parameter sweeps.
+  Adopted: sweep/abstention analysis offline in the backtest script.
+  Rejected: licence restriction and Python/Numba stack on-device.
+- Microstructure research on Binance perpetuals (Dec 2026): top-of-book
+  imbalance predicts 5m returns statistically, but predicted moves are
+  smaller than the spread; funding/OI describe crowding/cost more than
+  direction. Adopted: costs-first gating and treating funding/OI as
+  context, not direction signals. Rejected: paid microstructure data
+  and HFT-style signals a phone cannot execute profitably after fees.
+  https://www.hft.guru/pdf/perp-microstructure.pdf
+  https://www.quantscopex.com/research/strategy/bitcoin-order-flow-statistical-evaluation

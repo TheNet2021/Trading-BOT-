@@ -283,3 +283,16 @@ object QuickOpportunityScanner {
   fun bestTradable(candidates: List<QuickScanCandidate>): QuickScanCandidate? =
     rank(candidates).firstOrNull { it.result.tradable }
 }
+
+/**
+ * Loss-streak protection (idea adapted from Freqtrade's StoplossGuard /
+ * CooldownPeriod protections, reimplemented originally): after repeated
+ * net losses, auto entry pauses instead of revenge-trading.
+ */
+object QuickLossGuard {
+  const val MAX_CONSECUTIVE_NET_LOSSES = 3
+  fun autoPaused(recentNetPnlNewestFirst: List<Double>): Boolean {
+    if (recentNetPnlNewestFirst.size < MAX_CONSECUTIVE_NET_LOSSES) return false
+    return recentNetPnlNewestFirst.take(MAX_CONSECUTIVE_NET_LOSSES).all { it < 0.0 }
+  }
+}

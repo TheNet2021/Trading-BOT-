@@ -150,3 +150,18 @@ class QuickOpportunityScannerUnitTest {
     )
   }
 }
+
+class QuickLossGuardUnitTest {
+  @org.junit.Test
+  fun threeConsecutiveNetLossesPauseAuto() {
+    org.junit.Assert.assertTrue(
+      com.example.modules.quicktrading.QuickLossGuard.autoPaused(listOf(-0.02, -0.01, -0.03, 0.05))
+    )
+    org.junit.Assert.assertTrue(
+      !com.example.modules.quicktrading.QuickLossGuard.autoPaused(listOf(-0.02, 0.01, -0.03))
+    )
+    org.junit.Assert.assertTrue(
+      !com.example.modules.quicktrading.QuickLossGuard.autoPaused(listOf(-0.02, -0.01))
+    )
+  }
+}

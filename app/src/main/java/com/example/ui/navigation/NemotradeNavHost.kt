@@ -55,6 +55,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -1467,7 +1468,7 @@ private fun PremiumNavRail(
               overflow = TextOverflow.Ellipsis
             )
           },
-          colors = NavigationBarItemDefaults.colors(
+          colors = NavigationRailItemDefaults.colors(
             selectedIconColor = EmeraldPrimary,
             selectedTextColor = EmeraldPrimary,
             unselectedIconColor = TextMuted,

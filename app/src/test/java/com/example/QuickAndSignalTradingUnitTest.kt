@@ -14,6 +14,7 @@ import com.example.modules.common.ModulesAccountSummaryDto
 import com.example.modules.common.RealModulesDirectMath
 import com.example.modules.quicktrading.QuickDirection
 import com.example.modules.quicktrading.QuickTradingConfig
+import com.example.modules.quicktrading.QuickTradeDuration
 import com.example.modules.quicktrading.QuickTradingEngine
 import com.example.modules.signaltrading.MarketSignal
 import com.example.modules.signaltrading.SignalAction
@@ -117,6 +118,30 @@ class QuickAndSignalTradingUnitTest {
     assertEquals(9.10, QuickTradingEngine.suggestedMaxTradeUsdt(4.55), 0.001)
     assertEquals(0.2275, QuickTradingEngine.suggestedMaxDailyLossUsdt(4.55), 0.001)
     assertFalse(QuickTradingEngine.riskLimitsDwarfBalance(100.0, 100.0, 0.0))
+  }
+
+  @Test
+  fun oneMinuteDuration_testnetManualOnly() {
+    assertEquals(
+      QuickTradeDuration.ONE_MIN,
+      QuickTradingEngine.effectiveDuration(QuickTradeDuration.ONE_MIN, isAuto = false, isTestnet = true)
+    )
+    assertEquals(
+      QuickTradeDuration.FIVE_MIN,
+      QuickTradingEngine.effectiveDuration(QuickTradeDuration.ONE_MIN, isAuto = false, isTestnet = false)
+    )
+    assertEquals(
+      QuickTradeDuration.FIVE_MIN,
+      QuickTradingEngine.effectiveDuration(QuickTradeDuration.ONE_MIN, isAuto = true, isTestnet = true)
+    )
+    assertEquals(
+      QuickTradeDuration.FIVE_MIN,
+      QuickTradingEngine.effectiveDuration(QuickTradeDuration.TWO_MIN, isAuto = true, isTestnet = true)
+    )
+    assertEquals(
+      QuickTradeDuration.FIFTEEN_MIN,
+      QuickTradingEngine.effectiveDuration(QuickTradeDuration.FIFTEEN_MIN, isAuto = true, isTestnet = false)
+    )
   }
 
   @Test

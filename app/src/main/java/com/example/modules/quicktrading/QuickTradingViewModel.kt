@@ -645,9 +645,9 @@ class QuickTradingViewModel(
     val amount = amountOverride ?: config.defaultAmountUsdt
     val isAuto = source == "AI_AUTO"
     val requestedDuration = durationOverride ?: config.defaultDuration
-    val duration = if (isAuto && requestedDuration.minutes < QuickEnsembleEngine.AUTO_MIN_DURATION_MINUTES) {
-      QuickTradeDuration.FIVE_MIN
-    } else requestedDuration
+    val duration = QuickTradingEngine.effectiveDuration(
+      requestedDuration, isAuto, environment == BinanceEnvironment.TESTNET
+    )
     val effectiveLeverage = if (isAuto) {
       minOf(config.leverage, QuickEnsembleEngine.AUTO_MAX_LEVERAGE)
     } else config.leverage
@@ -673,8 +673,20 @@ class QuickTradingViewModel(
     }
 
     val clientOrderId = "NMQO_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-    val reason = (signalOverride ?: state.aiSignal)?.rationale?.takeIf { it.isNotBlank() }
-      ?: "$source ${direction.name} ${duration.label}"
+    val decisionSignal = signalOverride ?: state.aiSignal
+    val reason = buildString {
+      append(decisionSignal?.rationale?.takeIf { it.isNotBlank() }
+        ?: "$source ${direction.name} ${duration.label}")
+      // Calibration record: decision + factors travel with the trade and
+      // its net result in history (entryReason on the closed record).
+      append(" dir=").append(decisionSignal?.direction?.name ?: "NONE")
+      append(" tradable=").append(decisionSignal?.ensemble?.tradable ?: false)
+      append(" againstEngine=").append(
+        decisionSignal?.ensemble?.tradable != true && source == "MANUAL"
+      )
+      append(" env=").append(environment.name)
+      append(" dur=").append(duration.label)
+    }
 
     viewModelScope.launch {
       _uiState.update { it.copy(isSubmittingOrder = true, bannerMessage = null) }

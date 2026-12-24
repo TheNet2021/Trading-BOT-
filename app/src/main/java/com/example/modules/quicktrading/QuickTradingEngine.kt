@@ -27,6 +27,22 @@ object QuickTradingEngine {
   const val MIN_AUTO_CONFIDENCE = 50
   const val MAX_AUTO_CONFIDENCE = 58
 
+  /**
+   * Effective Quick duration: 1m is manual Testnet practice only. Auto
+   * (any environment) keeps a 5-minute minimum so the cost gate is never
+   * weakened; manual Mainnet 1m is raised to 5m.
+   */
+  fun effectiveDuration(
+    requested: QuickTradeDuration,
+    isAuto: Boolean,
+    isTestnet: Boolean
+  ): QuickTradeDuration = when {
+    isAuto && requested.minutes < 5 -> QuickTradeDuration.FIVE_MIN
+    !isAuto && !isTestnet && requested == QuickTradeDuration.ONE_MIN ->
+      QuickTradeDuration.FIVE_MIN
+    else -> requested
+  }
+
   fun clampAutoConfidence(value: Int): Int =
     value.coerceIn(MIN_AUTO_CONFIDENCE, MAX_AUTO_CONFIDENCE)
 

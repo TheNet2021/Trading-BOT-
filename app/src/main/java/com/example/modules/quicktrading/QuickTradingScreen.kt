@@ -603,7 +603,17 @@ fun QuickTradingScreen(
               }
               Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuickStatChip("RSI 14", "%.1f".format(sig.rsi14), CyanGlow, Modifier.weight(1f))
-                QuickStatChip("EMA", sig.emaTrend, ElectricPurple, Modifier.weight(1f))
+                QuickStatChip(
+                  "EMA",
+                  when (sig.emaTrend.uppercase()) {
+                    "BULLISH" -> strings.emaBullishLabel
+                    "BEARISH" -> strings.emaBearishLabel
+                    "MILD_UP" -> strings.emaMildUpLabel
+                    "MILD_DOWN" -> strings.emaMildDownLabel
+                    else -> strings.emaNeutralLabel
+                  },
+                  ElectricPurple, Modifier.weight(1f)
+                )
                 QuickStatChip(
                   strings.volumeWordLabel,
                   if (sig.volumeRatio > 0.0) "${"%.1f".format(sig.volumeRatio)}x" else "—",
@@ -655,6 +665,24 @@ fun QuickTradingScreen(
                     style = MaterialTheme.typography.bodySmall, color = WarningAmber, fontWeight = FontWeight.SemiBold
                   )
                 }
+                if (ens.abstainReasons.isNotEmpty() || !ens.tradable) {
+                  Text(
+                    when {
+                      ens.score > 0 -> strings.quickLeanUpNoEntry
+                      ens.score < 0 -> strings.quickLeanDownNoEntry
+                      else -> strings.quickNoEntryAbstain
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = WarningAmber,
+                    fontWeight = FontWeight.ExtraBold
+                  )
+                  Text(
+                    strings.quickManualAgainstEngine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LossCrimson,
+                    fontWeight = FontWeight.SemiBold
+                  )
+                }
                 Text(strings.quickCalibratedNote, style = MaterialTheme.typography.labelSmall, color = TextMuted)
               if (state.scannedCoinsCount > 0) {
                 Spacer(modifier = Modifier.height(6.dp))
@@ -680,7 +708,7 @@ fun QuickTradingScreen(
           TerminalCard(containerColor = DarkNavySurface, borderColor = ElectricPurple.copy(alpha = 0.5f), padding = 14.dp) {
             Text(strings.timedDurationLabel, style = MaterialTheme.typography.labelMedium, color = TextSecondary, fontWeight = FontWeight.SemiBold, maxLines = 2)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              QuickTradeDuration.entries.forEach { dur ->
+              QuickTradeDuration.entries.filter { isTestnet || it != QuickTradeDuration.ONE_MIN }.forEach { dur ->
                 val selected = state.config.defaultDuration == dur
                 Surface(
                   shape = RoundedCornerShape(12.dp),
@@ -702,6 +730,14 @@ fun QuickTradingScreen(
               }
             }
 
+            if (isTestnet && state.config.defaultDuration == QuickTradeDuration.ONE_MIN) {
+              Text(
+                strings.quickOneMinTestnetNote,
+                style = MaterialTheme.typography.labelSmall,
+                color = WarningAmber,
+                fontWeight = FontWeight.SemiBold
+              )
+            }
             var amtInput by remember(state.config.defaultAmountUsdt) {
               mutableStateOf(if (state.config.defaultAmountUsdt % 1.0 == 0.0) state.config.defaultAmountUsdt.toInt().toString() else "%.2f".format(state.config.defaultAmountUsdt))
             }

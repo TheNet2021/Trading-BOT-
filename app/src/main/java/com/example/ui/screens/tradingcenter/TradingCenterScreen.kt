@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import com.example.modules.autonomousengine.AutonomousEngineUiState
 import com.example.modules.capitalprotection.CapitalProtectionUiState
 import com.example.modules.marketintelligence.MarketIntelligenceUiState
+import com.example.modules.profitoptimization.ProfitOptimizationUiState
 import com.example.modules.microgrowth.MicroGrowthUiState
 import com.example.modules.quicktrading.QuickTradingUiState
 import com.example.modules.signaltrading.SignalAction
@@ -71,13 +72,15 @@ fun TradingCenterScreen(
   autonomousState: AutonomousEngineUiState = AutonomousEngineUiState(),
   marketIntelState: MarketIntelligenceUiState = MarketIntelligenceUiState(),
   capitalProtectionState: CapitalProtectionUiState = CapitalProtectionUiState(),
+  profitOptimizationState: ProfitOptimizationUiState = ProfitOptimizationUiState(),
   onOpenMainTrading: () -> Unit,
   onOpenQuickTrading: () -> Unit,
   onOpenSignalTrading: () -> Unit,
   onOpenMicroGrowth: () -> Unit = {},
   onOpenAutonomousEngine: () -> Unit = {},
   onOpenMarketIntelligence: () -> Unit = {},
-  onOpenCapitalProtection: () -> Unit = {}
+  onOpenCapitalProtection: () -> Unit = {},
+  onOpenProfitOptimization: () -> Unit = {}
 ) {
   val activeSignalsCount = signalState.signals.count { it.action != SignalAction.HOLD }
 
@@ -94,7 +97,7 @@ fun TradingCenterScreen(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-          StatusPill("7 ISOLATED MODULES", CyanGlow)
+          StatusPill("8 ISOLATED MODULES", CyanGlow)
           StatusPill("ZERO CROSS-MIXING", ProfitEmerald)
         }
         Text(
@@ -287,6 +290,32 @@ fun TradingCenterScreen(
         actionLabel = "Open Capital Protection",
         testTag = "trading_center_open_capital_protection",
         onClick = onOpenCapitalProtection
+      )
+    }
+
+    // 8. Profit Optimization Engine (Risk-Adjusted NET Spot Performance)
+    item {
+      val poDaily = profitOptimizationState.state.daily
+      val poBase = profitOptimizationState.state.baseline
+      val poAccent = if (poBase.netAlphaUsdt >= 0) ProfitEmerald else WarningAmber
+      TradingModuleCard(
+        title = "Profit Optimization Engine",
+        subtitle = "Net-after-fees optimization: confirmed pullbacks, dynamic ATR/S&R stops, ≥1.5:1 net R:R, justified trailing, $0.10–$0.20 optional soft target, realized-only reinvestment & no-trade baseline.",
+        icon = Icons.AutoMirrored.Filled.TrendingUp,
+        accentColor = poAccent,
+        badges = listOf(
+          "NET-FIRST" to ProfitEmerald,
+          (if (poDaily.softTargetReached) "TARGET HALT" else "SOFT $0.10-$0.20") to if (poDaily.softTargetReached) WarningAmber else CyanGlow,
+          "${(profitOptimizationState.state.config.capitalReservePct * 100).toInt()}% RESERVE" to ElectricPurple
+        ),
+        metrics = listOf(
+          "Net Alpha vs Cash" to "${if (poBase.netAlphaUsdt >= 0) "+" else ""}$${"%.4f".format(poBase.netAlphaUsdt)} (${poBase.verdict.replace("_", " ")})",
+          "Today Net / Entries" to "${if (poDaily.todayRealizedNetPnlUsdt >= 0) "+" else ""}$${"%.4f".format(poDaily.todayRealizedNetPnlUsdt)} • ${poDaily.todayEntriesCount}/${profitOptimizationState.state.config.maxEntriesPerDay}",
+          "Missed / Rejected" to "${profitOptimizationState.state.missedOpportunities.size} / ${profitOptimizationState.state.rejectedOpportunities.size}"
+        ),
+        actionLabel = "Open Profit Optimization",
+        testTag = "trading_center_open_profit_optimization",
+        onClick = onOpenProfitOptimization
       )
     }
 

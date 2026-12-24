@@ -982,9 +982,117 @@ export class FreePlanStorageVault {
     }
     return trimmed;
   }
+
+  async getProfitOptimizationState(uid: string): Promise<import("./types").StoredProfitOptimizationState> {
+    const key = `profit_optimization_state:${uid}`;
+    const defaultConfig: import("./types").PoConfig = {
+      capitalReservePct: 0.15,
+      baseRiskPct: 0.01,
+      minNetRewardRisk: 1.5,
+      dailyTargetMinUsdt: 0.1,
+      dailyTargetMaxUsdt: 0.2,
+      stopAfterSoftTargetReached: true,
+      stopAtTargetBand: "MIN",
+      maxEntriesPerDay: 2,
+      maxSpreadPct: 0.2,
+      maxAtrPct: 3.5,
+      maxAtrSpikeRatio: 2.2,
+      makerFeeRate: 0.001,
+      takerFeeRate: 0.001,
+      slippageRatePerSide: 0.0005,
+      trailingActivateAtR: 1.0,
+      trailingAtrMultiplier: 1.5,
+      trailingMinLockNetUsdt: 0.01,
+      cooldownAfterLossMinutes: 60,
+      updatedAtMs: 0,
+    };
+    const empty: import("./types").StoredProfitOptimizationState = {
+      config: defaultConfig,
+      startingCapitalBaseUsdt: 4.5,
+      closedTrades: [],
+      entryTimestampsMs: [],
+      rejectedOpportunities: [],
+      missedOpportunities: [],
+      lastEvaluation: null,
+      lastTrailingEvaluation: null,
+      lastUpdatedAtMs: 0,
+    };
+    const stored = this.env.NEMOTRADE_KV
+      ? await this.getJson<import("./types").StoredProfitOptimizationState>(key)
+      : (memoryProfitOptimizationStates.get(key) || null);
+    if (!stored) return empty;
+    const rawMin = Math.max(0.01, Math.min(50, Number(stored.config?.dailyTargetMinUsdt ?? 0.1)));
+    const rawMax = Math.max(rawMin, Math.min(100, Number(stored.config?.dailyTargetMaxUsdt ?? 0.2)));
+    return {
+      ...empty,
+      ...stored,
+      startingCapitalBaseUsdt: Math.max(1, Number(stored.startingCapitalBaseUsdt ?? 4.5)),
+      config: {
+        ...defaultConfig,
+        ...(stored.config || {}),
+        // Hard server-side risk-adjusted clamps
+        capitalReservePct: Math.min(0.5, Math.max(0.05, Number(stored.config?.capitalReservePct ?? 0.15))),
+        baseRiskPct: Math.min(0.02, Math.max(0.0025, Number(stored.config?.baseRiskPct ?? 0.01))),
+        minNetRewardRisk: Math.max(1.5, Number(stored.config?.minNetRewardRisk ?? 1.5)),
+        dailyTargetMinUsdt: rawMin,
+        dailyTargetMaxUsdt: rawMax,
+        stopAtTargetBand: stored.config?.stopAtTargetBand === "MAX" ? "MAX" : "MIN",
+        maxEntriesPerDay: Math.min(3, Math.max(1, Math.round(Number(stored.config?.maxEntriesPerDay ?? 2)))),
+        maxSpreadPct: Math.min(1.0, Math.max(0.02, Number(stored.config?.maxSpreadPct ?? 0.2))),
+        maxAtrPct: Math.min(10, Math.max(0.5, Number(stored.config?.maxAtrPct ?? 3.5))),
+        maxAtrSpikeRatio: Math.min(5.0, Math.max(1.2, Number(stored.config?.maxAtrSpikeRatio ?? 2.2))),
+        makerFeeRate: Math.min(0.005, Math.max(0, Number(stored.config?.makerFeeRate ?? 0.001))),
+        takerFeeRate: Math.min(0.005, Math.max(0, Number(stored.config?.takerFeeRate ?? 0.001))),
+        slippageRatePerSide: Math.min(0.01, Math.max(0, Number(stored.config?.slippageRatePerSide ?? 0.0005))),
+        trailingActivateAtR: Math.max(0.75, Math.min(4.0, Number(stored.config?.trailingActivateAtR ?? 1.0))),
+        trailingAtrMultiplier: Math.max(0.8, Math.min(4.0, Number(stored.config?.trailingAtrMultiplier ?? 1.5))),
+        trailingMinLockNetUsdt: Math.max(0, Math.min(10, Number(stored.config?.trailingMinLockNetUsdt ?? 0.01))),
+        cooldownAfterLossMinutes: Math.max(15, Math.min(1440, Math.round(Number(stored.config?.cooldownAfterLossMinutes ?? 60)))),
+      },
+      closedTrades: Array.isArray(stored.closedTrades) ? stored.closedTrades : [],
+      entryTimestampsMs: Array.isArray(stored.entryTimestampsMs) ? stored.entryTimestampsMs : [],
+      rejectedOpportunities: Array.isArray(stored.rejectedOpportunities) ? stored.rejectedOpportunities : [],
+      missedOpportunities: Array.isArray(stored.missedOpportunities) ? stored.missedOpportunities : [],
+    };
+  }
+
+  async saveProfitOptimizationState(
+    uid: string,
+    state: import("./types").StoredProfitOptimizationState
+  ): Promise<import("./types").StoredProfitOptimizationState> {
+    const key = `profit_optimization_state:${uid}`;
+    const rawMin = Math.max(0.01, Math.min(50, state.config.dailyTargetMinUsdt));
+    const rawMax = Math.max(rawMin, Math.min(100, state.config.dailyTargetMaxUsdt));
+    const trimmed: import("./types").StoredProfitOptimizationState = {
+      ...state,
+      startingCapitalBaseUsdt: Math.max(1, state.startingCapitalBaseUsdt),
+      config: {
+        ...state.config,
+        capitalReservePct: Math.min(0.5, Math.max(0.05, state.config.capitalReservePct)),
+        baseRiskPct: Math.min(0.02, Math.max(0.0025, state.config.baseRiskPct)),
+        minNetRewardRisk: Math.max(1.5, state.config.minNetRewardRisk),
+        dailyTargetMinUsdt: rawMin,
+        dailyTargetMaxUsdt: rawMax,
+        stopAtTargetBand: state.config.stopAtTargetBand === "MAX" ? "MAX" : "MIN",
+        maxEntriesPerDay: Math.min(3, Math.max(1, Math.round(state.config.maxEntriesPerDay))),
+      },
+      closedTrades: state.closedTrades.slice(0, 250),
+      entryTimestampsMs: state.entryTimestampsMs.slice(-100),
+      rejectedOpportunities: state.rejectedOpportunities.slice(0, 150),
+      missedOpportunities: state.missedOpportunities.slice(0, 150),
+      lastUpdatedAtMs: Date.now(),
+    };
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(key, trimmed);
+    } else {
+      memoryProfitOptimizationStates.set(key, trimmed);
+    }
+    return trimmed;
+  }
 }
 
 const memoryMicroGrowthStates = new Map<string, import("./types").StoredMicroGrowthState>();
 const memoryAutonomousSpotStates = new Map<string, import("./types").StoredAutonomousSpotState>();
 const memoryMarketIntelligenceStates = new Map<string, import("./types").StoredMarketIntelligenceState>();
 const memoryCapitalProtectionStates = new Map<string, import("./types").StoredCapitalProtectionState>();
+const memoryProfitOptimizationStates = new Map<string, import("./types").StoredProfitOptimizationState>();

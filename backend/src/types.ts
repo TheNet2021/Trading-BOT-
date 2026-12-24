@@ -1313,3 +1313,236 @@ export interface StoredCapitalProtectionState {
   lastUpdatedAtMs: number;
 }
 
+// ---------------------------------------------------------------------------
+// Profit Optimization Engine (Risk-Adjusted NET Spot Performance)
+// ---------------------------------------------------------------------------
+
+export type PoDecisionStatus = "OPTIMIZED_READY" | "REJECTED" | "MISSED_SKIPPED";
+
+export type PoRejectionCode =
+  | "SPREAD_UNFAVORABLE"
+  | "VOLATILITY_EXCESSIVE"
+  | "NO_CONFIRMED_PULLBACK"
+  | "STRUCTURE_UNFAVORABLE"
+  | "HTF_TREND_NOT_BULLISH"
+  | "INSUFFICIENT_NET_RR"
+  | "NON_POSITIVE_NET_PROFIT"
+  | "DAILY_SOFT_TARGET_REACHED"
+  | "DAILY_ENTRY_CAP_REACHED"
+  | "INSUFFICIENT_DEPLOYABLE_AFTER_RESERVE"
+  | "LOSS_RECOVERY_GUARD_ACTIVE"
+  | "INSUFFICIENT_CLOSED_CANDLES"
+  | "STALE_DATA";
+
+export type PoTrailingAction = "HOLD_INITIAL_SL" | "ACTIVATE_TRAILING" | "RAISE_TRAILING_SL" | "NO_JUSTIFICATION";
+
+export interface PoConfig {
+  capitalReservePct: number; // default 0.15 (15% kept unallocated), clamped 0.05..0.50
+  baseRiskPct: number; // default 0.01 (1% of deployable realized-only equity), clamped 0.0025..0.02
+  minNetRewardRisk: number; // hard floor >= 1.5
+  dailyTargetMinUsdt: number; // optional soft target low end (default 0.10)
+  dailyTargetMaxUsdt: number; // optional soft target high end (default 0.20)
+  stopAfterSoftTargetReached: boolean; // default true
+  stopAtTargetBand: "MIN" | "MAX"; // default "MIN" (stop once 0.10 reached)
+  maxEntriesPerDay: number; // default 2 (1..3, never raised to recover losses)
+  maxSpreadPct: number; // default 0.20%
+  maxAtrPct: number; // default 3.5% on 15m
+  maxAtrSpikeRatio: number; // default 2.2x vs prior ATR median/mean
+  makerFeeRate: number; // default 0.001 (10 bps)
+  takerFeeRate: number; // default 0.001 (10 bps)
+  slippageRatePerSide: number; // default 0.0005 (5 bps)
+  trailingActivateAtR: number; // default 1.0 (only trail once >= +1.0R net!)
+  trailingAtrMultiplier: number; // default 1.5
+  trailingMinLockNetUsdt: number; // default 0.01 (must lock net profit after costs)
+  cooldownAfterLossMinutes: number; // default 60 (never increase frequency to recover losses)
+  updatedAtMs: number;
+}
+
+export interface PoCapitalSnapshot {
+  startingCapitalBaseUsdt: number;
+  liveAvailableUsdt: number;
+  unrealizedPnlIgnoredUsdt: number;
+  cumulativeRealizedNetPnlUsdt: number;
+  realizedOnlyEquityUsdt: number; // starting + realizedPnL (NEVER unrealized)
+  reinvestableRealizedProfitUsdt: number; // max(0, cumulativeRealizedNetPnlUsdt)
+  reservedCapitalUsdt: number;
+  deployableCapitalUsdt: number;
+  currentRiskBudgetUsdt: number;
+  consecutiveLosses: number;
+  lossRecoverySizingBlocked: true;
+  unrealizedReinvestmentBlocked: true;
+}
+
+export interface PoEntryStructureCheck {
+  htf1hBias: "BULLISH" | "BEARISH" | "NEUTRAL";
+  ema9: number;
+  ema21: number;
+  ema50: number;
+  rsi14: number;
+  macdHistogram: number;
+  priorSupport: number;
+  priorResistance: number;
+  swingHigherLowConfirmed: boolean;
+  pullbackToValueZone: boolean;
+  rejectionBounceConfirmed: boolean;
+  structureScore: number; // 0..100
+  atr14: number;
+  atrPct: number;
+  atrSpikeRatio: number;
+  spreadPct: number;
+  summary: string;
+}
+
+export interface PoDynamicStops {
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit: number;
+  slAnchor: string; // e.g. "SWING_SUPPORT_MINUS_ATR" | "ATR_STOP"
+  tpAnchor: string; // e.g. "RESISTANCE_BUFFER" | "ATR_EXTENSION"
+  stopDistancePct: number;
+  targetDistancePct: number;
+}
+
+export interface PoCostAndRewardBreakdown {
+  notionalUsdt: number;
+  quantity: number;
+  entryFeeUsdt: number;
+  exitFeeTpUsdt: number;
+  exitFeeSlUsdt: number;
+  spreadCostUsdt: number;
+  slippageCostUsdt: number;
+  totalExpectedCostsUsdt: number;
+  expectedGrossProfitUsdt: number;
+  expectedNetProfitUsdt: number;
+  expectedMaxGrossLossUsdt: number;
+  expectedMaxNetLossUsdt: number;
+  grossRewardRiskRatio: number;
+  netRewardRiskRatio: number;
+  feeDragPctOfGrossProfit: number;
+}
+
+export interface PoOptimizationEvaluation {
+  id: string;
+  symbol: string;
+  status: PoDecisionStatus;
+  approved: boolean;
+  rejectionCodes: PoRejectionCode[];
+  reasons: string[];
+  structure: PoEntryStructureCheck | null;
+  stops: PoDynamicStops | null;
+  economics: PoCostAndRewardBreakdown | null;
+  capital: PoCapitalSnapshot;
+  dailySoftTargetLabel: string;
+  evaluatedAtMs: number;
+}
+
+export interface PoTrailingEvaluation {
+  symbol: string;
+  action: PoTrailingAction;
+  justified: boolean;
+  reason: string;
+  entryPrice: number;
+  currentPrice: number;
+  peakPrice: number;
+  currentStopLoss: number;
+  recommendedStopLoss: number;
+  quantity: number;
+  unrealizedGrossPnlUsdt: number;
+  estimatedRoundTripCostsUsdt: number;
+  unrealizedNetPnlUsdt: number;
+  currentNetR: number;
+  lockedNetProfitAtNewSlUsdt: number;
+  evaluatedAtMs: number;
+}
+
+export interface PoTradeRecord {
+  id: string;
+  symbol: string;
+  entryPrice: number;
+  exitPrice: number;
+  quantity: number;
+  entryFeeUsdt: number;
+  exitFeeUsdt: number;
+  slippageUsdt: number;
+  totalCostsUsdt: number;
+  expectedNetProfitUsdt: number;
+  realizedGrossPnlUsdt: number;
+  realizedNetPnlUsdt: number;
+  slippageVarianceUsdt: number; // realizedNet - expectedNet (or vs gross-fees)
+  exitReason: string;
+  trailingUsed: boolean;
+  openedAtMs: number;
+  closedAtMs: number;
+}
+
+export interface PoOpportunityLogItem {
+  id: string;
+  symbol: string;
+  category: "REJECTED" | "MISSED";
+  codes: PoRejectionCode[];
+  reasons: string[];
+  referencePrice: number;
+  proposedStopLoss: number | null;
+  proposedTakeProfit: number | null;
+  netRewardRiskRatio: number | null;
+  expectedNetProfitUsdt: number | null;
+  spreadPct: number | null;
+  atrPct: number | null;
+  followUpPrice: number | null;
+  hypotheticalNetOutcomeUsdt: number | null;
+  recordedAtMs: number;
+  followedUpAtMs: number | null;
+}
+
+export interface PoBaselineComparison {
+  startingCapitalBaseUsdt: number;
+  strategyEndingEquityUsdt: number;
+  noTradeBaselineEquityUsdt: number;
+  strategyRealizedNetPnlUsdt: number;
+  noTradeBaselinePnlUsdt: 0;
+  netAlphaUsdt: number;
+  netAlphaPct: number;
+  totalTrades: number;
+  winningTrades: number;
+  losingTrades: number;
+  winRatePct: number;
+  totalFeesPaidUsdt: number;
+  totalSlippagePaidUsdt: number;
+  feeDragPctOfGrossWins: number;
+  profitFactor: number;
+  expectancyNetUsdt: number;
+  maxDrawdownUsdt: number;
+  riskAdjustedRatio: number; // netPnL / max(maxDrawdown, 0.01)
+  verdict: "OUTPERFORMING_NO_TRADE" | "CAPITAL_PRESERVED_FLAT" | "UNDERPERFORMING_NO_TRADE";
+  summary: string;
+}
+
+export interface PoDailyStatus {
+  utcDay: string;
+  todayRealizedNetPnlUsdt: number;
+  todayEntriesCount: number;
+  softTargetMinUsdt: number;
+  softTargetMaxUsdt: number;
+  activeStopThresholdUsdt: number;
+  softTargetReached: boolean;
+  mustTradeToHitTarget: false;
+  newEntriesAllowed: boolean;
+  blockedReason: string | null;
+  remainingCooldownSeconds: number;
+  progressPctToSoftTarget: number;
+}
+
+export interface StoredProfitOptimizationState {
+  config: PoConfig;
+  startingCapitalBaseUsdt: number;
+  closedTrades: PoTradeRecord[];
+  entryTimestampsMs: number[];
+  rejectedOpportunities: PoOpportunityLogItem[];
+  missedOpportunities: PoOpportunityLogItem[];
+  lastEvaluation: PoOptimizationEvaluation | null;
+  lastTrailingEvaluation: PoTrailingEvaluation | null;
+  lastUpdatedAtMs: number;
+}
+
+
+

@@ -77,6 +77,14 @@ import {
   updateCapitalProtectionConfig,
 } from "./capitalProtectionEngine";
 import {
+  buildFullResponse as buildProfitOptimizationResponse,
+  evaluateSymbolLive as evaluateProfitOptimizationLive,
+  evaluateTrailingLive as evaluateProfitOptimizationTrailingLive,
+  recordRealizedTrade as recordProfitOptimizationTrade,
+  refreshOpportunityFollowUps,
+  updateProfitOptimizationConfig,
+} from "./profitOptimizationEngine";
+import {
   buildTechnicalSnapshot,
   evaluateKeepTrackingAdjustment,
   OHLCVCandle,
@@ -4269,6 +4277,96 @@ export default {
         const ids = Array.isArray(body.ids) ? body.ids.map((x: unknown) => String(x)) : undefined;
         const updated = await ackCapitalProtectionAlerts(uid, vault, ids);
         return jsonResponse(request, env, 200, updated);
+      }
+
+      // --- PROFIT OPTIMIZATION ENGINE (Risk-Adjusted NET Spot Performance) ---
+      if (method === "GET" && path === "/api/v1/profit-optimization/state") {
+        const state = await vault.getProfitOptimizationState(uid);
+        return jsonResponse(request, env, 200, buildProfitOptimizationResponse(state));
+      }
+
+      if (method === "POST" && path === "/api/v1/profit-optimization/config") {
+        const body = await readJsonBody(request);
+        const updated = await updateProfitOptimizationConfig(uid, vault, {
+          startingCapitalBaseUsdt:
+            body.startingCapitalBaseUsdt !== undefined ? Number(body.startingCapitalBaseUsdt) : undefined,
+          capitalReservePct: body.capitalReservePct !== undefined ? Number(body.capitalReservePct) : undefined,
+          baseRiskPct: body.baseRiskPct !== undefined ? Number(body.baseRiskPct) : undefined,
+          minNetRewardRisk: body.minNetRewardRisk !== undefined ? Number(body.minNetRewardRisk) : undefined,
+          dailyTargetMinUsdt: body.dailyTargetMinUsdt !== undefined ? Number(body.dailyTargetMinUsdt) : undefined,
+          dailyTargetMaxUsdt: body.dailyTargetMaxUsdt !== undefined ? Number(body.dailyTargetMaxUsdt) : undefined,
+          stopAfterSoftTargetReached:
+            body.stopAfterSoftTargetReached !== undefined ? Boolean(body.stopAfterSoftTargetReached) : undefined,
+          stopAtTargetBand:
+            body.stopAtTargetBand === "MAX" ? "MAX" : body.stopAtTargetBand === "MIN" ? "MIN" : undefined,
+          maxEntriesPerDay: body.maxEntriesPerDay !== undefined ? Number(body.maxEntriesPerDay) : undefined,
+          maxSpreadPct: body.maxSpreadPct !== undefined ? Number(body.maxSpreadPct) : undefined,
+          maxAtrPct: body.maxAtrPct !== undefined ? Number(body.maxAtrPct) : undefined,
+          maxAtrSpikeRatio: body.maxAtrSpikeRatio !== undefined ? Number(body.maxAtrSpikeRatio) : undefined,
+          makerFeeRate: body.makerFeeRate !== undefined ? Number(body.makerFeeRate) : undefined,
+          takerFeeRate: body.takerFeeRate !== undefined ? Number(body.takerFeeRate) : undefined,
+          slippageRatePerSide: body.slippageRatePerSide !== undefined ? Number(body.slippageRatePerSide) : undefined,
+          trailingActivateAtR: body.trailingActivateAtR !== undefined ? Number(body.trailingActivateAtR) : undefined,
+          trailingAtrMultiplier:
+            body.trailingAtrMultiplier !== undefined ? Number(body.trailingAtrMultiplier) : undefined,
+          trailingMinLockNetUsdt:
+            body.trailingMinLockNetUsdt !== undefined ? Number(body.trailingMinLockNetUsdt) : undefined,
+          cooldownAfterLossMinutes:
+            body.cooldownAfterLossMinutes !== undefined ? Number(body.cooldownAfterLossMinutes) : undefined,
+        });
+        return jsonResponse(request, env, 200, buildProfitOptimizationResponse(updated));
+      }
+
+      if (method === "POST" && path === "/api/v1/profit-optimization/evaluate") {
+        const body = await readJsonBody(request);
+        const res = await evaluateProfitOptimizationLive(
+          uid,
+          vault,
+          binanceClient,
+          String(body.symbol || "SOLUSDT"),
+          body.unrealizedPnlIgnoredUsdt !== undefined ? Number(body.unrealizedPnlIgnoredUsdt) : 0
+        );
+        return jsonResponse(request, env, 200, res);
+      }
+
+      if (method === "POST" && path === "/api/v1/profit-optimization/trailing") {
+        const body = await readJsonBody(request);
+        const res = await evaluateProfitOptimizationTrailingLive(uid, vault, binanceClient, {
+          symbol: String(body.symbol || "SOLUSDT"),
+          entryPrice: Number(body.entryPrice || 0),
+          peakPrice: Number(body.peakPrice || 0),
+          currentStopLoss: Number(body.currentStopLoss || 0),
+          initialStopLoss: Number(body.initialStopLoss || 0),
+          quantity: Number(body.quantity || 0),
+          currentPrice: body.currentPrice !== undefined ? Number(body.currentPrice) : undefined,
+          atr14: body.atr14 !== undefined ? Number(body.atr14) : undefined,
+        });
+        return jsonResponse(request, env, 200, res);
+      }
+
+      if (method === "POST" && path === "/api/v1/profit-optimization/record-trade") {
+        const body = await readJsonBody(request);
+        const res = await recordProfitOptimizationTrade(uid, vault, {
+          symbol: String(body.symbol || "SOLUSDT"),
+          entryPrice: Number(body.entryPrice || 0),
+          exitPrice: Number(body.exitPrice || 0),
+          quantity: Number(body.quantity || 0),
+          entryFeeUsdt: body.entryFeeUsdt !== undefined ? Number(body.entryFeeUsdt) : undefined,
+          exitFeeUsdt: body.exitFeeUsdt !== undefined ? Number(body.exitFeeUsdt) : undefined,
+          slippageUsdt: body.slippageUsdt !== undefined ? Number(body.slippageUsdt) : undefined,
+          expectedNetProfitUsdt:
+            body.expectedNetProfitUsdt !== undefined ? Number(body.expectedNetProfitUsdt) : undefined,
+          exitReason: body.exitReason !== undefined ? String(body.exitReason) : undefined,
+          trailingUsed: body.trailingUsed !== undefined ? Boolean(body.trailingUsed) : undefined,
+          openedAtMs: body.openedAtMs !== undefined ? Number(body.openedAtMs) : undefined,
+          closedAtMs: body.closedAtMs !== undefined ? Number(body.closedAtMs) : undefined,
+        });
+        return jsonResponse(request, env, 200, res);
+      }
+
+      if (method === "POST" && path === "/api/v1/profit-optimization/opportunities/followup") {
+        const res = await refreshOpportunityFollowUps(uid, vault, binanceClient);
+        return jsonResponse(request, env, 200, res);
       }
 
       return jsonResponse(request, env, 404, { error: `Route not found: ${method} ${path}` });

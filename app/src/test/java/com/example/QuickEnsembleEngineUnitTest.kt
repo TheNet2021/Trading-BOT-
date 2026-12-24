@@ -113,3 +113,40 @@ class QuickEnsembleEngineUnitTest {
     assertTrue(r.stopPct < r.targetPct)
   }
 }
+
+class QuickOpportunityScannerUnitTest {
+  private fun result(tradable: Boolean, prob: Int, score: Double, move: Double) =
+    com.example.modules.quicktrading.QuickEnsembleEngine.Result(
+      direction = if (tradable) com.example.modules.quicktrading.QuickDirection.UP
+        else com.example.modules.quicktrading.QuickDirection.NEUTRAL,
+      probabilityPct = prob, score = score,
+      regime = com.example.modules.quicktrading.QuickMarketRegime.TREND_UP,
+      factors = emptyList(), abstainReasons = emptyList(),
+      timeframeScores = emptyMap(), agreementPct = 100,
+      expectedMovePct = move, roundTripCostPct = 0.12,
+      targetPct = 0.3, stopPct = 0.19, tradable = tradable
+    )
+
+  @org.junit.Test
+  fun betterCandidateThanEthIsChosen() {
+    val candidates = listOf(
+      com.example.modules.quicktrading.QuickScanCandidate("ETHUSDT", result(false, 52, 10.0, 0.1)),
+      com.example.modules.quicktrading.QuickScanCandidate("SOLUSDT", result(true, 57, 45.0, 0.5)),
+      com.example.modules.quicktrading.QuickScanCandidate("BTCUSDT", result(true, 55, 30.0, 0.4))
+    )
+    val best = com.example.modules.quicktrading.QuickOpportunityScanner.bestTradable(candidates)
+    org.junit.Assert.assertEquals("SOLUSDT", best?.symbol)
+    org.junit.Assert.assertEquals(3, com.example.modules.quicktrading.QuickOpportunityScanner.rank(candidates).size)
+  }
+
+  @org.junit.Test
+  fun weakEthOnlyAbstains() {
+    val candidates = listOf(
+      com.example.modules.quicktrading.QuickScanCandidate("ETHUSDT", result(false, 51, 5.0, 0.05))
+    )
+    org.junit.Assert.assertEquals(
+      null,
+      com.example.modules.quicktrading.QuickOpportunityScanner.bestTradable(candidates)
+    )
+  }
+}

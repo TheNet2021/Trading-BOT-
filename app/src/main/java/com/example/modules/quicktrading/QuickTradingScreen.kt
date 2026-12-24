@@ -616,6 +616,17 @@ fun QuickTradingScreen(
                   )
                 }
                 Text(strings.quickCalibratedNote, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+              if (state.scannedCoinsCount > 0) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(strings.quickScanTitle, style = MaterialTheme.typography.labelMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+                Text(
+                  "${ltrIsolate(state.scannedCoinsCount.toString())} • deep ${ltrIsolate(state.deepScannedCount.toString())} • " +
+                    if (state.bestCandidateTradable && state.bestCandidateSymbol != null) {
+                      "${strings.quickScanBestLabel}: ${ltrIsolate(state.bestCandidateSymbol)} ${ltrIsolate(state.bestCandidateProbability.toString() + "%")}"
+                    } else strings.quickScanNoneLabel,
+                  style = MaterialTheme.typography.bodySmall, color = TextSecondary
+                )
+              }
               }
             }
           }

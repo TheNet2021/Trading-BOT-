@@ -66,6 +66,7 @@ class QuickTradingViewModel(
     startKlineLoop()
     startBackendSyncLoop()
     startMarketsLoop()
+    startOpportunityScanLoop()
     observeLiveStreamTicks()
   }
 
@@ -587,12 +588,14 @@ class QuickTradingViewModel(
     direction: QuickDirection,
     amountOverride: Double? = null,
     durationOverride: QuickTradeDuration? = null,
-    source: String = "MANUAL"
+    source: String = "MANUAL",
+    symbolOverride: String? = null,
+    signalOverride: QuickMarketSignal? = null
   ) {
     val state = _uiState.value
     if (state.isSubmittingOrder) return
     val config = state.config
-    val symbol = config.selectedSymbol
+    val symbol = symbolOverride ?: config.selectedSymbol
     val amount = amountOverride ?: config.defaultAmountUsdt
     val isAuto = source == "AI_AUTO"
     val requestedDuration = durationOverride ?: config.defaultDuration
@@ -602,7 +605,7 @@ class QuickTradingViewModel(
     val effectiveLeverage = if (isAuto) {
       minOf(config.leverage, QuickEnsembleEngine.AUTO_MAX_LEVERAGE)
     } else config.leverage
-    val entryPrice = state.livePrices[symbol] ?: state.candles.lastOrNull()?.close ?: 0.0
+    val entryPrice = state.livePrices[symbol] ?: state.markets.firstOrNull { it.symbol == symbol }?.lastPrice ?: state.candles.lastOrNull()?.close ?: 0.0
 
     val env = environment
     val marketOption = state.markets.firstOrNull { it.symbol == symbol }
@@ -623,7 +626,7 @@ class QuickTradingViewModel(
     }
 
     val clientOrderId = "NMQO_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-    val reason = state.aiSignal?.rationale?.takeIf { it.isNotBlank() }
+    val reason = (signalOverride ?: state.aiSignal)?.rationale?.takeIf { it.isNotBlank() }
       ?: "$source ${direction.name} ${duration.label}"
 
     viewModelScope.launch {
@@ -637,7 +640,7 @@ class QuickTradingViewModel(
             durationMinutes = duration.minutes,
             leverage = effectiveLeverage,
             entryReason = "$source: $reason",
-            aiConfidence = state.aiSignal?.confidence ?: 0,
+            aiConfidence = (signalOverride ?: state.aiSignal)?.confidence ?: 0,
             clientOrderId = clientOrderId
           ),
           env
@@ -647,7 +650,7 @@ class QuickTradingViewModel(
         closeAttemptedForPosId = null
         applyBackendState(opened.state)
         val pos = opened.position
-        val ens = state.aiSignal?.ensemble
+        val ens = (signalOverride ?: state.aiSignal)?.ensemble
         if (ens != null && pos.entryPrice > 0.0) {
           val isLong = pos.side.equals("LONG", ignoreCase = true)
           val stop = if (isLong) pos.entryPrice * (1 - ens.stopPct / 100.0)
@@ -862,6 +865,107 @@ class QuickTradingViewModel(
         it.copy(isLoadingChart = false, errorMessage = e.message ?: "Unable to fetch live candles.")
       }
     }
+  }
+
+
+  /**
+   * AI opportunity scan: screens every eligible coin in the active
+   * environment, deep-analyzes the top N by liquidity/movement with the
+   * ensemble, ranks by edge after costs, and (only when Auto-Trade is on)
+   * targets the best tradable candidate instead of the chart symbol.
+   */
+  private fun startOpportunityScanLoop() {
+    viewModelScope.launch {
+      while (isActive) {
+        runCatching { scanOpportunities() }
+        delay(QuickOpportunityScanner.SCAN_INTERVAL_MS)
+      }
+    }
+  }
+
+  private suspend fun scanOpportunities() {
+    val state = _uiState.value
+    val env = environment
+    val markets = state.markets.filter { it.status.equals("TRADING", true) && it.lastPrice > 0.0 }
+    if (markets.isEmpty()) return
+    val cfg = state.config
+    val eligible = markets.filter { option ->
+      QuickMarketCatalog.eligibility(
+        option, cfg.defaultAmountUsdt, cfg.maxTradeAmountUsdt, cfg.leverage,
+        state.account.availableUsdt, state.account.connected
+      ).isEligible
+    }
+    // Stage 1: liquidity + movement pre-filter. Stage 2: deep ensemble top N.
+    val shortlist = eligible
+      .sortedWith(compareByDescending<com.example.data.repository.QuickMarketOption> { it.quoteVolume }
+        .thenByDescending { kotlin.math.abs(it.changePct) })
+      .take(QuickOpportunityScanner.DEEP_SCAN_TOP_N)
+    val btc15 = withContext(Dispatchers.IO) {
+      marketRepo.fetchKlines("BTCUSDT", "15m", 90, env.isTestnet).getOrNull().orEmpty()
+    }
+    val candidates = mutableListOf<QuickScanCandidate>()
+    for (option in shortlist) {
+      if (environment != env) return
+      val fetched = coroutineScope {
+        val c1 = async(Dispatchers.IO) { marketRepo.fetchKlines(option.symbol, "1m", 120, env.isTestnet).getOrNull().orEmpty() }
+        val c5 = async(Dispatchers.IO) { marketRepo.fetchKlines(option.symbol, "5m", 90, env.isTestnet).getOrNull().orEmpty() }
+        val c15 = async(Dispatchers.IO) { marketRepo.fetchKlines(option.symbol, "15m", 90, env.isTestnet).getOrNull().orEmpty() }
+        val c1h = async(Dispatchers.IO) { marketRepo.fetchKlines(option.symbol, "1h", 90, env.isTestnet).getOrNull().orEmpty() }
+        listOf(c1.await(), c5.await(), c15.await(), c1h.await())
+      }
+      if (fetched[0].isEmpty()) continue
+      val result = withContext(Dispatchers.Default) {
+        QuickEnsembleEngine.analyze(
+          QuickEnsembleEngine.Input(
+            symbol = option.symbol,
+            candles1m = fetched[0], candles5m = fetched[1],
+            candles15m = fetched[2], candles1h = fetched[3],
+            btcCandles15m = btc15,
+            durationMinutes = maxOf(cfg.defaultDuration.minutes, QuickEnsembleEngine.AUTO_MIN_DURATION_MINUTES)
+          )
+        )
+      }
+      candidates += QuickScanCandidate(option.symbol, result)
+    }
+    val ranked = QuickOpportunityScanner.rank(candidates)
+    val best = ranked.firstOrNull()
+    _uiState.update {
+      it.copy(
+        scannedCoinsCount = eligible.size,
+        deepScannedCount = candidates.size,
+        bestCandidateSymbol = best?.symbol,
+        bestCandidateProbability = best?.result?.probabilityPct ?: 0,
+        bestCandidateTradable = best?.result?.tradable == true,
+        lastScanAtMs = System.currentTimeMillis()
+      )
+    }
+    val bestTradable = QuickOpportunityScanner.bestTradable(candidates) ?: return
+    val cur = _uiState.value
+    if (!cur.config.autoTradeEnabled || cur.activePosition != null || cur.isSubmittingOrder) return
+    if (bestTradable.result.probabilityPct < cur.config.minAutoConfidence) return
+    val now = System.currentTimeMillis()
+    val cooldownMs = cur.config.cooldownSeconds.coerceAtLeast(15) * 1000L
+    if (cur.lastAutoTradeAtMs > 0L && now - cur.lastAutoTradeAtMs < cooldownMs) return
+    val signal = QuickMarketSignal(
+      symbol = bestTradable.symbol,
+      direction = bestTradable.result.direction,
+      confidence = bestTradable.result.probabilityPct,
+      score = bestTradable.result.score,
+      rsi14 = 50.0, macdHistogram = 0.0, emaTrend = bestTradable.result.regime.name,
+      momentumPct = 0.0, volumeRatio = 0.0, supportLevel = 0.0, resistanceLevel = 0.0,
+      rationale = "SCAN ${QuickEnsembleEngine.MODEL_VERSION} best of ${eligible.size} eligible, " +
+        "deep ${candidates.size}, agree=${bestTradable.result.agreementPct}% " +
+        "move=${"%.2f".format(bestTradable.result.expectedMovePct)}% cost=${"%.2f".format(bestTradable.result.roundTripCostPct)}%",
+      computedAtMs = now,
+      ensemble = bestTradable.result
+    )
+    _uiState.update { it.copy(lastAutoTradeAtMs = now) }
+    placeQuickTrade(
+      direction = bestTradable.result.direction,
+      source = "AI_AUTO",
+      symbolOverride = bestTradable.symbol,
+      signalOverride = signal
+    )
   }
 
   private fun maybeNotifyOpportunity(signal: QuickMarketSignal, entryPrice: Double) {

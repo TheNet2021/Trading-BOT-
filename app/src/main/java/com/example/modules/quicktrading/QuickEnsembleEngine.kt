@@ -258,3 +258,28 @@ object QuickEnsembleEngine {
     )
   }
 }
+
+/** One scanned candidate with its ensemble verdict. */
+data class QuickScanCandidate(
+  val symbol: String,
+  val result: QuickEnsembleEngine.Result
+) {
+  /** Ranking key: tradable first, then probability, edge after costs, |score|. */
+  val rankKey: Double
+    get() = (if (result.tradable) 1000.0 else 0.0) +
+      result.probabilityPct * 4.0 +
+      (result.expectedMovePct - result.roundTripCostPct * QuickEnsembleEngine.MIN_COST_COVERAGE) * 20.0 +
+      abs(result.score)
+}
+
+object QuickOpportunityScanner {
+  /** Deep-analysis shortlist size per scan (Galaxy A15 friendly). */
+  const val DEEP_SCAN_TOP_N = 8
+  const val SCAN_INTERVAL_MS = 60_000L
+
+  fun rank(candidates: List<QuickScanCandidate>): List<QuickScanCandidate> =
+    candidates.sortedByDescending { it.rankKey }
+
+  fun bestTradable(candidates: List<QuickScanCandidate>): QuickScanCandidate? =
+    rank(candidates).firstOrNull { it.result.tradable }
+}

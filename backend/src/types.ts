@@ -707,4 +707,609 @@ export interface StoredMicroGrowthState {
   lastSyncAtMs: number;
 }
 
+// --- AUTONOMOUS AI TRADING ENGINE (Real Binance SPOT Only — Persistent State Machine) ---
+
+export type AutonomousLifecycleState =
+  | "IDLE"
+  | "SCANNING"
+  | "ANALYZING"
+  | "RISK_CHECK"
+  | "BUY_PENDING"
+  | "POSITION_OPEN"
+  | "PROTECTION_VERIFICATION"
+  | "POSITION_MONITORING"
+  | "EXIT_PENDING"
+  | "CLOSED";
+
+export type AutonomousControlMode = "STOPPED" | "RUNNING" | "EMERGENCY_STOP";
+
+export interface AutonomousSpotConfig {
+  maxAllocationPct: number; // <= 0.90 (always keep >= 10% USDT reserve)
+  riskPerTradePct: number; // <= 0.02
+  dailyMaxLossUsdt: number; // hard stop for new entries
+  maxTradesPerDay: number; // >= 1, <= 10
+  minNetRewardRisk: number; // >= 1.5
+  maxSpreadPct: number; // e.g. 0.25%
+  minQuoteVolume24h: number; // liquidity floor
+  cooldownSeconds: number; // delay between closed trade & next entry
+  symbolAllowlist: string[]; // empty = auto-scan top liquid USDT Spot pairs
+  updatedAtMs: number;
+}
+
+export interface AutonomousPendingOrder {
+  executionId: string;
+  clientOrderId: string;
+  binanceOrderId?: string;
+  symbol: string;
+  baseAsset: string;
+  side: "BUY" | "SELL";
+  type: "MARKET" | "LIMIT";
+  requestedQty: number;
+  requestedQuoteUsdt: number;
+  executedQty: number;
+  cummulativeQuoteQty: number;
+  stopLoss: number;
+  takeProfit: number;
+  minNotional: number;
+  tickSize: number;
+  stepSize: number;
+  status: "SUBMITTING" | "NEW" | "PARTIALLY_FILLED" | "FILLED" | "CANCELED" | "REJECTED" | "EXPIRED" | "UNKNOWN";
+  reason: string;
+  attempts: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+  lastError?: string;
+}
+
+export interface AutonomousSpotPosition {
+  executionId: string;
+  symbol: string;
+  baseAsset: string;
+  buyOrderId: string;
+  buyClientOrderId: string;
+  entryPrice: number;
+  lastPrice: number;
+  quantity: number; // net sellable qty after any base-asset buy fee
+  executedBuyQty: number; // gross filled buy qty
+  investedUsdt: number;
+  entryFeeUsdt: number;
+  entryFeeAsset: string;
+  stopLoss: number;
+  takeProfit: number;
+  tickSize: number;
+  stepSize: number;
+  ocoOrderListId: number;
+  slOrderId?: string;
+  tpOrderId?: string;
+  slVerified: boolean;
+  tpVerified: boolean;
+  protectionRetries: number;
+  protectionError?: string;
+  unrealizedPnlUsdt: number;
+  expectedNetProfitUsdt: number;
+  netRewardRisk: number;
+  entryReason: string;
+  openedAtMs: number;
+  lastVerifiedAtMs: number;
+  environment: BinanceEnvironment;
+}
+
+export interface AutonomousClosedTrade {
+  executionId: string;
+  symbol: string;
+  result: "WIN" | "LOSS" | "BREAK_EVEN";
+  entryPrice: number;
+  exitPrice: number;
+  quantity: number;
+  investedUsdt: number;
+  exitNotionalUsdt: number;
+  grossPnlUsdt: number;
+  tradingFeesUsdt: number;
+  feeSource: "BINANCE_EXACT" | "ESTIMATED_SPOT";
+  netRealizedPnlUsdt: number;
+  pnlPct: number;
+  durationMs: number;
+  openedAtMs: number;
+  closedAtMs: number;
+  entryReason: string;
+  exitReason: string;
+  buyOrderId: string;
+  sellOrderId: string;
+  ocoOrderListId: number;
+  environment: BinanceEnvironment;
+}
+
+export interface AutonomousStateTransition {
+  id: string;
+  from: AutonomousLifecycleState;
+  to: AutonomousLifecycleState;
+  reason: string;
+  executionId?: string;
+  symbol?: string;
+  timestampMs: number;
+}
+
+export interface AutonomousAuditEntry {
+  id: string;
+  action: string;
+  symbol: string;
+  status: string;
+  executionId?: string;
+  orderId?: string;
+  detail: string;
+  timestampMs: number;
+}
+
+export interface AutonomousScanSummary {
+  scannedAtMs: number;
+  pairsScanned: number;
+  topCandidateSymbol?: string;
+  topCandidateScore?: number;
+  topCandidateNetRr?: number;
+  topCandidateEligible: boolean;
+  decisionReason: string;
+}
+
+export interface AutonomousSpotAccountSummary {
+  connected: boolean;
+  environment: BinanceEnvironment | "NONE";
+  isMainnet: boolean;
+  spotEnabled: boolean;
+  withdrawalsDisabled: boolean;
+  canTrade: boolean;
+  availableUsdt: number;
+  lockedUsdt: number;
+  investedUsdt: number;
+  totalEquityUsdt: number;
+  reserveUsdt: number;
+  maxAllocationUsdt: number;
+  makerFeeRate: number;
+  takerFeeRate: number;
+  blockerReason: string | null;
+  syncedAtMs: number;
+}
+
+export interface AutonomousSpotStats {
+  totalTrades: number;
+  winningTrades: number;
+  losingTrades: number;
+  breakEvenTrades: number;
+  winRatePct: number;
+  totalNetPnlUsdt: number;
+  totalFeesUsdt: number;
+  todayNetPnlUsdt: number;
+  todayEntriesCount: number;
+  dailyLossLimitReached: boolean;
+  dailyEntryCapReached: boolean;
+  haltedReason: string | null;
+}
+
+export interface StoredAutonomousSpotState {
+  controlMode: AutonomousControlMode;
+  lifecycleState: AutonomousLifecycleState;
+  config: AutonomousSpotConfig;
+  pendingOrder: AutonomousPendingOrder | null;
+  activePosition: AutonomousSpotPosition | null;
+  closedTrades: AutonomousClosedTrade[];
+  stateHistory: AutonomousStateTransition[];
+  auditLog: AutonomousAuditEntry[];
+  processedExecutionIds: string[];
+  entryTimestampsMs: number[];
+  lastScan: AutonomousScanSummary | null;
+  lastError: string | null;
+  lastRecoveryAtMs: number;
+  lastClosedAtMs: number;
+  lastTickAtMs: number;
+  backoffUntilMs: number;
+  consecutiveFailures: number;
+  lockOwnerId: string | null;
+  lockExpiresAtMs: number;
+  version: number;
+}
+
+// ---------------------------------------------------------------------------
+// AI Market Intelligence Engine (Spot Scanner -> Independent Risk Engine)
+// ---------------------------------------------------------------------------
+
+export type MiTimeframe = "5m" | "15m" | "1h" | "4h";
+export type MiSetupType =
+  | "BREAKOUT"
+  | "PULLBACK"
+  | "TREND_CONTINUATION"
+  | "FALSE_BREAKOUT"
+  | "RANGE_BOUND"
+  | "COUNTER_TREND"
+  | "INSUFFICIENT_DATA";
+export type MiDirection = "LONG" | "AVOID";
+export type MiAnomalyFlag =
+  | "ABNORMAL_VOLATILITY"
+  | "VOLUME_SPIKE"
+  | "CLIMAX_VOLUME"
+  | "FALSE_BREAKOUT_TRAP"
+  | "WIDE_SPREAD"
+  | "STALE_DATA"
+  | "INCOMPLETE_CANDLES";
+
+export interface MiConfig {
+  maxPairsToScan: number;
+  minQuoteVolume24h: number;
+  maxSpreadPct: number;
+  maxAbsChange24hPct: number;
+  minNetRewardRisk: number;
+  minConfidencePct: number;
+  requireStrictBothHtf: boolean;
+  referenceNotionalUsdt: number;
+  makerFeeRate: number;
+  takerFeeRate: number;
+  slippageRatePerSide: number;
+  dedupWindowMinutes: number;
+  symbolAllowlist: string[];
+  updatedAtMs: number;
+}
+
+export interface MiTimeframeMetrics {
+  timeframe: MiTimeframe;
+  closedBarsCount: number;
+  droppedIncompleteCount: number;
+  latestClosedOpenTimeMs: number;
+  latestClosedCloseTimeMs: number;
+  dataAgeMs: number;
+  isStale: boolean;
+  lastClose: number;
+  ema9: number;
+  ema21: number;
+  ema50: number;
+  emaAlignment: "BULL_STACK" | "BEAR_STACK" | "MIXED";
+  rsi14: number;
+  macdLine: number;
+  macdSignal: number;
+  macdHistogram: number;
+  atr14: number;
+  atrPct: number;
+  atrSpikeRatio: number;
+  adx14: number;
+  volumeSurgeRatio: number;
+  priorSupport: number;
+  priorResistance: number;
+  trendBias: "BULLISH" | "BEARISH" | "NEUTRAL";
+  breakoutSignal: "BULL_BREAKOUT" | "BEAR_BREAKOUT" | "NONE";
+}
+
+export interface MiConfidenceFactor {
+  name: string;
+  score: number;
+  maxScore: number;
+  detail: string;
+}
+
+export interface MiTradeStructure {
+  entryZoneLow: number;
+  entryZoneHigh: number;
+  referenceEntryPrice: number;
+  invalidationLevel: number;
+  proposedStopLoss: number;
+  proposedTakeProfit: number;
+  referenceNotionalUsdt: number;
+  estimatedEntryFeeUsdt: number;
+  estimatedExitFeeUsdt: number;
+  estimatedSpreadCostUsdt: number;
+  estimatedSlippageCostUsdt: number;
+  totalEstimatedCostUsdt: number;
+  expectedGrossPnlUsdt: number;
+  expectedNetPnlUsdt: number;
+  expectedMaxLossUsdt: number;
+  grossRewardRiskRatio: number;
+  netRewardRiskRatio: number;
+}
+
+export interface MiCandidateOpportunity {
+  id: string;
+  signalFingerprint: string;
+  rank: number;
+  symbol: string;
+  baseAsset: string;
+  direction: MiDirection;
+  setupType: MiSetupType;
+  eligible: boolean;
+  isDuplicate: boolean;
+  htfConfirmed: boolean;
+  htf4hBias: "BULLISH" | "BEARISH" | "NEUTRAL";
+  htf1hBias: "BULLISH" | "BEARISH" | "NEUTRAL";
+  quoteVolume24h: number;
+  change24hPct: number;
+  bidPrice: number;
+  askPrice: number;
+  spreadPct: number;
+  rawEvidenceScore: number;
+  calibratedConfidencePct: number;
+  compositeRankScore: number;
+  confidenceFactors: MiConfidenceFactor[];
+  anomalies: MiAnomalyFlag[];
+  tradePlan: MiTradeStructure;
+  timeframes: MiTimeframeMetrics[];
+  rejectionReasons: string[];
+  analyzedAtMs: number;
+  dataFreshnessMs: number;
+  riskHandoffStatus: "NOT_SUBMITTED" | "APPROVED" | "REJECTED";
+  riskHandoffReason?: string;
+}
+
+export interface MiCalibrationBucket {
+  rangeLabel: string;
+  predictedMeanPct: number;
+  empiricalHitRatePct: number;
+  sampleCount: number;
+  avgNetR: number;
+}
+
+export interface MiCalibrationReport {
+  symbol: string;
+  timeframe: MiTimeframe;
+  barsEvaluated: number;
+  totalSignals: number;
+  wins: number;
+  losses: number;
+  unresolved: number;
+  overallHitRatePct: number;
+  brierScore: number;
+  expectedCalibrationErrorPct: number;
+  profitFactor: number;
+  isCalibrated: boolean;
+  buckets: MiCalibrationBucket[];
+  evaluatedAtMs: number;
+  note: string;
+}
+
+export interface MiRiskHandoffRecord {
+  id: string;
+  candidateId: string;
+  signalFingerprint: string;
+  symbol: string;
+  approved: boolean;
+  reason: string;
+  computedQuantity: number;
+  computedNotionalUsdt: number;
+  stopLoss: number;
+  takeProfit: number;
+  netRewardRisk: number;
+  forwardedTo: "RISK_ENGINE_ONLY_NO_ORDER_EXECUTED";
+  submittedAtMs: number;
+}
+
+export interface MiScanReport {
+  scanId: string;
+  scannedAtMs: number;
+  universeTotal: number;
+  filteredByLiquidityOrStatus: number;
+  deepAnalyzedCount: number;
+  eligibleCount: number;
+  duplicateCount: number;
+  rejectedCount: number;
+  bestCandidateId: string | null;
+  bestCandidateSymbol: string | null;
+  summary: string;
+  candidates: MiCandidateOpportunity[];
+  rejected: MiCandidateOpportunity[];
+  scannerExecutesOrders: false;
+}
+
+export interface StoredMarketIntelligenceState {
+  config: MiConfig;
+  lastScan: MiScanReport | null;
+  recentFingerprints: Array<{ fingerprint: string; symbol: string; emittedAtMs: number }>;
+  riskHandoffs: MiRiskHandoffRecord[];
+  lastCalibration: MiCalibrationReport | null;
+  totalScans: number;
+  lastUpdatedAtMs: number;
+}
+
+// ---------------------------------------------------------------------------
+// Capital Protection & Risk Management Engine (REAL Binance Spot Only)
+// ---------------------------------------------------------------------------
+
+export type CpDecisionCode =
+  | "APPROVED"
+  | "INSUFFICIENT_CAPITAL"
+  | "MIN_NOTIONAL_NOT_MET"
+  | "LOT_SIZE_VIOLATION"
+  | "PRICE_PRECISION_VIOLATION"
+  | "DAILY_LOSS_LIMIT_REACHED"
+  | "DAILY_ENTRY_CAP_REACHED"
+  | "MAX_OPEN_POSITIONS_REACHED"
+  | "INSUFFICIENT_REWARD_RISK"
+  | "NON_POSITIVE_NET_REWARD"
+  | "INVALID_PROTECTION_BOUNDS"
+  | "SPREAD_TOO_WIDE"
+  | "LEVERAGE_BLOCKED"
+  | "WITHDRAWALS_ENABLED_BLOCK"
+  | "SPOT_NOT_ENABLED"
+  | "ENVIRONMENT_BLOCKED"
+  | "ACCOUNT_DISCONNECTED"
+  | "RISK_CEILING_EXCEEDED";
+
+export type CpAlertSeverity = "INFO" | "WARNING" | "CRITICAL";
+
+export type CpReconciliationStatus =
+  | "NO_POSITION"
+  | "MATCHED"
+  | "PARTIAL_FILL_QTY_DRIFT"
+  | "PROTECTION_MISSING"
+  | "EXTERNALLY_CLOSED"
+  | "ORPHAN_EXCHANGE_BALANCE"
+  | "EXPOSURE_REDUCED"
+  | "ERROR";
+
+export interface CpConfig {
+  targetRiskPct: number; // default 0.01 (1%)
+  maxRiskCeilingPct: number; // hard ceiling 0.02 (2%)
+  dailyLossLimitPct: number; // default 0.02 (2% of starting daily equity)
+  dailyLossAbsoluteCapUsdt: number; // default 0.09 USDT for ~$4.50 balance
+  absoluteDailyLossCapEnabled: boolean; // default true
+  maxOpenPositions: 1; // hard-locked to 1
+  maxEntriesPerDay: 2; // hard-locked to 2
+  minNetRewardRisk: number; // default 1.5
+  maxSpreadPct: number; // default 0.25%
+  slippageRatePerSide: number; // default 0.0005 (5 bps)
+  cashReservePct: number; // default 0.05 (5% reserve buffer)
+  autoReduceUnprotectedExposure: boolean; // default true
+  updatedAtMs: number;
+}
+
+export interface CpFilterValidation {
+  symbol: string;
+  baseAsset: string;
+  status: string;
+  stepSize: number;
+  minQty: number;
+  maxQty: number;
+  tickSize: number;
+  minPrice: number;
+  maxPrice: number;
+  minNotional: number;
+  lotSizeValid: boolean;
+  notionalValid: boolean;
+  pricePrecisionValid: boolean;
+  notes: string[];
+}
+
+export interface CpSizingEvaluation {
+  approved: boolean;
+  decisionCode: CpDecisionCode;
+  reason: string;
+  symbol: string;
+  accountEquityUsdt: number;
+  startingDailyEquityUsdt: number;
+  availableUsdt: number;
+  reservedFeeUsdt: number;
+  reservedCashUsdt: number;
+  spendableUsdt: number;
+  effectiveDailyLossLimitUsdt: number;
+  todayRealizedNetPnlUsdt: number;
+  todayEntriesCount: number;
+  targetRiskUsdt: number;
+  maxRiskCeilingUsdt: number;
+  entryPrice: number;
+  bidPrice: number;
+  askPrice: number;
+  spreadPct: number;
+  roundedStopLoss: number;
+  roundedTakeProfit: number;
+  computedQuantity: number;
+  computedNotionalUsdt: number;
+  maxNotionalWithinRiskCeilingUsdt: number;
+  shortfallForMinNotionalUsdt: number;
+  estimatedEntryFeeUsdt: number;
+  estimatedExitFeeUsdt: number;
+  estimatedSlExitFeeUsdt: number;
+  estimatedSpreadCostUsdt: number;
+  estimatedSlippageCostUsdt: number;
+  totalEstimatedCostUsdt: number;
+  expectedGrossProfitUsdt: number;
+  expectedNetProfitUsdt: number;
+  expectedMaxLossUsdt: number;
+  actualRiskPctOfEquity: number;
+  grossRewardRiskRatio: number;
+  netRewardRiskRatio: number;
+  filters: CpFilterValidation | null;
+  evaluatedAtMs: number;
+}
+
+export interface CpProtectedPosition {
+  executionId: string;
+  symbol: string;
+  baseAsset: string;
+  buyOrderId: string;
+  requestedBuyQty: number;
+  filledBuyQty: number;
+  sellableQty: number; // after base-asset fee deduction
+  isPartialFill: boolean;
+  entryPrice: number;
+  lastPrice: number;
+  investedUsdt: number;
+  entryFeeUsdt: number;
+  entryFeeAsset: string;
+  stopLoss: number;
+  takeProfit: number;
+  ocoOrderListId: number;
+  slOrderId: string | null;
+  tpOrderId: string | null;
+  slVerified: boolean;
+  tpVerified: boolean;
+  protectedQty: number;
+  protectionState: "ACTIVE_VERIFIED" | "MISSING" | "DEGRADED" | "REDUCING_EXPOSURE";
+  protectionNote: string;
+  openedAtMs: number;
+  lastVerifiedAtMs: number;
+  tickSize: number;
+  stepSize: number;
+  minNotional: number;
+  minQty: number;
+}
+
+export interface CpAlert {
+  id: string;
+  severity: CpAlertSeverity;
+  code: string;
+  symbol: string;
+  message: string;
+  acknowledged: boolean;
+  timestampMs: number;
+}
+
+export interface CpClosedTrade {
+  executionId: string;
+  symbol: string;
+  entryPrice: number;
+  exitPrice: number;
+  quantity: number;
+  grossPnlUsdt: number;
+  tradingFeesUsdt: number;
+  feeSource: "BINANCE_EXACT" | "ESTIMATED_SPOT";
+  netRealizedPnlUsdt: number;
+  exitReason: string;
+  openedAtMs: number;
+  closedAtMs: number;
+  buyOrderId: string;
+  sellOrderId: string;
+}
+
+export interface CpReconciliationReport {
+  status: CpReconciliationStatus;
+  symbol: string | null;
+  backendQty: number;
+  exchangeFreeQty: number;
+  exchangeLockedQty: number;
+  exchangeTotalQty: number;
+  verifiedProtectedQty: number;
+  slOrderActive: boolean;
+  tpOrderActive: boolean;
+  openOrdersCount: number;
+  orphanAssets: Array<{ asset: string; totalQty: number }>;
+  actionTaken: string;
+  checkedAtMs: number;
+}
+
+export interface CpDailySnapshot {
+  utcDay: string;
+  startingEquityUsdt: number;
+  todayRealizedNetPnlUsdt: number;
+  todayEntriesCount: number;
+  effectiveDailyLossLimitUsdt: number;
+  dailyLossLimitReached: boolean;
+  dailyEntryCapReached: boolean;
+  newEntriesBlockedReason: string | null;
+}
+
+export interface StoredCapitalProtectionState {
+  config: CpConfig;
+  dailyEquityUtcDay: string;
+  dailyStartingEquityUsdt: number;
+  activePosition: CpProtectedPosition | null;
+  closedTrades: CpClosedTrade[];
+  entryTimestampsMs: number[];
+  alerts: CpAlert[];
+  lastEvaluation: CpSizingEvaluation | null;
+  lastReconciliation: CpReconciliationReport | null;
+  lastUpdatedAtMs: number;
+}
 

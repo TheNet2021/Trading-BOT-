@@ -52,6 +52,31 @@ import {
   updateMicroGrowthConfig,
 } from "./microGrowthService";
 import {
+  emergencyStopAutonomousSpotEngine,
+  fetchAutonomousSpotAccount,
+  monitorAutonomousSpotForUser,
+  recoverAutonomousSpotEngine,
+  startAutonomousSpotEngine,
+  stopAutonomousSpotEngine,
+  tickAutonomousSpotEngine,
+  updateAutonomousSpotConfig,
+  withAutonomousStats,
+} from "./autonomousSpotEngine";
+import {
+  runCalibrationCheck,
+  runMarketIntelligenceScan,
+  sendCandidateToRiskEngine,
+  updateMarketIntelligenceConfig,
+} from "./marketIntelligenceEngine";
+import {
+  ackCapitalProtectionAlerts,
+  computeDailySnapshot,
+  evaluateProposalLive,
+  executeProtectedSpotOrder,
+  reconcileCapitalProtectionWithBinance,
+  updateCapitalProtectionConfig,
+} from "./capitalProtectionEngine";
+import {
   buildTechnicalSnapshot,
   evaluateKeepTrackingAdjustment,
   OHLCVCandle,
@@ -4066,6 +4091,186 @@ export default {
         return jsonResponse(request, env, 200, updated);
       }
 
+      // --- AUTONOMOUS AI TRADING ENGINE (Real Binance SPOT Only — Backend State Machine) ---
+      if (method === "GET" && path === "/api/v1/autonomous-spot/account") {
+        const summary = await fetchAutonomousSpotAccount(uid, vault, binanceClient);
+        return jsonResponse(request, env, 200, summary);
+      }
+
+      if (method === "GET" && path === "/api/v1/autonomous-spot/state") {
+        const state = await vault.getAutonomousSpotState(uid);
+        return jsonResponse(request, env, 200, withAutonomousStats(state));
+      }
+
+      if (method === "POST" && path === "/api/v1/autonomous-spot/config") {
+        const body = await readJsonBody(request);
+        const updated = await updateAutonomousSpotConfig(uid, vault, {
+          maxAllocationPct: body.maxAllocationPct !== undefined ? Number(body.maxAllocationPct) : undefined,
+          riskPerTradePct: body.riskPerTradePct !== undefined ? Number(body.riskPerTradePct) : undefined,
+          dailyMaxLossUsdt: body.dailyMaxLossUsdt !== undefined ? Number(body.dailyMaxLossUsdt) : undefined,
+          maxTradesPerDay: body.maxTradesPerDay !== undefined ? Number(body.maxTradesPerDay) : undefined,
+          minNetRewardRisk: body.minNetRewardRisk !== undefined ? Number(body.minNetRewardRisk) : undefined,
+          maxSpreadPct: body.maxSpreadPct !== undefined ? Number(body.maxSpreadPct) : undefined,
+          minQuoteVolume24h: body.minQuoteVolume24h !== undefined ? Number(body.minQuoteVolume24h) : undefined,
+          cooldownSeconds: body.cooldownSeconds !== undefined ? Number(body.cooldownSeconds) : undefined,
+          symbolAllowlist: Array.isArray(body.symbolAllowlist)
+            ? body.symbolAllowlist.map((x: unknown) => String(x))
+            : undefined,
+        });
+        return jsonResponse(request, env, 200, updated);
+      }
+
+      if (method === "POST" && path === "/api/v1/autonomous-spot/start") {
+        const updated = await startAutonomousSpotEngine(uid, vault, binanceClient);
+        return jsonResponse(request, env, 200, updated);
+      }
+
+      if (method === "POST" && path === "/api/v1/autonomous-spot/stop") {
+        const updated = await stopAutonomousSpotEngine(uid, vault);
+        return jsonResponse(request, env, 200, updated);
+      }
+
+      if (method === "POST" && path === "/api/v1/autonomous-spot/emergency-stop") {
+        const updated = await emergencyStopAutonomousSpotEngine(uid, vault, binanceClient);
+        return jsonResponse(request, env, 200, updated);
+      }
+
+      if (method === "POST" && path === "/api/v1/autonomous-spot/tick") {
+        const updated = await tickAutonomousSpotEngine(uid, vault, binanceClient);
+        return jsonResponse(request, env, 200, updated);
+      }
+
+      if (method === "POST" && path === "/api/v1/autonomous-spot/recover") {
+        const updated = await recoverAutonomousSpotEngine(uid, vault, binanceClient);
+        return jsonResponse(request, env, 200, updated);
+      }
+
+      // --- AI MARKET INTELLIGENCE ENGINE (Read-Only Spot Scanner -> Independent Risk Engine) ---
+      if (method === "GET" && path === "/api/v1/market-intelligence/state") {
+        const state = await vault.getMarketIntelligenceState(uid);
+        return jsonResponse(request, env, 200, state);
+      }
+
+      if (method === "POST" && path === "/api/v1/market-intelligence/config") {
+        const body = await readJsonBody(request);
+        const updated = await updateMarketIntelligenceConfig(uid, vault, {
+          maxPairsToScan: body.maxPairsToScan !== undefined ? Number(body.maxPairsToScan) : undefined,
+          minQuoteVolume24h: body.minQuoteVolume24h !== undefined ? Number(body.minQuoteVolume24h) : undefined,
+          maxSpreadPct: body.maxSpreadPct !== undefined ? Number(body.maxSpreadPct) : undefined,
+          maxAbsChange24hPct: body.maxAbsChange24hPct !== undefined ? Number(body.maxAbsChange24hPct) : undefined,
+          minNetRewardRisk: body.minNetRewardRisk !== undefined ? Number(body.minNetRewardRisk) : undefined,
+          minConfidencePct: body.minConfidencePct !== undefined ? Number(body.minConfidencePct) : undefined,
+          requireStrictBothHtf:
+            body.requireStrictBothHtf !== undefined ? Boolean(body.requireStrictBothHtf) : undefined,
+          referenceNotionalUsdt:
+            body.referenceNotionalUsdt !== undefined ? Number(body.referenceNotionalUsdt) : undefined,
+          makerFeeRate: body.makerFeeRate !== undefined ? Number(body.makerFeeRate) : undefined,
+          takerFeeRate: body.takerFeeRate !== undefined ? Number(body.takerFeeRate) : undefined,
+          slippageRatePerSide:
+            body.slippageRatePerSide !== undefined ? Number(body.slippageRatePerSide) : undefined,
+          dedupWindowMinutes:
+            body.dedupWindowMinutes !== undefined ? Number(body.dedupWindowMinutes) : undefined,
+          symbolAllowlist: Array.isArray(body.symbolAllowlist)
+            ? body.symbolAllowlist.map((x: unknown) => String(x))
+            : undefined,
+        });
+        return jsonResponse(request, env, 200, updated);
+      }
+
+      if (method === "POST" && path === "/api/v1/market-intelligence/scan") {
+        const updated = await runMarketIntelligenceScan(uid, vault, binanceClient);
+        return jsonResponse(request, env, 200, updated);
+      }
+
+      if (method === "POST" && path === "/api/v1/market-intelligence/submit-to-risk") {
+        const body = await readJsonBody(request);
+        const candidateId = String(body.candidateId || "").trim();
+        if (!candidateId) {
+          return jsonResponse(request, env, 400, { error: "candidateId is required." });
+        }
+        const result = await sendCandidateToRiskEngine(uid, vault, binanceClient, candidateId);
+        return jsonResponse(request, env, 200, result);
+      }
+
+      if (method === "POST" && path === "/api/v1/market-intelligence/calibration") {
+        const body = await readJsonBody(request);
+        const symbol = String(body.symbol || "BTCUSDT").trim().toUpperCase();
+        const tfRaw = String(body.timeframe || "15m");
+        const timeframe = tfRaw === "5m" || tfRaw === "1h" || tfRaw === "4h" ? tfRaw : "15m";
+        const report = await runCalibrationCheck(uid, vault, binanceClient, symbol, timeframe);
+        return jsonResponse(request, env, 200, report);
+      }
+
+      // --- CAPITAL PROTECTION & RISK MANAGEMENT ENGINE (REAL Binance Spot Only) ---
+      if (method === "GET" && path === "/api/v1/capital-protection/state") {
+        const state = await vault.getCapitalProtectionState(uid);
+        const equity = state.dailyStartingEquityUsdt > 0 ? state.dailyStartingEquityUsdt : 4.5;
+        return jsonResponse(request, env, 200, {
+          ...state,
+          daily: computeDailySnapshot(state, equity),
+        });
+      }
+
+      if (method === "POST" && path === "/api/v1/capital-protection/config") {
+        const body = await readJsonBody(request);
+        const updated = await updateCapitalProtectionConfig(uid, vault, {
+          targetRiskPct: body.targetRiskPct !== undefined ? Number(body.targetRiskPct) : undefined,
+          maxRiskCeilingPct: body.maxRiskCeilingPct !== undefined ? Number(body.maxRiskCeilingPct) : undefined,
+          dailyLossLimitPct: body.dailyLossLimitPct !== undefined ? Number(body.dailyLossLimitPct) : undefined,
+          dailyLossAbsoluteCapUsdt:
+            body.dailyLossAbsoluteCapUsdt !== undefined ? Number(body.dailyLossAbsoluteCapUsdt) : undefined,
+          absoluteDailyLossCapEnabled:
+            body.absoluteDailyLossCapEnabled !== undefined ? Boolean(body.absoluteDailyLossCapEnabled) : undefined,
+          minNetRewardRisk: body.minNetRewardRisk !== undefined ? Number(body.minNetRewardRisk) : undefined,
+          maxSpreadPct: body.maxSpreadPct !== undefined ? Number(body.maxSpreadPct) : undefined,
+          slippageRatePerSide: body.slippageRatePerSide !== undefined ? Number(body.slippageRatePerSide) : undefined,
+          cashReservePct: body.cashReservePct !== undefined ? Number(body.cashReservePct) : undefined,
+          autoReduceUnprotectedExposure:
+            body.autoReduceUnprotectedExposure !== undefined
+              ? Boolean(body.autoReduceUnprotectedExposure)
+              : undefined,
+        });
+        const equity = updated.dailyStartingEquityUsdt > 0 ? updated.dailyStartingEquityUsdt : 4.5;
+        return jsonResponse(request, env, 200, {
+          ...updated,
+          daily: computeDailySnapshot(updated, equity),
+        });
+      }
+
+      if (method === "POST" && path === "/api/v1/capital-protection/evaluate") {
+        const body = await readJsonBody(request);
+        const res = await evaluateProposalLive(uid, vault, binanceClient, {
+          symbol: String(body.symbol || ""),
+          stopLoss: Number(body.stopLoss || 0),
+          takeProfit: Number(body.takeProfit || 0),
+          requestedLeverage: body.requestedLeverage !== undefined ? Number(body.requestedLeverage) : undefined,
+        });
+        return jsonResponse(request, env, 200, res);
+      }
+
+      if (method === "POST" && path === "/api/v1/capital-protection/execute") {
+        const body = await readJsonBody(request);
+        const res = await executeProtectedSpotOrder(uid, vault, binanceClient, {
+          symbol: String(body.symbol || ""),
+          stopLoss: Number(body.stopLoss || 0),
+          takeProfit: Number(body.takeProfit || 0),
+          requestedLeverage: body.requestedLeverage !== undefined ? Number(body.requestedLeverage) : undefined,
+        });
+        return jsonResponse(request, env, 200, res);
+      }
+
+      if (method === "POST" && path === "/api/v1/capital-protection/reconcile") {
+        const res = await reconcileCapitalProtectionWithBinance(uid, vault, binanceClient);
+        return jsonResponse(request, env, 200, res);
+      }
+
+      if (method === "POST" && path === "/api/v1/capital-protection/alerts/ack") {
+        const body = await readJsonBody(request);
+        const ids = Array.isArray(body.ids) ? body.ids.map((x: unknown) => String(x)) : undefined;
+        const updated = await ackCapitalProtectionAlerts(uid, vault, ids);
+        return jsonResponse(request, env, 200, updated);
+      }
+
       return jsonResponse(request, env, 404, { error: `Route not found: ${method} ${path}` });
     } catch (err) {
       const info = extractBinanceErrorDetails(err);
@@ -4117,6 +4322,9 @@ export default {
           });
           await monitorMicroGrowthForUser(uid, vault, binanceClient).catch(() => {
             // Isolate independent Micro Capital Growth Engine monitoring failures
+          });
+          await monitorAutonomousSpotForUser(uid, vault, binanceClient).catch(() => {
+            // Isolate independent Autonomous AI Trading Engine tick/recovery failures
           });
         }
       })()

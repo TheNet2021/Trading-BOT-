@@ -2891,12 +2891,39 @@ export class BinanceFuturesClient {
     };
   }
 
+  async getSpot24hTickers(
+    env: BinanceEnvironment = "MAINNET"
+  ): Promise<Array<{ symbol: string; lastPrice: number; quoteVolume: number; priceChangePercent: number }>> {
+    const hosts = this.getSpotHosts(env);
+    const raw = (await this.requestAcrossHosts(
+      hosts,
+      "/api/v3/ticker/24hr",
+      {},
+      { timeoutMs: 8_000, maxRetries: 0, maxHosts: 2 },
+      env
+    )) as Array<{
+      symbol?: string;
+      lastPrice?: string;
+      quoteVolume?: string;
+      priceChangePercent?: string;
+    }>;
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((t) => String(t.symbol || "").toUpperCase().endsWith("USDT") && Number(t.lastPrice || 0) > 0)
+      .map((t) => ({
+        symbol: String(t.symbol || "").toUpperCase(),
+        lastPrice: Number(t.lastPrice || 0),
+        quoteVolume: Number(t.quoteVolume || 0),
+        priceChangePercent: Number(t.priceChangePercent || 0),
+      }));
+  }
+
   async getSpotKlines(
     symbol: string,
     interval: string,
     limit: number = 90,
     env: BinanceEnvironment = "MAINNET"
-  ): Promise<Array<{ openTime: number; open: number; high: number; low: number; close: number; volume: number }>> {
+  ): Promise<Array<{ openTime: number; open: number; high: number; low: number; close: number; volume: number; closeTime: number }>> {
     const cleanSym = symbol.toUpperCase();
     const hosts = this.getSpotHosts(env);
     const raw = (await this.requestAcrossHosts(
@@ -2916,6 +2943,7 @@ export class BinanceFuturesClient {
         low: Number(r[3] || 0),
         close: Number(r[4] || 0),
         volume: Number(r[5] || 0),
+        closeTime: Number(r[6] || 0),
       }));
   }
 

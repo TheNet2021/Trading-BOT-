@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CandlestickChart
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Icon
@@ -35,6 +36,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.modules.autonomousengine.AutonomousEngineUiState
+import com.example.modules.capitalprotection.CapitalProtectionUiState
+import com.example.modules.marketintelligence.MarketIntelligenceUiState
 import com.example.modules.microgrowth.MicroGrowthUiState
 import com.example.modules.quicktrading.QuickTradingUiState
 import com.example.modules.signaltrading.SignalAction
@@ -64,10 +68,16 @@ fun TradingCenterScreen(
   quickState: QuickTradingUiState,
   signalState: SignalTradingUiState,
   microGrowthState: MicroGrowthUiState = MicroGrowthUiState(),
+  autonomousState: AutonomousEngineUiState = AutonomousEngineUiState(),
+  marketIntelState: MarketIntelligenceUiState = MarketIntelligenceUiState(),
+  capitalProtectionState: CapitalProtectionUiState = CapitalProtectionUiState(),
   onOpenMainTrading: () -> Unit,
   onOpenQuickTrading: () -> Unit,
   onOpenSignalTrading: () -> Unit,
-  onOpenMicroGrowth: () -> Unit = {}
+  onOpenMicroGrowth: () -> Unit = {},
+  onOpenAutonomousEngine: () -> Unit = {},
+  onOpenMarketIntelligence: () -> Unit = {},
+  onOpenCapitalProtection: () -> Unit = {}
 ) {
   val activeSignalsCount = signalState.signals.count { it.action != SignalAction.HOLD }
 
@@ -84,7 +94,7 @@ fun TradingCenterScreen(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-          StatusPill("4 ISOLATED MODULES", CyanGlow)
+          StatusPill("7 ISOLATED MODULES", CyanGlow)
           StatusPill("ZERO CROSS-MIXING", ProfitEmerald)
         }
         Text(
@@ -94,7 +104,7 @@ fun TradingCenterScreen(
           fontWeight = FontWeight.ExtraBold
         )
         Text(
-          text = "Launch Main Trading (existing core), AI Quick Trading, AI Signal Trading, or AI Micro Capital Growth Engine. Each module keeps its own balances, positions, settings, and trade history.",
+          text = "Launch Main Trading, AI Quick Trading, AI Signal Trading, AI Micro Capital Growth, or the backend-driven Autonomous AI Trading Engine.",
           style = MaterialTheme.typography.bodySmall,
           color = TextSecondary
         )
@@ -198,6 +208,85 @@ fun TradingCenterScreen(
         actionLabel = "Open Micro Growth Engine",
         testTag = "trading_center_open_micro_growth",
         onClick = onOpenMicroGrowth
+      )
+    }
+
+    // 5. Autonomous AI Trading Engine (Backend-Only Persistent State Machine — Spot Only)
+    item {
+      val aAcc = autonomousState.account
+      val aSt = autonomousState.state
+      val modeColor = when (aSt.controlMode) {
+        "RUNNING" -> ProfitEmerald
+        "EMERGENCY_STOP" -> WarningAmber
+        else -> CyanGlow
+      }
+      TradingModuleCard(
+        title = "Autonomous AI Trading Engine",
+        subtitle = "Fully autonomous REAL Binance Spot engine with persistent backend state machine, idempotent execution IDs, OCO verification, restart recovery, and START / STOP / EMERGENCY STOP controls.",
+        icon = Icons.Default.Psychology,
+        accentColor = modeColor,
+        badges = listOf(
+          aSt.controlMode to modeColor,
+          "SPOT ONLY" to CyanGlow,
+          aSt.lifecycleState to ElectricPurple
+        ),
+        metrics = listOf(
+          "Available USDT (Spot)" to if (aAcc.connected) "$${"%.2f".format(aAcc.availableUsdt)}" else "Not Connected",
+          "Lifecycle / Active" to "${aSt.lifecycleState} • ${if (aSt.activePosition != null) "1/1" else "0/1"}",
+          "Closed / Win Rate" to "${aSt.stats.totalTrades} • ${"%.1f".format(aSt.stats.winRatePct)}%"
+        ),
+        actionLabel = "Open Autonomous Engine",
+        testTag = "trading_center_open_autonomous",
+        onClick = onOpenAutonomousEngine
+      )
+    }
+
+    // 6. AI Market Intelligence Engine (Read-Only Spot Scanner -> Independent Risk Engine)
+    item {
+      val miScan = marketIntelState.state.lastScan
+      TradingModuleCard(
+        title = "AI Market Intelligence",
+        subtitle = "Read-only 5m/15m/1H/4H closed-candle Spot scanner. Detects breakouts, pullbacks, bull traps, anomalies & calibrated confidence — sends candidates to the Risk Engine only.",
+        icon = Icons.Default.Radar,
+        accentColor = CyanGlow,
+        badges = listOf(
+          "READ-ONLY SCANNER" to CyanGlow,
+          "SPOT ONLY" to ProfitEmerald,
+          "${miScan?.eligibleCount ?: 0} ELIGIBLE" to if ((miScan?.eligibleCount ?: 0) > 0) ProfitEmerald else TextMuted
+        ),
+        metrics = listOf(
+          "Universe / Analyzed" to "${miScan?.universeTotal ?: 0} / ${miScan?.deepAnalyzedCount ?: 0}",
+          "Best Candidate" to (miScan?.bestCandidateSymbol ?: "Run scan"),
+          "Risk Handoffs" to "${marketIntelState.state.riskHandoffs.size}"
+        ),
+        actionLabel = "Open Market Intelligence",
+        testTag = "trading_center_open_market_intelligence",
+        onClick = onOpenMarketIntelligence
+      )
+    }
+
+    // 7. Capital Protection & Risk Management Engine (REAL Binance Spot Only)
+    item {
+      val cpDaily = capitalProtectionState.state.daily
+      val cpColor = if (cpDaily.dailyLossLimitReached) WarningAmber else ProfitEmerald
+      TradingModuleCard(
+        title = "Capital Protection Engine",
+        subtitle = "Strict Spot 1x risk guard for ~$4.50 capital: 1% target / 2% ceiling, $0.09 daily loss cap, live Binance filter checks, explicit INSUFFICIENT_CAPITAL, verified OCO protection & reconciliation.",
+        icon = Icons.Default.Shield,
+        accentColor = cpColor,
+        badges = listOf(
+          "SPOT 1x ONLY" to CyanGlow,
+          (if (cpDaily.dailyLossLimitReached) "DAILY HALT" else "GUARD ACTIVE") to cpColor,
+          "${cpDaily.todayEntriesCount}/2 TODAY" to ElectricPurple
+        ),
+        metrics = listOf(
+          "Daily Loss Cap" to "$${"%.2f".format(cpDaily.effectiveDailyLossLimitUsdt)} (Today: ${if (cpDaily.todayRealizedNetPnlUsdt >= 0) "+" else ""}$${"%.4f".format(cpDaily.todayRealizedNetPnlUsdt)})",
+          "Protected Pos" to (capitalProtectionState.state.activePosition?.symbol ?: "None (0/1)"),
+          "Last Evaluation" to (capitalProtectionState.state.lastEvaluation?.decisionCode ?: "Ready")
+        ),
+        actionLabel = "Open Capital Protection",
+        testTag = "trading_center_open_capital_protection",
+        onClick = onOpenCapitalProtection
       )
     }
 

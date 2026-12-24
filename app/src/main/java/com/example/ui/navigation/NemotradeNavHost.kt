@@ -138,6 +138,15 @@ import com.example.ui.screens.strategies.StrategiesScreen
 import com.example.ui.screens.strategies.TradingHistoryScreen
 import com.example.modules.common.RealModulesBackendClient
 import com.example.modules.common.RealModulesDirectGateway
+import com.example.modules.autonomousengine.AutonomousEngineBackendClient
+import com.example.modules.autonomousengine.AutonomousEngineScreen
+import com.example.modules.autonomousengine.AutonomousEngineViewModel
+import com.example.modules.marketintelligence.MarketIntelligenceBackendClient
+import com.example.modules.marketintelligence.MarketIntelligenceScreen
+import com.example.modules.marketintelligence.MarketIntelligenceViewModel
+import com.example.modules.capitalprotection.CapitalProtectionBackendClient
+import com.example.modules.capitalprotection.CapitalProtectionScreen
+import com.example.modules.capitalprotection.CapitalProtectionViewModel
 import com.example.modules.microgrowth.MicroGrowthBackendClient
 import com.example.modules.microgrowth.MicroGrowthGateway
 import com.example.modules.microgrowth.MicroGrowthScreen
@@ -293,11 +302,47 @@ fun AppRoot() {
           }
         }
       )
+      val autoVm: AutonomousEngineViewModel = viewModel(
+        key = "autonomous_engine_$activeUid",
+        factory = viewModelFactory {
+          initializer {
+            val app = checkNotNull(this[APPLICATION_KEY])
+            AutonomousEngineViewModel(
+              client = AutonomousEngineBackendClient(AppPreferencesStore(app), activeUid)
+            )
+          }
+        }
+      )
+      val marketIntelVm: MarketIntelligenceViewModel = viewModel(
+        key = "market_intelligence_$activeUid",
+        factory = viewModelFactory {
+          initializer {
+            val app = checkNotNull(this[APPLICATION_KEY])
+            MarketIntelligenceViewModel(
+              client = MarketIntelligenceBackendClient(AppPreferencesStore(app), activeUid)
+            )
+          }
+        }
+      )
+      val capitalProtectionVm: CapitalProtectionViewModel = viewModel(
+        key = "capital_protection_$activeUid",
+        factory = viewModelFactory {
+          initializer {
+            val app = checkNotNull(this[APPLICATION_KEY])
+            CapitalProtectionViewModel(
+              client = CapitalProtectionBackendClient(AppPreferencesStore(app), activeUid)
+            )
+          }
+        }
+      )
       AuthenticatedAppShell(
         vm = vm,
         quickVm = quickVm,
         signalVm = signalVm,
         microVm = microVm,
+        autoVm = autoVm,
+        marketIntelVm = marketIntelVm,
+        capitalProtectionVm = capitalProtectionVm,
         onSignedOut = {
           isPinUnlocked = false
           currentUser = null
@@ -314,6 +359,9 @@ private fun AuthenticatedAppShell(
   quickVm: QuickTradingViewModel,
   signalVm: SignalTradingViewModel,
   microVm: MicroGrowthViewModel,
+  autoVm: AutonomousEngineViewModel,
+  marketIntelVm: MarketIntelligenceViewModel,
+  capitalProtectionVm: CapitalProtectionViewModel,
   onSignedOut: () -> Unit
 ) {
   val context = LocalContext.current
@@ -697,6 +745,9 @@ private fun AuthenticatedAppShell(
                         val quickState by quickVm.uiState.collectAsStateWithLifecycle()
                         val signalState by signalVm.uiState.collectAsStateWithLifecycle()
                         val microState by microVm.uiState.collectAsStateWithLifecycle()
+                        val autoState by autoVm.uiState.collectAsStateWithLifecycle()
+                        val miState by marketIntelVm.uiState.collectAsStateWithLifecycle()
+                        val cpState by capitalProtectionVm.uiState.collectAsStateWithLifecycle()
                         TradingCenterScreen(
                           mainTradingMode = tradingConfig.tradingMode,
                           mainEngineRunning = engine.status.equals("RUNNING", ignoreCase = true),
@@ -704,10 +755,16 @@ private fun AuthenticatedAppShell(
                           quickState = quickState,
                           signalState = signalState,
                           microGrowthState = microState,
+                          autonomousState = autoState,
+                          marketIntelState = miState,
+                          capitalProtectionState = cpState,
                           onOpenMainTrading = { navigateSingleTop("trade") },
                           onOpenQuickTrading = { navController.navigate("quick_trading") { launchSingleTop = true } },
                           onOpenSignalTrading = { navController.navigate("signal_trading") { launchSingleTop = true } },
-                          onOpenMicroGrowth = { navController.navigate("micro_growth") { launchSingleTop = true } }
+                          onOpenMicroGrowth = { navController.navigate("micro_growth") { launchSingleTop = true } },
+                          onOpenAutonomousEngine = { navController.navigate("autonomous_engine") { launchSingleTop = true } },
+                          onOpenMarketIntelligence = { navController.navigate("market_intelligence") { launchSingleTop = true } },
+                          onOpenCapitalProtection = { navController.navigate("capital_protection") { launchSingleTop = true } }
                         )
                       }
                       composable("quick_trading") {
@@ -757,6 +814,21 @@ private fun AuthenticatedAppShell(
                             onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
                           )
                         }
+                      }
+                      composable("autonomous_engine") {
+                        AutonomousEngineScreen(
+                          viewModel = autoVm,
+                          onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
+                        )
+                      }
+                      composable("market_intelligence") {
+                        MarketIntelligenceScreen(
+                          viewModel = marketIntelVm,
+                          onOpenAutonomousEngine = { navController.navigate("autonomous_engine") { launchSingleTop = true } }
+                        )
+                      }
+                      composable("capital_protection") {
+                        CapitalProtectionScreen(viewModel = capitalProtectionVm)
                       }
                       composable("agent") {
                         AiCenterScreen(
@@ -1081,6 +1153,9 @@ private fun PremiumTopAppBar(
               "quick_trading" -> "AI Quick Trading"
               "signal_trading" -> "AI Signal Trading"
               "micro_growth" -> "AI Micro Growth"
+              "autonomous_engine" -> "Autonomous AI Engine"
+              "market_intelligence" -> "AI Market Intelligence"
+              "capital_protection" -> "Capital Protection"
               "agent" -> strings.screenAiAgent
               "portfolio" -> strings.screenPortfolio
               "performance" -> strings.screenAiPerformance
@@ -1328,6 +1403,9 @@ private fun PremiumDrawerContent(
         "AI Quick Trading" to "quick_trading",
         "AI Signal Trading" to "signal_trading",
         "AI Micro Growth" to "micro_growth",
+        "Autonomous AI Engine" to "autonomous_engine",
+        "AI Market Intelligence" to "market_intelligence",
+        "Capital Protection" to "capital_protection",
         strings.screenBinanceConnection to "binance",
         strings.screenAiAgentConfig to "ai_config",
         strings.screenCapitalManagement to "capital",

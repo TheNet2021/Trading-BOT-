@@ -711,7 +711,280 @@ export class FreePlanStorageVault {
     }
     return trimmed;
   }
+
+  async getAutonomousSpotState(uid: string): Promise<import("./types").StoredAutonomousSpotState> {
+    const key = `autonomous_spot_state:${uid}`;
+    const defaultConfig: import("./types").AutonomousSpotConfig = {
+      maxAllocationPct: 0.9,
+      riskPerTradePct: 0.015,
+      dailyMaxLossUsdt: 0.5,
+      maxTradesPerDay: 3,
+      minNetRewardRisk: 1.5,
+      maxSpreadPct: 0.25,
+      minQuoteVolume24h: 1_000_000,
+      cooldownSeconds: 180,
+      symbolAllowlist: [],
+      updatedAtMs: 0,
+    };
+    const empty: import("./types").StoredAutonomousSpotState = {
+      controlMode: "STOPPED",
+      lifecycleState: "IDLE",
+      config: defaultConfig,
+      pendingOrder: null,
+      activePosition: null,
+      closedTrades: [],
+      stateHistory: [],
+      auditLog: [],
+      processedExecutionIds: [],
+      entryTimestampsMs: [],
+      lastScan: null,
+      lastError: null,
+      lastRecoveryAtMs: 0,
+      lastClosedAtMs: 0,
+      lastTickAtMs: 0,
+      backoffUntilMs: 0,
+      consecutiveFailures: 0,
+      lockOwnerId: null,
+      lockExpiresAtMs: 0,
+      version: 1,
+    };
+    const stored = this.env.NEMOTRADE_KV
+      ? await this.getJson<import("./types").StoredAutonomousSpotState>(key)
+      : (memoryAutonomousSpotStates.get(key) || null);
+    if (!stored) return empty;
+    return {
+      ...empty,
+      ...stored,
+      config: {
+        ...defaultConfig,
+        ...(stored.config || {}),
+        maxAllocationPct: Math.min(0.9, Math.max(0.1, Number(stored.config?.maxAllocationPct ?? 0.9))),
+        riskPerTradePct: Math.min(0.02, Math.max(0.002, Number(stored.config?.riskPerTradePct ?? 0.015))),
+        dailyMaxLossUsdt: Math.max(0.01, Number(stored.config?.dailyMaxLossUsdt ?? 0.5)),
+        maxTradesPerDay: Math.min(10, Math.max(1, Math.round(Number(stored.config?.maxTradesPerDay ?? 3)))),
+        minNetRewardRisk: Math.max(1.5, Number(stored.config?.minNetRewardRisk ?? 1.5)),
+        maxSpreadPct: Math.min(1.0, Math.max(0.02, Number(stored.config?.maxSpreadPct ?? 0.25))),
+        minQuoteVolume24h: Math.max(50_000, Number(stored.config?.minQuoteVolume24h ?? 1_000_000)),
+        cooldownSeconds: Math.min(86_400, Math.max(0, Math.round(Number(stored.config?.cooldownSeconds ?? 180)))),
+        symbolAllowlist: Array.isArray(stored.config?.symbolAllowlist)
+          ? stored.config.symbolAllowlist.map((s) => String(s).trim().toUpperCase()).filter(Boolean)
+          : [],
+      },
+      closedTrades: Array.isArray(stored.closedTrades) ? stored.closedTrades : [],
+      stateHistory: Array.isArray(stored.stateHistory) ? stored.stateHistory : [],
+      auditLog: Array.isArray(stored.auditLog) ? stored.auditLog : [],
+      processedExecutionIds: Array.isArray(stored.processedExecutionIds) ? stored.processedExecutionIds : [],
+      entryTimestampsMs: Array.isArray(stored.entryTimestampsMs) ? stored.entryTimestampsMs : [],
+    };
+  }
+
+  async saveAutonomousSpotState(
+    uid: string,
+    state: import("./types").StoredAutonomousSpotState
+  ): Promise<import("./types").StoredAutonomousSpotState> {
+    const key = `autonomous_spot_state:${uid}`;
+    const trimmed: import("./types").StoredAutonomousSpotState = {
+      ...state,
+      config: {
+        ...state.config,
+        maxAllocationPct: Math.min(0.9, Math.max(0.1, state.config.maxAllocationPct)),
+        riskPerTradePct: Math.min(0.02, Math.max(0.002, state.config.riskPerTradePct)),
+        dailyMaxLossUsdt: Math.max(0.01, state.config.dailyMaxLossUsdt),
+        maxTradesPerDay: Math.min(10, Math.max(1, Math.round(state.config.maxTradesPerDay))),
+        minNetRewardRisk: Math.max(1.5, state.config.minNetRewardRisk),
+        maxSpreadPct: Math.min(1.0, Math.max(0.02, state.config.maxSpreadPct)),
+        minQuoteVolume24h: Math.max(50_000, state.config.minQuoteVolume24h),
+        cooldownSeconds: Math.min(86_400, Math.max(0, Math.round(state.config.cooldownSeconds))),
+      },
+      closedTrades: state.closedTrades.slice(0, 200),
+      stateHistory: state.stateHistory.slice(0, 250),
+      auditLog: state.auditLog.slice(0, 250),
+      processedExecutionIds: state.processedExecutionIds.slice(-200),
+      entryTimestampsMs: state.entryTimestampsMs.slice(-100),
+      version: (state.version || 0) + 1,
+    };
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(key, trimmed);
+    } else {
+      memoryAutonomousSpotStates.set(key, trimmed);
+    }
+    return trimmed;
+  }
+
+  async getMarketIntelligenceState(uid: string): Promise<import("./types").StoredMarketIntelligenceState> {
+    const key = `market_intelligence_state:${uid}`;
+    const defaultConfig: import("./types").MiConfig = {
+      maxPairsToScan: 12,
+      minQuoteVolume24h: 5_000_000,
+      maxSpreadPct: 0.25,
+      maxAbsChange24hPct: 35,
+      minNetRewardRisk: 1.5,
+      minConfidencePct: 58,
+      requireStrictBothHtf: true,
+      referenceNotionalUsdt: 25,
+      makerFeeRate: 0.001,
+      takerFeeRate: 0.001,
+      slippageRatePerSide: 0.0005,
+      dedupWindowMinutes: 60,
+      symbolAllowlist: [],
+      updatedAtMs: 0,
+    };
+    const empty: import("./types").StoredMarketIntelligenceState = {
+      config: defaultConfig,
+      lastScan: null,
+      recentFingerprints: [],
+      riskHandoffs: [],
+      lastCalibration: null,
+      totalScans: 0,
+      lastUpdatedAtMs: 0,
+    };
+    const stored = this.env.NEMOTRADE_KV
+      ? await this.getJson<import("./types").StoredMarketIntelligenceState>(key)
+      : (memoryMarketIntelligenceStates.get(key) || null);
+    if (!stored) return empty;
+    return {
+      ...empty,
+      ...stored,
+      config: {
+        ...defaultConfig,
+        ...(stored.config || {}),
+        maxPairsToScan: Math.min(25, Math.max(3, Math.round(Number(stored.config?.maxPairsToScan ?? 12)))),
+        minQuoteVolume24h: Math.max(100_000, Number(stored.config?.minQuoteVolume24h ?? 5_000_000)),
+        maxSpreadPct: Math.min(1.0, Math.max(0.02, Number(stored.config?.maxSpreadPct ?? 0.25))),
+        maxAbsChange24hPct: Math.min(100, Math.max(5, Number(stored.config?.maxAbsChange24hPct ?? 35))),
+        minNetRewardRisk: Math.max(1.5, Number(stored.config?.minNetRewardRisk ?? 1.5)),
+        minConfidencePct: Math.min(90, Math.max(40, Number(stored.config?.minConfidencePct ?? 58))),
+        referenceNotionalUsdt: Math.max(5, Number(stored.config?.referenceNotionalUsdt ?? 25)),
+        makerFeeRate: Math.min(0.005, Math.max(0, Number(stored.config?.makerFeeRate ?? 0.001))),
+        takerFeeRate: Math.min(0.005, Math.max(0, Number(stored.config?.takerFeeRate ?? 0.001))),
+        slippageRatePerSide: Math.min(0.01, Math.max(0, Number(stored.config?.slippageRatePerSide ?? 0.0005))),
+        dedupWindowMinutes: Math.min(360, Math.max(5, Math.round(Number(stored.config?.dedupWindowMinutes ?? 60)))),
+        symbolAllowlist: Array.isArray(stored.config?.symbolAllowlist)
+          ? stored.config.symbolAllowlist.map((s) => String(s).trim().toUpperCase()).filter(Boolean)
+          : [],
+      },
+      recentFingerprints: Array.isArray(stored.recentFingerprints) ? stored.recentFingerprints : [],
+      riskHandoffs: Array.isArray(stored.riskHandoffs) ? stored.riskHandoffs : [],
+    };
+  }
+
+  async saveMarketIntelligenceState(
+    uid: string,
+    state: import("./types").StoredMarketIntelligenceState
+  ): Promise<import("./types").StoredMarketIntelligenceState> {
+    const key = `market_intelligence_state:${uid}`;
+    const trimmed: import("./types").StoredMarketIntelligenceState = {
+      ...state,
+      config: {
+        ...state.config,
+        maxPairsToScan: Math.min(25, Math.max(3, Math.round(state.config.maxPairsToScan))),
+        minQuoteVolume24h: Math.max(100_000, state.config.minQuoteVolume24h),
+        maxSpreadPct: Math.min(1.0, Math.max(0.02, state.config.maxSpreadPct)),
+        minNetRewardRisk: Math.max(1.5, state.config.minNetRewardRisk),
+        minConfidencePct: Math.min(90, Math.max(40, state.config.minConfidencePct)),
+        dedupWindowMinutes: Math.min(360, Math.max(5, Math.round(state.config.dedupWindowMinutes))),
+      },
+      recentFingerprints: state.recentFingerprints.slice(-300),
+      riskHandoffs: state.riskHandoffs.slice(0, 100),
+      lastUpdatedAtMs: Date.now(),
+    };
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(key, trimmed);
+    } else {
+      memoryMarketIntelligenceStates.set(key, trimmed);
+    }
+    return trimmed;
+  }
+
+  async getCapitalProtectionState(uid: string): Promise<import("./types").StoredCapitalProtectionState> {
+    const key = `capital_protection_state:${uid}`;
+    const defaultConfig: import("./types").CpConfig = {
+      targetRiskPct: 0.01,
+      maxRiskCeilingPct: 0.02,
+      dailyLossLimitPct: 0.02,
+      dailyLossAbsoluteCapUsdt: 0.09,
+      absoluteDailyLossCapEnabled: true,
+      maxOpenPositions: 1,
+      maxEntriesPerDay: 2,
+      minNetRewardRisk: 1.5,
+      maxSpreadPct: 0.25,
+      slippageRatePerSide: 0.0005,
+      cashReservePct: 0.05,
+      autoReduceUnprotectedExposure: true,
+      updatedAtMs: 0,
+    };
+    const empty: import("./types").StoredCapitalProtectionState = {
+      config: defaultConfig,
+      dailyEquityUtcDay: "",
+      dailyStartingEquityUsdt: 0,
+      activePosition: null,
+      closedTrades: [],
+      entryTimestampsMs: [],
+      alerts: [],
+      lastEvaluation: null,
+      lastReconciliation: null,
+      lastUpdatedAtMs: 0,
+    };
+    const stored = this.env.NEMOTRADE_KV
+      ? await this.getJson<import("./types").StoredCapitalProtectionState>(key)
+      : (memoryCapitalProtectionStates.get(key) || null);
+    if (!stored) return empty;
+    return {
+      ...empty,
+      ...stored,
+      config: {
+        ...defaultConfig,
+        ...(stored.config || {}),
+        // Hard server-side risk preservation clamps
+        targetRiskPct: Math.min(0.02, Math.max(0.0025, Number(stored.config?.targetRiskPct ?? 0.01))),
+        maxRiskCeilingPct: Math.min(0.02, Math.max(0.005, Number(stored.config?.maxRiskCeilingPct ?? 0.02))),
+        dailyLossLimitPct: Math.min(0.02, Math.max(0.005, Number(stored.config?.dailyLossLimitPct ?? 0.02))),
+        dailyLossAbsoluteCapUsdt: Math.min(0.5, Math.max(0.01, Number(stored.config?.dailyLossAbsoluteCapUsdt ?? 0.09))),
+        maxOpenPositions: 1,
+        maxEntriesPerDay: 2,
+        minNetRewardRisk: Math.max(1.5, Number(stored.config?.minNetRewardRisk ?? 1.5)),
+        maxSpreadPct: Math.min(1.0, Math.max(0.02, Number(stored.config?.maxSpreadPct ?? 0.25))),
+        slippageRatePerSide: Math.min(0.01, Math.max(0, Number(stored.config?.slippageRatePerSide ?? 0.0005))),
+        cashReservePct: Math.min(0.3, Math.max(0, Number(stored.config?.cashReservePct ?? 0.05))),
+      },
+      closedTrades: Array.isArray(stored.closedTrades) ? stored.closedTrades : [],
+      entryTimestampsMs: Array.isArray(stored.entryTimestampsMs) ? stored.entryTimestampsMs : [],
+      alerts: Array.isArray(stored.alerts) ? stored.alerts : [],
+    };
+  }
+
+  async saveCapitalProtectionState(
+    uid: string,
+    state: import("./types").StoredCapitalProtectionState
+  ): Promise<import("./types").StoredCapitalProtectionState> {
+    const key = `capital_protection_state:${uid}`;
+    const trimmed: import("./types").StoredCapitalProtectionState = {
+      ...state,
+      config: {
+        ...state.config,
+        targetRiskPct: Math.min(0.02, Math.max(0.0025, state.config.targetRiskPct)),
+        maxRiskCeilingPct: Math.min(0.02, Math.max(0.005, state.config.maxRiskCeilingPct)),
+        dailyLossLimitPct: Math.min(0.02, Math.max(0.005, state.config.dailyLossLimitPct)),
+        dailyLossAbsoluteCapUsdt: Math.min(0.5, Math.max(0.01, state.config.dailyLossAbsoluteCapUsdt)),
+        maxOpenPositions: 1,
+        maxEntriesPerDay: 2,
+        minNetRewardRisk: Math.max(1.5, state.config.minNetRewardRisk),
+      },
+      closedTrades: state.closedTrades.slice(0, 200),
+      entryTimestampsMs: state.entryTimestampsMs.slice(-100),
+      alerts: state.alerts.slice(0, 150),
+      lastUpdatedAtMs: Date.now(),
+    };
+    if (this.env.NEMOTRADE_KV) {
+      await this.putJson(key, trimmed);
+    } else {
+      memoryCapitalProtectionStates.set(key, trimmed);
+    }
+    return trimmed;
+  }
 }
 
 const memoryMicroGrowthStates = new Map<string, import("./types").StoredMicroGrowthState>();
-
+const memoryAutonomousSpotStates = new Map<string, import("./types").StoredAutonomousSpotState>();
+const memoryMarketIntelligenceStates = new Map<string, import("./types").StoredMarketIntelligenceState>();
+const memoryCapitalProtectionStates = new Map<string, import("./types").StoredCapitalProtectionState>();

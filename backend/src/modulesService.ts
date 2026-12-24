@@ -583,14 +583,16 @@ async function closeModulePositionInternal(
 ): Promise<{ closedTrade: StoredModuleClosedTrade; state: StoredModuleState }> {
   const { creds } = await requireLiveMainnetFuturesCreds(uid, vault, client);
   const closeSide: "BUY" | "SELL" = pos.side === "LONG" ? "SELL" : "BUY";
-  const clientOrderId = resolveClientOrderId(null, `close-${pos.id}`, module === "QUICK" ? "NMQC" : "NMSC");
+  const clientOrderId = resolveClientOrderId(null, `close-${pos.id}-${pos.quantity}`, module === "QUICK" ? "NMQC" : "NMSC");
   let state = await vault.getModuleState(uid, module);
 
   let closeOrderId = "";
   let exitPrice = pos.lastMarkPrice || pos.entryPrice;
 
   // First check live Binance position risk to avoid sending redundant close order if already flat
-  const liveRisk = await client.getFuturesPositionRisk(creds.apiKey, creds.apiSecret, "MAINNET", pos.symbol).catch(() => []);
+  // Never fabricate EXCHANGE_CLOSED on lookup failure: the real position may
+  // still be open. Propagate so the caller retries/alerts instead.
+  const liveRisk = await client.getFuturesPositionRisk(creds.apiKey, creds.apiSecret, "MAINNET", pos.symbol);
   const matchingLive = liveRisk.find((p) => {
     const amt = Math.abs(p.positionAmt);
     if (amt <= 0) return false;

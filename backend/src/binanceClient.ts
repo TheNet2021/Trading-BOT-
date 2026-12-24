@@ -1416,7 +1416,10 @@ export class BinanceFuturesClient {
           sapiSpotEnabled = restrictions.enableSpot;
         }
       } catch {
-        // Non-blocking: SAPI /apiRestrictions may return 403/404 if Spot/SAPI read is disabled or geo-blocked
+        // SAPI is frequently geo-blocked (403/451) from Cloudflare PoPs, so
+        // an unreachable restrictions endpoint cannot hard-block connect;
+        // a verified enableWithdrawals=true above still blocks. The app
+        // instructs users to disable withdrawals on the key itself.
       }
     }
 
@@ -3604,7 +3607,7 @@ export class BinanceFuturesClient {
             : null,
       };
     } catch {
-      return { withdrawalsDisabled: true, spotTradingEnabled: null };
+      return { withdrawalsDisabled: true, spotTradingEnabled: null }; // SAPI unreachable (geo-block); see above
     }
   }
 

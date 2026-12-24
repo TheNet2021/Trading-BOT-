@@ -71,6 +71,7 @@ import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.GoldLight
 import com.example.ui.theme.GoldSoftBg
+import com.example.ui.theme.OnAccent
 import com.example.ui.theme.OnHeroText
 import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.ElectricBlue
@@ -424,7 +425,7 @@ fun SegmentedTabRow(
         Text(
           text = label,
           style = MaterialTheme.typography.labelMedium,
-          color = if (selected) OnHeroText else TextSecondary,
+          color = if (selected) OnAccent else TextSecondary,
           fontWeight = FontWeight.Bold,
           maxLines = 2,
           overflow = TextOverflow.Ellipsis,
@@ -512,7 +513,7 @@ fun PremiumButton(
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     colors = ButtonDefaults.buttonColors(
       containerColor = accentColor,
-      contentColor = OnHeroText,
+      contentColor = OnAccent,
       disabledContainerColor = ElevatedNavySurface,
       disabledContentColor = TextMuted
     )
@@ -521,7 +522,7 @@ fun PremiumButton(
       CircularProgressIndicator(
         modifier = Modifier.size(18.dp),
         strokeWidth = 2.dp,
-        color = if (enabled) OnHeroText else TextMuted
+        color = if (enabled) OnAccent else TextMuted
       )
       Spacer(modifier = Modifier.width(8.dp))
     } else if (leadingIcon != null) {

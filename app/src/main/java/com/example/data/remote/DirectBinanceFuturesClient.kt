@@ -1485,6 +1485,14 @@ class DirectBinanceFuturesClient {
 
     // Step 10: Confirm open position on /fapi/v2/positionRisk
     var positionConfirmed = req.reduceOnly
+    if (req.reduceOnly && req.verifyFlatAfterClose && execQty > 0.0 &&
+      status != "FILLED" && execQty < roundedQty - filters.stepSize / 2.0) {
+      throw ClosePendingException(
+        cleanSym, orderId, avgPx, execQty,
+        "CLOSE_PENDING_PARTIAL: $cleanSym close order $orderId is $status after " +
+          "executing $execQty/$roundedQty; the remainder may still be open."
+      )
+    }
     if (req.reduceOnly && req.verifyFlatAfterClose && execQty > 0.0 && status == "FILLED") {
       val riskList = runCatching { getFuturesPositionRisk(apiKey, apiSecret, normEnv, cleanSym) }
         .getOrElse {

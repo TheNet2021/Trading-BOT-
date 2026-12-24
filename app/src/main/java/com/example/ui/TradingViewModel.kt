@@ -3822,6 +3822,8 @@ class TradingViewModel(
   }
 
   fun startAiEngine() = viewModelScope.launch {
+    // Explicit user START clears a previous emergency halt for this session.
+    DirectTradingHalt.clear()
     if (isStartingEngine) {
       _actionBanner.value = "Starting AI engine, please wait..."
       return@launch
@@ -4045,14 +4047,18 @@ class TradingViewModel(
             val liveAccount = directBinanceClient.getFuturesAccount(creds.apiKey, creds.apiSecret, envName)
             val livePositions = liveAccount.positions.filter { abs(it.positionAmt) > 0.0 }
             // Cancel pending orders first (entries/brackets), per symbol.
-            val openOrders = runCatching {
+            val openOrdersResult = runCatching {
               directBinanceClient.getOpenOrders(creds.apiKey, creds.apiSecret, envName)
-            }.getOrDefault(emptyList())
-            for (ord in openOrders) {
+            }
+            if (openOrdersResult.isFailure) {
+              // Never claim all-closed when pending orders could not be checked.
+              failedSymbols += "$envName:OPEN_ORDERS_UNCHECKED"
+            }
+            for (ord in openOrdersResult.getOrDefault(emptyList())) {
               if (runCatching {
                   directBinanceClient.cancelOrder(creds.apiKey, creds.apiSecret, envName, ord.symbol, ord.orderId)
                 }.isSuccess
-              ) cancelledOrders++
+              ) cancelledOrders++ else failedSymbols += "${ord.symbol}:ORDER_NOT_CANCELLED"
             }
             for (pos in livePositions) {
               try {
@@ -4069,7 +4075,7 @@ class TradingViewModel(
                     reduceOnly = true,
                     verifyFlatAfterClose = true,
                     clientOrderId = OrderSafetyPolicy.resolveClientOrderId(
-                      null, "emergency-$envName-${pos.symbol}-${pos.positionSide}", "NMEMG"
+                      null, "emergency-$envName-${pos.symbol}-${pos.positionSide}-${abs(pos.positionAmt)}-${pos.entryPrice}", "NMEMG"
                     )
                   )
                 )

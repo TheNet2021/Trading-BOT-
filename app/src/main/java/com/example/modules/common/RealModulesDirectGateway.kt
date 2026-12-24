@@ -596,9 +596,9 @@ class RealModulesDirectGateway(
 
   /** Deletes only the Testnet slot; Mainnet keys are untouched. Returns verified-gone. */
   fun deleteTestnetKeys(): Boolean {
-    secureBinanceVault.clearCredentials(userId, BinanceEnvironment.TESTNET)
+    val cleared = secureBinanceVault.clearCredentials(userId, BinanceEnvironment.TESTNET)
     autoCloseRetryState.keys.removeAll { it.startsWith("TESTNET|") }
-    return secureBinanceVault.getCredentials(userId, BinanceEnvironment.TESTNET) == null
+    return cleared && secureBinanceVault.getCredentials(userId, BinanceEnvironment.TESTNET) == null
   }
 
   suspend fun fetchAccount(
@@ -1258,7 +1258,7 @@ class RealModulesDirectGateway(
         marginType = target.marginType,
         reduceOnly = true,
         verifyFlatAfterClose = true,
-        clientOrderId = OrderSafetyPolicy.resolveClientOrderId(null, "close-${target.id}", "NMCLS")
+        clientOrderId = OrderSafetyPolicy.resolveClientOrderId(null, "close-${target.id}-$closeQty", "NMCLS")
       )
     )
     val ord = closeResp.order

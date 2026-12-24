@@ -1,7 +1,8 @@
-name = "nemotrade-ai-worker"
+name = "trading-bot"
 main = "src/worker.ts"
 compatibility_date = "2025-03-01"
 workers_dev = true
+keep_vars = true
 
 [vars]
 FIREBASE_PROJECT_ID = "gen-lang-client-0530048392"

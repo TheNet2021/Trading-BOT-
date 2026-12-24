@@ -173,7 +173,7 @@ class QuickTradingViewModel(
       }
       return
     }
-    val cfg = _uiState.value.config.copy(autoTradeEnabled = false)
+    val cfg = store.loadConfig(BinanceEnvironment.TESTNET).copy(autoTradeEnabled = false)
     store.saveConfig(cfg, BinanceEnvironment.TESTNET)
     autoCloseFailedAttempts = 0; nextAutoCloseRetryAtMs = 0L; autoClosePositionId = null
     closeAttemptedForPosId = null

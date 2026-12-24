@@ -699,11 +699,11 @@ private fun AuthenticatedAppShell(
                 unreadCount = unreadCount,
                 selectedSymbol = selectedSymbol,
                 onBack = { navController.popBackStack() },
-                onNotifications = { navController.navigate("notifications") },
+                onNotifications = { navigateSingleTop("notifications") },
                 onHub = {
                   scope.launch { drawerState.open() }
                 },
-                onSettings = { navController.navigate("settings") }
+                onSettings = { navigateSingleTop("settings") }
               )
             },
             bottomBar = {
@@ -1260,7 +1260,9 @@ private fun AuthenticatedAppShell(
                   Box(
                     modifier = Modifier
                       .fillMaxSize()
-                      .background(CreamBackground),
+                      .background(CreamBackground)
+                      // Block touches to the (invisible) content underneath.
+                      .clickable(enabled = false) {},
                     contentAlignment = Alignment.Center
                   ) {
                     CircularProgressIndicator(
@@ -1526,7 +1528,7 @@ private fun PremiumBottomNav(
             color = if (selected) EmeraldPrimary else TextSecondary,
             maxLines = 1,
             softWrap = false,
-            overflow = TextOverflow.Visible
+            overflow = TextOverflow.Ellipsis
           )
           // Gold dot space is always reserved so labels never shift when
           // the active tab changes.

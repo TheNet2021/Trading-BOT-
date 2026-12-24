@@ -106,7 +106,6 @@ class SecureBinanceVault(context: Context) {
       prefs.edit()
         .putString(entryKey(userId, env), encoded)
         .commit()
-      true
     }.getOrDefault(false)
   }
 

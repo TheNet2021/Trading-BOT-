@@ -2,6 +2,7 @@ package com.example.modules.quicktrading
 
 import com.example.data.remote.BinanceEnvironment
 import com.example.data.repository.QuickMarketOption
+import com.example.domain.AppStrings
 import com.example.domain.CandleBar
 import com.example.domain.IndicatorSnapshot
 import com.example.modules.common.ModulePositionDto
@@ -195,7 +196,8 @@ object QuickTradingEngine {
     amountUsdt: Double,
     entryPrice: Double,
     environment: BinanceEnvironment = BinanceEnvironment.MAINNET,
-    marketOption: QuickMarketOption? = null
+    marketOption: QuickMarketOption? = null,
+    strings: AppStrings? = null
   ): String? {
     if (direction == QuickDirection.NEUTRAL) {
       return "Select UP (LONG) or DOWN (SHORT)."
@@ -219,7 +221,10 @@ object QuickTradingEngine {
       return account.blockerReason ?: "USD-M Futures permission is disabled on your Binance key. Real LONG/SHORT timed positions require Futures trading."
     }
     if (activePosition != null) {
-      return "AI Quick Trading allows only ONE active real position at a time (${activePosition.symbol} ${activePosition.side} is open)."
+      return strings?.quickRejectActivePosition
+        ?.replace("{symbol}", activePosition.symbol)
+        ?.replace("{side}", activePosition.side)
+        ?: "AI Quick Trading allows only ONE active real position at a time (${activePosition.symbol} ${activePosition.side} is open)."
     }
     if (entryPrice <= 0.0 || !entryPrice.isFinite()) {
       return "Waiting for live Binance market price."
@@ -232,18 +237,37 @@ object QuickTradingEngine {
       amountUsdt < symbolMinNotional &&
       symbolMinNotional > QuickMarketCatalog.SMALL_ACCOUNT_BUMP_MAX_NOTIONAL_USDT
     ) {
-      return "Order notional $${"%.2f".format(amountUsdt)} is below Binance MIN_NOTIONAL " +
-        "($${"%.2f".format(symbolMinNotional)}) for ${marketOption.symbol}, which is too large " +
-        "to auto-raise for a small balance. Increase the amount."
+      return strings?.quickRejectMinTooLarge
+        ?.replace("{amount}", "%.2f".format(amountUsdt))
+        ?.replace("{symbol}", marketOption.symbol)
+        ?.replace("{min}", "%.2f".format(symbolMinNotional))
+        ?: ("Order notional $${"%.2f".format(amountUsdt)} is below Binance MIN_NOTIONAL " +
+          "($${"%.2f".format(symbolMinNotional)}) for ${marketOption.symbol}, which is too large " +
+          "to auto-raise for a small balance. Increase the amount.")
     }
     val effectiveNotional = effectiveNotionalUsdt(amountUsdt, marketOption)
     if (effectiveNotional > config.maxTradeAmountUsdt) {
-      return "Effective order notional $${"%.2f".format(effectiveNotional)} (Binance minimum) exceeds Quick Trading max trade limit ($${"%.2f".format(config.maxTradeAmountUsdt)})."
+      return strings?.quickRejectMaxTrade
+        ?.replace("{amount}", "%.2f".format(amountUsdt))
+        ?.replace("{effective}", "%.2f".format(effectiveNotional))
+        ?.replace("{max}", "%.2f".format(config.maxTradeAmountUsdt))
+        ?: "Effective order notional $${"%.2f".format(effectiveNotional)} (Binance minimum) exceeds Quick Trading max trade limit ($${"%.2f".format(config.maxTradeAmountUsdt)})."
     }
     val requiredMarginAndFees = effectiveNotional / config.leverage.coerceAtLeast(1) +
       effectiveNotional * 0.001 // round-trip taker fee estimate
     if (requiredMarginAndFees > account.availableUsdt) {
-      return "Insufficient Binance ${environment.name} USDT available margin ($${"%.2f".format(account.availableUsdt)} free, need $${"%.2f".format(requiredMarginAndFees)} margin+fees for $${"%.2f".format(effectiveNotional)} notional)."
+      // Smallest leverage that would make margin+fees fit the free balance.
+      val minLev = (1..20).firstOrNull { lev ->
+        effectiveNotional / lev + effectiveNotional * 0.001 <= account.availableUsdt
+      } ?: 20
+      return strings?.quickRejectInsufficientMargin
+        ?.replace("{amount}", "%.2f".format(amountUsdt))
+        ?.replace("{effective}", "%.2f".format(effectiveNotional))
+        ?.replace("{required}", "%.2f".format(requiredMarginAndFees))
+        ?.replace("{available}", "%.2f".format(account.availableUsdt))
+        ?.replace("{lev}", config.leverage.coerceAtLeast(1).toString())
+        ?.replace("{minLev}", minLev.toString())
+        ?: "Insufficient Binance ${environment.name} USDT available margin ($${"%.2f".format(account.availableUsdt)} free, need $${"%.2f".format(requiredMarginAndFees)} margin+fees for $${"%.2f".format(effectiveNotional)} notional)."
     }
     if (config.maxDailyLossUsdt > 0.0 && stats.todayRealizedPnlUsdt <= -config.maxDailyLossUsdt) {
       return "Daily loss limit reached ($${"%.2f".format(stats.todayRealizedPnlUsdt)}). Trading paused for safety."

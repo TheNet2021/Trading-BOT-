@@ -649,7 +649,8 @@ class QuickTradingViewModel(
       amountUsdt = amount,
       entryPrice = entryPrice,
       environment = env,
-      marketOption = marketOption
+      marketOption = marketOption,
+      strings = stringsFor(notificationDispatcher.currentLanguage())
     )
     if (rejection != null) {
       if (source == "MANUAL") _uiState.update { it.copy(bannerMessage = rejection) }

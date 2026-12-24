@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.domain.CandleBar
+import com.example.domain.stringsFor
 import com.example.domain.IndicatorSnapshot
 import com.example.data.remote.BinanceAccountTradeDto
 import com.example.data.remote.BinanceFuturesAccountResponse
@@ -193,6 +194,58 @@ class QuickAndSignalTradingUnitTest {
         cfg, readyMainnetAccount(200.0), null, hitLossStats, QuickDirection.UP, 25.0, 50_000.0
       )
     )
+  }
+
+  @Test
+  fun quickTrading_fourDollarAmountOnFourFiftyFiveBalance() {
+    val ar = stringsFor("ar")
+    val cfg = QuickTradingConfig(
+      defaultAmountUsdt = 4.0, leverage = 5, maxTradeAmountUsdt = 100.0,
+      maxDailyLossUsdt = 50.0, cooldownSeconds = 30
+    )
+    // $4 is notional, auto-raised to the $5 Binance minimum; margin+fees
+    // at 5x is ~$1.01, which fits a $4.55 available balance.
+    assertEquals(5.0, QuickTradingEngine.effectiveNotionalUsdt(4.0), 0.0001)
+    assertNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(4.55), null, ModuleRealizedStatsDto(),
+        QuickDirection.UP, 4.0, 50_000.0, strings = ar
+      )
+    )
+    // At 1x the same $4 needs $5.01 margin+fees > $4.55: rejection must
+    // state required/available and the minimum leverage that would fit.
+    val lev1 = QuickTradingEngine.validateRealEntry(
+      cfg.copy(leverage = 1), readyMainnetAccount(4.55), null, ModuleRealizedStatsDto(),
+      QuickDirection.UP, 4.0, 50_000.0, strings = ar
+    )
+    assertNotNull(lev1)
+    assertTrue(lev1!!.contains("5.01") && lev1.contains("4.55") && lev1.contains("2x"))
+    // Max-trade below the $5 minimum blocks with the exact raise needed.
+    val maxTrade = QuickTradingEngine.validateRealEntry(
+      cfg.copy(maxTradeAmountUsdt = 4.0), readyMainnetAccount(4.55), null,
+      ModuleRealizedStatsDto(), QuickDirection.UP, 4.0, 50_000.0, strings = ar
+    )
+    assertNotNull(maxTrade)
+    assertTrue(maxTrade!!.contains("5.00") && maxTrade.contains("4.00"))
+    // A stuck active position (e.g. INITUSDT) blocks with its symbol named.
+    val active = ModulePositionDto(
+      id = "q-init", module = "QUICK", symbol = "INITUSDT", side = "LONG",
+      entryPrice = 0.19, quantity = 30.0, notionalUsdt = 5.7, leverage = 5
+    )
+    val blocked = QuickTradingEngine.validateRealEntry(
+      cfg, readyMainnetAccount(4.55), active, ModuleRealizedStatsDto(),
+      QuickDirection.UP, 4.0, 0.19, strings = ar
+    )
+    assertNotNull(blocked)
+    assertTrue(blocked!!.contains("INITUSDT"))
+    // Margin locked by that position: only $0.50 free at 5x also rejects
+    // with required ~$1.01 vs available $0.50.
+    val locked = QuickTradingEngine.validateRealEntry(
+      cfg, readyMainnetAccount(0.50), null, ModuleRealizedStatsDto(),
+      QuickDirection.UP, 4.0, 50_000.0, strings = stringsFor("en")
+    )
+    assertNotNull(locked)
+    assertTrue(locked!!.contains("1.01") && locked.contains("0.50"))
   }
 
   @Test

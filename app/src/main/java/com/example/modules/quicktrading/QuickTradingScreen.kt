@@ -628,6 +628,7 @@ fun QuickTradingScreen(
                       QuickAbstainReason.EXTREME_VOLATILITY -> strings.quickAbstainVolatile
                       QuickAbstainReason.OVEREXTENDED -> strings.quickAbstainOverextended
                       QuickAbstainReason.INSUFFICIENT_DATA, QuickAbstainReason.STALE_DATA -> strings.quickAbstainData
+                      QuickAbstainReason.SPREAD_UNKNOWN -> strings.quickAbstainSpreadUnknown
                     }
                   }
                   Text(
@@ -733,7 +734,7 @@ fun QuickTradingScreen(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
               Button(
                 onClick = { viewModel.placeQuickTrade(QuickDirection.UP) },
-                enabled = !state.isSubmittingOrder && state.activePosition == null,
+                enabled = !state.isSubmittingOrder // tappable even with an active position: tap explains the one-position block,
                 modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("quick_trade_up_btn"),
                 shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = ProfitEmerald, contentColor = OnAccent)
@@ -744,7 +745,7 @@ fun QuickTradingScreen(
               }
               Button(
                 onClick = { viewModel.placeQuickTrade(QuickDirection.DOWN) },
-                enabled = !state.isSubmittingOrder && state.activePosition == null,
+                enabled = !state.isSubmittingOrder // tappable even with an active position: tap explains the one-position block,
                 modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("quick_trade_down_btn"),
                 shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = LossCrimson, contentColor = OnAccent)

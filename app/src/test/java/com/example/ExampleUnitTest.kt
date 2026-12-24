@@ -2297,7 +2297,7 @@ class ExampleUnitTest {
     )
     val aiTitle = com.example.ui.notifications.TradeOpenSummary.buildTitle(aiSummary)
     val aiBody = com.example.ui.notifications.TradeOpenSummary.buildDetailedBody(aiSummary)
-    assertEquals("Trade opened • TAKEUSDT LONG 20x", aiTitle)
+    assertEquals("[TESTNET] Trade opened • TAKEUSDT LONG 20x", aiTitle)
     assertTrue(aiBody.contains("Qty 1388"))
     assertTrue(aiBody.contains("✓"))
     assertTrue(aiBody.contains("Order ID: 275576170"))

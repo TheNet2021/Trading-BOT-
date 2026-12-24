@@ -39,8 +39,8 @@ class QuickCoinsTestnetDarkModeUnitTest {
     symbol: String = "BTCUSDT",
     price: Double = 50_000.0,
     minNotional: Double = 5.0,
-    minQty: Double = 0.001,
-    stepSize: Double = 0.001,
+    minQty: Double = 0.0001,
+    stepSize: Double = 0.0001,
     quoteVolume: Double = 1_000_000.0
   ) = QuickMarketOption(
     symbol = symbol,

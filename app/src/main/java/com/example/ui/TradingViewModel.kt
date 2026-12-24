@@ -506,6 +506,7 @@ class TradingViewModel(
   @Volatile private var lastAutoVerifiedSignature: String = ""
   @Volatile private var lastAutoVerifiedAtMs: Long = 0L
   @Volatile private var workerBinanceEdgeBlocked: Boolean = false
+  private var lastSnapshotFailureReason: String = "no candles returned"
   private val trackedLivePositions = mutableMapOf<String, TrackedLivePositionMeta>()
   private val recentlyClosedLiveKeys = mutableMapOf<String, Long>()
   private val recentlyOpenedLiveKeys = mutableMapOf<String, Long>()
@@ -4417,7 +4418,9 @@ class TradingViewModel(
           if (workerBinanceEdgeBlocked) {
             emitLiveEvent("SCANNING", "Device Direct Market Scan", "Worker Edge PoP blocked Binance -> building $catLabel USD-M snapshots on device...", "", true)
             val (deviceSnaps, totalScanned) = buildDeviceMarketSnapshotsForWorker(cleanWatchlist, scannerCat)
-            if (deviceSnaps.isEmpty()) throw IllegalStateException("No valid $catLabel USD-M market snapshots available from device.")
+            if (deviceSnaps.isEmpty()) throw IllegalStateException(
+              stringsFor(languageState.value).noSnapshotsBody.replace("{reason}", lastSnapshotFailureReason)
+            )
             val t0 = System.currentTimeMillis()
             val res = withTimeout(30_000L) {
               api.analyzeMarketsNow(
@@ -6011,21 +6014,38 @@ class TradingViewModel(
     val fundingBySym = fundingRatesState.value.associate { it.symbol to it.fundingRatePct }
     val sem = Semaphore(6)
 
-    val initial = withTimeoutOrNull(8_000L) {
-      coroutineScope {
-        symbolsPool.map { sym ->
-          async {
-            sem.withPermit {
-              val bars = withTimeoutOrNull(3_500L) {
-                marketRepo.fetchKlines(sym, "1h", 80, false).getOrNull()
-              }?.takeIf { it.size >= 25 } ?: return@async null
-              sym to TechnicalIndicators.analyze(sym, bars)
+    suspend fun fetchInitial(symbols: List<String>, interval: String, intervalMs: Long, perSymbolMs: Long, totalMs: Long) =
+      withTimeoutOrNull(totalMs) {
+        coroutineScope {
+          symbols.map { sym ->
+            async {
+              sem.withPermit {
+                val bars = withTimeoutOrNull(perSymbolMs) {
+                  marketRepo.fetchKlines(sym, interval, 80, false).getOrNull()
+                }?.takeIf {
+                  OrderSafetyPolicy.isValidSnapshotCandles(
+                    it.size, it.lastOrNull()?.close ?: 0.0,
+                    it.lastOrNull()?.openTime ?: 0L, System.currentTimeMillis(), intervalMs
+                  )
+                } ?: return@async null
+                sym to TechnicalIndicators.analyze(sym, bars)
+              }
             }
-          }
-        }.awaitAll().filterNotNull()
+          }.awaitAll().filterNotNull()
+        }
+      } ?: emptyList()
+    var initial = fetchInitial(symbolsPool, "1h", 3_600_000L, 3_500L, 8_000L)
+    if (initial.isEmpty()) {
+      // Retry once, narrower and faster timeframe, longer per-symbol budget:
+      // a slow/blocked public host must not zero the whole scan silently.
+      val retrySymbols = (watchlist.map { it.trim().uppercase() } +
+        listOf("BTCUSDT", "ETHUSDT", "SOLUSDT")).filter { it.isNotBlank() }.distinct().take(8)
+      initial = fetchInitial(retrySymbols, "15m", 900_000L, 6_000L, 14_000L)
+      if (initial.isEmpty()) {
+        lastSnapshotFailureReason = "Binance public klines unreachable/timed out on device"
+        return emptyList<BackendTechnicalSnapshotDto>() to scannedTotal
       }
-    } ?: emptyList()
-    if (initial.isEmpty()) return emptyList<BackendTechnicalSnapshotDto>() to scannedTotal
+    }
 
     val bullTop = initial.filter { it.second.quantScore > 0 }.sortedByDescending { it.second.qualityScore * 100 + it.second.quantScore }.take(6)
     val bearTop = initial.filter { it.second.quantScore < 0 }.sortedByDescending { it.second.qualityScore * 100 + abs(it.second.quantScore) }.take(6)

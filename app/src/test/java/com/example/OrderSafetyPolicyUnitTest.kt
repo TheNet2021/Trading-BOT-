@@ -490,4 +490,14 @@ class OrderSafetyPolicyUnitTest {
     assertTrue(OrderSafetyPolicy.isAnalysisStale(99_000L, 100_000L, fetchFailed = true))
     assertTrue(OrderSafetyPolicy.isAnalysisStale(0L, 100_000L, fetchFailed = false))
   }
+
+  @Test
+  fun snapshotValidity_requiresCandlesPriceAndFreshness() {
+    val now = 10_000_000L
+    assertTrue(OrderSafetyPolicy.isValidSnapshotCandles(80, 100.0, now - 60_000L, now, 3_600_000L))
+    assertFalse(OrderSafetyPolicy.isValidSnapshotCandles(10, 100.0, now, now, 3_600_000L))
+    assertFalse(OrderSafetyPolicy.isValidSnapshotCandles(80, 0.0, now, now, 3_600_000L))
+    assertFalse(OrderSafetyPolicy.isValidSnapshotCandles(80, 100.0, now - 4 * 3_600_000L, now, 3_600_000L))
+    assertFalse(OrderSafetyPolicy.isValidSnapshotCandles(80, Double.NaN, now, now, 3_600_000L))
+  }
 }

@@ -182,7 +182,21 @@ object OrderSafetyPolicy {
 
   /** Analysis is stale when a fetch failed or nothing fresh for 30s. */
   fun isAnalysisStale(lastAnalysisAtMs: Long, nowMs: Long, fetchFailed: Boolean): Boolean =
-    fetchFailed || analysisAgeSec(lastAnalysisAtMs, nowMs) > 30L
+    fetchFailed || lastAnalysisAtMs <= 0L || analysisAgeSec(lastAnalysisAtMs, nowMs) > 30L
+
+  /**
+   * A device market snapshot is valid only with enough candles, a real
+   * last price, and a last candle that is not stale for its interval.
+   */
+  fun isValidSnapshotCandles(
+    candleCount: Int,
+    lastClose: Double,
+    lastCandleOpenMs: Long,
+    nowMs: Long,
+    intervalMs: Long
+  ): Boolean =
+    candleCount >= 25 && lastClose > 0.0 && lastClose.isFinite() &&
+      lastCandleOpenMs > 0L && nowMs - lastCandleOpenMs <= intervalMs * 3
 
   /** Auto-retry backoff after repeated Signal failures: 5m, 15m, then 45m. */
   fun signalFailureBackoffMs(consecutiveFailures: Int): Long = when {

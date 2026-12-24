@@ -175,13 +175,25 @@ fun AiCenterScreen(
               verticalAlignment = Alignment.CenterVertically
             ) {
               Text(strings.screenAiAgent, style = MaterialTheme.typography.headlineMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2, modifier = Modifier.weight(1f))
-              StatusChip(text = gatewayRuntime.gatewayStatusLabel, color = gatewayBadgeColor)
+              StatusChip(
+                text = if (gatewayRuntime.gatewayStatus == "HEALTHY") strings.aiProviderHealthyLabel
+                  else gatewayRuntime.gatewayStatusLabel,
+                color = gatewayBadgeColor
+              )
             }
             Text(
               "${strings.gatewayLabel}: ${ltrIsolate(reqOpt.shortLabel)} • ${strings.failoverLabel}: $failoverText • ${strings.stageLabel}: ${ltrIsolate(liveEnginePhase)}",
               style = MaterialTheme.typography.labelSmall,
               color = TextSecondary
             )
+            if (liveEnginePhase.equals("BLOCKED", ignoreCase = true)) {
+              Text(
+                strings.marketDataBlockedNote,
+                style = MaterialTheme.typography.labelSmall,
+                color = WarningAmber,
+                fontWeight = FontWeight.SemiBold
+              )
+            }
             Text(
               "${strings.activeWordLabel2}: ${ltrIsolate(activeOpt.shortLabel)} (${ltrIsolate(modelLabel)})",
               style = MaterialTheme.typography.labelMedium,

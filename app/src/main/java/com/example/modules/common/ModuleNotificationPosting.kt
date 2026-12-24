@@ -4,6 +4,8 @@ import com.example.ui.notifications.TradeCloseSummary
 import com.example.ui.notifications.TradeNotificationDispatcher
 import com.example.ui.notifications.TradeNotificationKind
 import com.example.ui.notifications.TradeNotificationText
+import com.example.ui.notifications.NotifType
+import com.example.ui.notifications.NotificationControlPolicy
 import com.example.ui.notifications.TradeOpenSummary
 
 /**
@@ -35,6 +37,8 @@ fun postModuleNotification(
     "module|${n.module}|${n.id}"
   }
   if (!notificationsEnabled) return true
+  val notifModule = NotificationControlPolicy.classifyModule(source, n.module, n.title)
+  val notifType = NotificationControlPolicy.classifyType(kind, n.eventType, n.title, n.body)
 
   val posted = when (kind) {
     TradeNotificationKind.OPEN -> {
@@ -63,7 +67,8 @@ fun postModuleNotification(
           openedAtMs = pos?.openedAtMs ?: n.createdAtMs,
           destination = destination
         ),
-        notificationsEnabled = true
+        notificationsEnabled = true,
+        module = notifModule
       )
     }
     TradeNotificationKind.CLOSE -> {
@@ -102,7 +107,8 @@ fun postModuleNotification(
           closedAtMs = trade?.closedAtMs ?: n.createdAtMs,
           destination = destination
         ),
-        notificationsEnabled = true
+        notificationsEnabled = true,
+        module = notifModule
       )
     }
     else -> dispatcher.postGenericNotification(
@@ -114,10 +120,15 @@ fun postModuleNotification(
       kind = kind,
       destination = destination,
       symbol = n.symbol,
-      environment = notificationEnv.takeIf { it.isNotBlank() }
+      environment = notificationEnv.takeIf { it.isNotBlank() },
+      module = notifModule,
+      type = notifType
     )
   }
   if (posted) return true
+  // Suppressed by the user's notification control center (module/type off,
+  // snooze, rate limit): ack it so the backend does not re-deliver forever.
+  if (dispatcher.isSuppressedByUserSettings(notifModule, notifType)) return true
   // Duplicate of an event already notified through another path: ack it.
   // Otherwise posting was blocked (permission) and it must be retried later.
   return dispatcher.isEventSeen(

@@ -516,6 +516,8 @@ private fun AuthenticatedAppShell(
   val positionsState by vm.livePositionsState.collectAsStateWithLifecycle()
   val openOrdersState by vm.openOrdersState.collectAsStateWithLifecycle()
   val liveOpenOrders by vm.liveOpenOrders.collectAsStateWithLifecycle()
+  val lastPositionsSyncMs by vm.lastPositionsSyncMs.collectAsStateWithLifecycle()
+  val positionsSyncError by vm.positionsSyncError.collectAsStateWithLifecycle()
   val tradesState by vm.tradesState.collectAsStateWithLifecycle()
   val decisionsState by vm.decisionsState.collectAsStateWithLifecycle()
   val backtestsState by vm.backtestsState.collectAsStateWithLifecycle()
@@ -593,6 +595,12 @@ private fun AuthenticatedAppShell(
   val journalEntries = (journalState as? UiState.Success)?.data ?: emptyList()
   val strategies = (strategiesState as? UiState.Success)?.data ?: emptyList()
   val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
+
+  // Re-sync live positions whenever the user enters the Trade Terminal so
+  // a just-opened position is never missing there.
+  LaunchedEffect(currentRoute) {
+    if (currentRoute == "trade") vm.refreshTerminalPositions()
+  }
 
   val isInitialLoading = profileState is UiState.Loading && tradingConfigState is UiState.Loading
 
@@ -858,6 +866,12 @@ private fun AuthenticatedAppShell(
                             tradingConfig = tradingConfig,
                             engineState = engine,
                             positions = positions,
+                            livePositions = futuresAccount?.positions.orEmpty(),
+                            liveOpenOrders = liveOpenOrders,
+                            positionsSyncError = positionsSyncError,
+                            lastPositionsSyncMs = lastPositionsSyncMs,
+                            onCloseLivePosition = { fp -> vm.closeLiveFuturesPosition(fp) },
+                            onRefreshPositions = { vm.refreshTerminalPositions() },
                             openOrders = openOrders,
                             trades = trades,
                             isBusy = isBusy,

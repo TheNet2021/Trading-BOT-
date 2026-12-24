@@ -13,6 +13,8 @@ import com.example.modules.common.OpenSignalModuleRequest
 import com.example.modules.common.RealModulesDirectGateway
 import com.example.modules.common.postModuleNotification
 import com.example.modules.common.UpdateModuleConfigRequest
+import com.example.ui.notifications.NotifModule
+import com.example.ui.notifications.NotifType
 import com.example.ui.notifications.TradeNotificationDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -305,7 +307,9 @@ class SignalTradingViewModel(
           body = "Conf ${sig.confidence}% • Entry ${formatCryptoPrice(sig.entryPrice)} • Amt $${"%.2f".format(risk.orderNotionalUsdt)} • Status SIGNAL_DETECTED • SL ${formatCryptoPrice(sig.stopLoss)} / TP ${formatCryptoPrice(sig.takeProfit)}",
           notificationsEnabled = true,
           highPriority = false,
-          destination = TradeNotificationDispatcher.DEST_SIGNAL
+          destination = TradeNotificationDispatcher.DEST_SIGNAL,
+          module = NotifModule.SIGNAL,
+          type = NotifType.OPPORTUNITY
         )
       }
   }
@@ -511,7 +515,9 @@ class SignalTradingViewModel(
           body = body,
           notificationsEnabled = state.riskConfig.notificationsEnabled,
           highPriority = true,
-          destination = TradeNotificationDispatcher.DEST_SIGNAL
+          destination = TradeNotificationDispatcher.DEST_SIGNAL,
+          module = NotifModule.SIGNAL,
+          type = NotifType.ERROR
         )
         // Reconcile state with Binance to prevent duplicate retries
         withContext(Dispatchers.IO) { backendClient.syncSignal() }.onSuccess { applyBackendState(it) }
@@ -561,7 +567,9 @@ class SignalTradingViewModel(
           highPriority = true,
           destination = TradeNotificationDispatcher.DEST_SIGNAL,
           symbol = position.symbol,
-          environment = "MAINNET"
+          environment = "MAINNET",
+          module = NotifModule.SIGNAL,
+          type = NotifType.ERROR
         )
       }
     }

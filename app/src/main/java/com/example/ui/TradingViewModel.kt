@@ -435,6 +435,19 @@ class TradingViewModel(
   private val _liveOpenOrders = MutableStateFlow<List<BinanceOpenOrderDto>>(emptyList())
   val liveOpenOrders = _liveOpenOrders.asStateFlow()
 
+  /** Last successful live-position sync + last sync failure, so screens
+   * like the Trade Terminal show "last synced" / a translated error
+   * instead of a misleading 0 positions. */
+  private val _lastPositionsSyncMs = MutableStateFlow(0L)
+  val lastPositionsSyncMs = _lastPositionsSyncMs.asStateFlow()
+  private val _positionsSyncError = MutableStateFlow<String?>(null)
+  val positionsSyncError = _positionsSyncError.asStateFlow()
+
+  /** Quiet position sync for screen entry (terminal/portfolio). */
+  fun refreshTerminalPositions() = viewModelScope.launch {
+    fetchBalancesInternal(false)
+  }
+
   val realBinanceFreeUsdt: StateFlow<Double> = combine(_futuresAccount, _binanceBalances) { futAcc, list ->
     val usdtBal = list.find { it.asset.equals("USDT", ignoreCase = true) }?.free ?: 0.0
     if (futAcc != null && futAcc.availableBalance > 0.0) futAcc.availableBalance else usdtBal
@@ -3542,6 +3555,8 @@ class TradingViewModel(
       }.getOrNull()
       if (futAcc != null) {
         setFuturesAccount(futAcc)
+        _lastPositionsSyncMs.value = System.currentTimeMillis()
+        _positionsSyncError.value = null
         reconcileLivePositionsForNotifications(
           api = if (usedDirectFallback) null else api,
           bearer = authPair?.first,
@@ -3587,6 +3602,7 @@ class TradingViewModel(
     } catch (e: Exception) {
       val msg = formatNetworkThrowable(e)
       val cur = _workerBinanceStatus.value ?: (binanceStatusState.value as? UiState.Success)?.data ?: BinanceStatus(userId = currentUserId)
+      _positionsSyncError.value = msg
       val errStatus = cur.copy(lastSyncMessage = "Sync failed: $msg")
       _workerBinanceStatus.value = errStatus
       if (LocalPinSession.isLocalUser(currentUserId)) {

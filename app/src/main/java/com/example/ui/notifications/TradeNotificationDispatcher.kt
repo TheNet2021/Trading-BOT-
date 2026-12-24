@@ -894,9 +894,31 @@ class TradeNotificationDispatcher(private val context: Context) {
     highPriority: Boolean,
     destination: String?,
     symbol: String?,
-    testnet: Boolean = false
+    testnet: Boolean = false,
+    module: NotifModule? = null,
+    type: NotifType? = null
   ): Boolean {
     if (!notificationsEnabled || !canPostOsNotification()) return false
+    // User notification control center: master/module/type switches, snooze
+    // and the opportunity/error rate limit gate every posting path here, so
+    // no module can bypass the user's settings. A suppressed event is NOT
+    // marked seen (dedupe untouched); backend callers ack it via
+    // isSuppressedByUserSettings instead of retrying forever.
+    val effModule = module ?: NotificationControlPolicy.classifyModule(
+      title, body, eventKeys.joinToString(" ")
+    )
+    val effType = type ?: NotificationControlPolicy.classifyType(
+      kind, title, body, eventKeys.joinToString(" ")
+    )
+    val nowMs = System.currentTimeMillis()
+    val control = NotificationControlStore.load(appContext)
+    if (!NotificationControlPolicy.mayPost(
+        control, effModule, effType, nowMs,
+        NotificationControlStore.lastPostedAtMs(appContext, effModule, effType)
+      )
+    ) {
+      return false
+    }
     if (!seenStore.tryMark(eventKeys, System.currentTimeMillis())) return false
     ensureChannels()
     val id = TradeNotificationText.notificationIdFor(eventKeys, kind)
@@ -917,6 +939,7 @@ class TradeNotificationDispatcher(private val context: Context) {
     contentIntent(id, kind, destination, symbol)?.let { builder.setContentIntent(it) }
     return try {
       NotificationManagerCompat.from(appContext).notify(id, builder.build())
+      NotificationControlStore.recordPosted(appContext, effModule, effType, nowMs)
       true
     } catch (_: SecurityException) {
       // The OS rejected the post after dedupe marking; roll back so the
@@ -928,7 +951,8 @@ class TradeNotificationDispatcher(private val context: Context) {
 
   fun postOrderOpenedNotification(
     summary: TradeOpenSummary,
-    notificationsEnabled: Boolean
+    notificationsEnabled: Boolean,
+    module: NotifModule? = null
   ): Boolean {
     val lang = currentLanguage()
     return post(
@@ -941,13 +965,16 @@ class TradeNotificationDispatcher(private val context: Context) {
       highPriority = true,
       destination = summary.destination,
       symbol = summary.symbol,
-      testnet = TradeNotificationText.isTestnetMode(summary.mode)
+      testnet = TradeNotificationText.isTestnetMode(summary.mode),
+      module = module ?: NotificationControlPolicy.classifyModule(summary.source),
+      type = NotifType.OPEN
     )
   }
 
   fun postTradeClosedNotification(
     summary: TradeCloseSummary,
-    notificationsEnabled: Boolean
+    notificationsEnabled: Boolean,
+    module: NotifModule? = null
   ): Boolean {
     val lang = currentLanguage()
     return post(
@@ -960,7 +987,11 @@ class TradeNotificationDispatcher(private val context: Context) {
       highPriority = true,
       destination = summary.destination,
       symbol = summary.symbol,
-      testnet = TradeNotificationText.isTestnetMode(summary.mode)
+      testnet = TradeNotificationText.isTestnetMode(summary.mode),
+      module = module ?: NotificationControlPolicy.classifyModule(
+        summary.closingReason, summary.eventKey
+      ),
+      type = NotifType.CLOSE
     )
   }
 
@@ -970,7 +1001,8 @@ class TradeNotificationDispatcher(private val context: Context) {
     newStopLoss: Double,
     newTakeProfit: Double?,
     reason: String,
-    notificationsEnabled: Boolean
+    notificationsEnabled: Boolean,
+    module: NotifModule? = null
   ): Boolean {
     val lang = currentLanguage()
     val body = TradeNotificationText.protectionBody(newStopLoss, newTakeProfit, reason, lang)
@@ -986,7 +1018,9 @@ class TradeNotificationDispatcher(private val context: Context) {
       notificationsEnabled = notificationsEnabled,
       highPriority = false,
       destination = DEST_POSITIONS,
-      symbol = symbol
+      symbol = symbol,
+      module = module,
+      type = NotifType.PROTECTION
     )
   }
 
@@ -1001,7 +1035,9 @@ class TradeNotificationDispatcher(private val context: Context) {
     detail: String,
     notificationsEnabled: Boolean,
     destination: String? = null,
-    highPriority: Boolean = true
+    highPriority: Boolean = true,
+    module: NotifModule? = null,
+    type: NotifType? = null
   ): Boolean {
     val lang = currentLanguage()
     return post(
@@ -1013,7 +1049,9 @@ class TradeNotificationDispatcher(private val context: Context) {
       notificationsEnabled = notificationsEnabled,
       highPriority = highPriority,
       destination = destination,
-      symbol = symbol
+      symbol = symbol,
+      module = module,
+      type = type
     )
   }
 
@@ -1026,7 +1064,9 @@ class TradeNotificationDispatcher(private val context: Context) {
     kind: TradeNotificationKind = TradeNotificationKind.GENERAL,
     destination: String? = null,
     symbol: String? = null,
-    environment: String? = null
+    environment: String? = null,
+    module: NotifModule? = null,
+    type: NotifType? = null
   ): Boolean {
     val tag = TradeNotificationText.environmentTag(environment)
     val scopedId = if (environment == null) idKey else "env|$tag|$idKey"
@@ -1040,7 +1080,23 @@ class TradeNotificationDispatcher(private val context: Context) {
       highPriority = highPriority,
       destination = destination,
       symbol = symbol,
-      testnet = TradeNotificationText.isTestnetMode(environment)
+      testnet = TradeNotificationText.isTestnetMode(environment),
+      module = module,
+      type = type
+    )
+  }
+
+  /**
+   * True when the user's control-center settings (master/module/type off,
+   * snooze, or rate limit) suppress this module+type right now. Backend
+   * notification callers use this to acknowledge the event instead of
+   * re-delivering it on every sync.
+   */
+  fun isSuppressedByUserSettings(module: NotifModule, type: NotifType): Boolean {
+    val nowMs = System.currentTimeMillis()
+    return !NotificationControlPolicy.mayPost(
+      NotificationControlStore.load(appContext), module, type, nowMs,
+      NotificationControlStore.lastPostedAtMs(appContext, module, type)
     )
   }
 }

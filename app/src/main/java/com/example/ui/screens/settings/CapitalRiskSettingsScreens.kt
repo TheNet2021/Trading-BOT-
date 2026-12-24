@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -57,7 +58,13 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.ThemeAccentPreset
+import com.example.ui.notifications.NotifModule
+import com.example.ui.notifications.NotifType
+import com.example.ui.notifications.NotificationControlPolicy
+import com.example.ui.notifications.NotificationControlSettings
+import com.example.ui.notifications.NotificationControlStore
 import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmber
 
 @Composable
@@ -450,6 +457,169 @@ fun RiskManagementScreen(
   }
 }
 
+/**
+ * Notification control center: master switch, per-module and per-type
+ * switches, a clear "stop Signal notifications" button, temporary snooze,
+ * and per-module rate limits for opportunity/error alerts. Settings are
+ * persisted in NotificationControlStore and enforced inside
+ * TradeNotificationDispatcher for every posting path.
+ */
+@Composable
+private fun NotificationControlCenter(
+  strings: AppStrings,
+  notificationsEnabled: Boolean,
+  onNotificationsChanged: (Boolean) -> Unit
+) {
+  val context = LocalContext.current
+  var control by remember {
+    mutableStateOf(
+      NotificationControlStore.load(context).copy(masterEnabled = notificationsEnabled)
+    )
+  }
+  fun update(next: NotificationControlSettings) {
+    control = next
+    NotificationControlStore.save(context, next)
+  }
+  val nowMs = System.currentTimeMillis()
+  val snoozed = control.isSnoozed(nowMs)
+
+  Text(strings.notifControlTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2)
+  Text(strings.notifControlHint, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+  Row(modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+    Text(strings.notifMasterLabel, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 2, modifier = Modifier.weight(1f))
+    Switch(
+      checked = notificationsEnabled,
+      onCheckedChange = { enabled ->
+        onNotificationsChanged(enabled)
+        update(control.copy(masterEnabled = enabled))
+      },
+      modifier = Modifier.testTag("notif_master_switch")
+    )
+  }
+  val signalOn = control.isModuleEnabled(NotifModule.SIGNAL)
+  PremiumOutlinedButton(
+    text = if (signalOn) strings.stopSignalNotifsLabel else strings.resumeSignalNotifsLabel,
+    onClick = {
+      update(control.copy(moduleEnabled = control.moduleEnabled + (NotifModule.SIGNAL to !signalOn)))
+    },
+    leadingIcon = Icons.Default.Notifications,
+    accentColor = if (signalOn) LossCrimson else ProfitEmerald,
+    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("notif_stop_signal_button")
+  )
+  Text(strings.notifModulesTitle, style = MaterialTheme.typography.labelLarge, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+  listOf(
+    NotifModule.SIGNAL to strings.notifModuleSignal,
+    NotifModule.QUICK to strings.notifModuleQuick,
+    NotifModule.MICRO to strings.notifModuleMicro,
+    NotifModule.AUTONOMOUS to strings.notifModuleAutonomous,
+    NotifModule.MANUAL to strings.notifModuleManual
+  ).forEach { (module, label) ->
+    Row(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+      Text(label, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 2, modifier = Modifier.weight(1f))
+      Switch(
+        checked = control.isModuleEnabled(module),
+        onCheckedChange = { enabled ->
+          update(control.copy(moduleEnabled = control.moduleEnabled + (module to enabled)))
+        },
+        modifier = Modifier.testTag("notif_module_${module.name}")
+      )
+    }
+  }
+  Text(strings.notifTypesTitle, style = MaterialTheme.typography.labelLarge, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+  listOf(
+    NotifType.OPEN to strings.notifTypeOpen,
+    NotifType.CLOSE to strings.notifTypeClose,
+    NotifType.OPPORTUNITY to strings.notifTypeOpportunity,
+    NotifType.ERROR to strings.notifTypeError,
+    NotifType.PROTECTION to strings.notifTypeProtection
+  ).forEach { (type, label) ->
+    Row(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+      Text(label, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 2, modifier = Modifier.weight(1f))
+      Switch(
+        checked = control.isTypeEnabled(type),
+        onCheckedChange = { enabled ->
+          update(control.copy(typeEnabled = control.typeEnabled + (type to enabled)))
+        },
+        modifier = Modifier.testTag("notif_type_${type.name}")
+      )
+    }
+  }
+  Text(strings.notifSnoozeTitle, style = MaterialTheme.typography.labelLarge, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+  if (snoozed) {
+    Text(strings.notifSnoozedLabel, style = MaterialTheme.typography.labelMedium, color = WarningAmber, fontWeight = FontWeight.SemiBold)
+  }
+  Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FilterChip(
+      selected = snoozed && control.snoozeUntilMs != Long.MAX_VALUE,
+      onClick = { update(control.copy(snoozeUntilMs = System.currentTimeMillis() + 3_600_000L)) },
+      label = { Text(strings.notifSnoozeHour, maxLines = 1) },
+      modifier = Modifier.heightIn(min = 48.dp).testTag("notif_snooze_hour")
+    )
+    FilterChip(
+      selected = false,
+      onClick = {
+        update(
+          control.copy(
+            snoozeUntilMs = NotificationControlPolicy.snoozeUntilTomorrowMs(
+              System.currentTimeMillis(), java.util.TimeZone.getDefault()
+            )
+          )
+        )
+      },
+      label = { Text(strings.notifSnoozeTomorrow, maxLines = 1) },
+      modifier = Modifier.heightIn(min = 48.dp).testTag("notif_snooze_tomorrow")
+    )
+    FilterChip(
+      selected = control.snoozeUntilMs == Long.MAX_VALUE,
+      onClick = { update(control.copy(snoozeUntilMs = Long.MAX_VALUE)) },
+      label = { Text(strings.notifSnoozeUntilOn, maxLines = 1) },
+      modifier = Modifier.heightIn(min = 48.dp).testTag("notif_snooze_until_on")
+    )
+    if (snoozed) {
+      FilterChip(
+        selected = false,
+        onClick = { update(control.copy(snoozeUntilMs = 0L)) },
+        label = { Text(strings.notifSnoozeCancel, maxLines = 1) },
+        modifier = Modifier.heightIn(min = 48.dp).testTag("notif_snooze_cancel")
+      )
+    }
+  }
+  Text(strings.notifOppLimitLabel, style = MaterialTheme.typography.labelLarge, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+  Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    listOf(0, 15, 30, 60, 180).forEach { minutes ->
+      FilterChip(
+        selected = control.opportunityMinIntervalMin == minutes,
+        onClick = { update(control.copy(opportunityMinIntervalMin = minutes)) },
+        label = {
+          Text(
+            if (minutes == 0) strings.notifLimitOff
+            else strings.notifEveryMinutes.replace("{min}", minutes.toString()),
+            maxLines = 1
+          )
+        },
+        modifier = Modifier.heightIn(min = 48.dp).testTag("notif_opp_limit_$minutes")
+      )
+    }
+  }
+  Text(strings.notifErrLimitLabel, style = MaterialTheme.typography.labelLarge, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+  Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    listOf(0, 5, 15, 30, 60).forEach { minutes ->
+      FilterChip(
+        selected = control.errorMinIntervalMin == minutes,
+        onClick = { update(control.copy(errorMinIntervalMin = minutes)) },
+        label = {
+          Text(
+            if (minutes == 0) strings.notifLimitOff
+            else strings.notifEveryMinutes.replace("{min}", minutes.toString()),
+            maxLines = 1
+          )
+        },
+        modifier = Modifier.heightIn(min = 48.dp).testTag("notif_err_limit_$minutes")
+      )
+    }
+  }
+}
+
 @Composable
 fun SettingsScreen(
   profile: UserProfile,
@@ -545,10 +715,11 @@ fun SettingsScreen(
             )
           }
         }
-        Row(modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-          Text(strings.tradeNotificationsLabel, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 2, modifier = Modifier.weight(1f))
-          Switch(checked = notificationsEnabled, onCheckedChange = onNotificationsChanged)
-        }
+        NotificationControlCenter(
+          strings = strings,
+          notificationsEnabled = notificationsEnabled,
+          onNotificationsChanged = onNotificationsChanged
+        )
         Text(
           text = if (notificationPermissionGranted) {
             strings.notificationPermissionGrantedLabel

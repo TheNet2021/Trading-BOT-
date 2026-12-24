@@ -3,6 +3,8 @@ package com.example.modules.autonomousengine
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ui.notifications.TradeCloseSummary
+import com.example.ui.notifications.NotifModule
+import com.example.ui.notifications.NotifType
 import com.example.ui.notifications.TradeNotificationDispatcher
 import com.example.ui.notifications.TradeOpenSummary
 import kotlinx.coroutines.delay
@@ -227,7 +229,9 @@ class AutonomousEngineViewModel(
           body = _uiState.value.bannerMessage ?: "Emergency stop finished.",
           notificationsEnabled = notificationsEnabled,
           highPriority = true,
-          destination = TradeNotificationDispatcher.DEST_AUTONOMOUS
+          destination = TradeNotificationDispatcher.DEST_AUTONOMOUS,
+          module = NotifModule.AUTONOMOUS,
+          type = NotifType.PROTECTION
         )
         refreshAll(silent = true)
       }.onFailure { e ->

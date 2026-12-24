@@ -52,6 +52,8 @@ import com.example.data.model.OpenOrder
 import com.example.data.model.SpotPosition
 import com.example.data.model.TradeRecord
 import com.example.data.model.TradingConfig
+import com.example.data.remote.BinanceFuturesPositionDto
+import com.example.data.remote.BinanceOpenOrderDto
 import com.example.data.repository.FundingRateItem
 import com.example.data.repository.OrderBookSnapshot
 import com.example.data.repository.PublicMarketTrade
@@ -87,7 +89,9 @@ import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ProfitEmerald
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
+import com.example.ui.screens.portfolio.PortfolioOrderMatcher
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WarningAmber
 
 @Composable
 fun TradeTerminalScreen(
@@ -104,6 +108,12 @@ fun TradeTerminalScreen(
   tradingConfig: TradingConfig,
   engineState: EngineState,
   positions: List<SpotPosition>,
+  livePositions: List<BinanceFuturesPositionDto> = emptyList(),
+  liveOpenOrders: List<BinanceOpenOrderDto> = emptyList(),
+  positionsSyncError: String? = null,
+  lastPositionsSyncMs: Long = 0L,
+  onCloseLivePosition: (BinanceFuturesPositionDto) -> Unit = {},
+  onRefreshPositions: () -> Unit = {},
   openOrders: List<OpenOrder>,
   trades: List<TradeRecord>,
   isBusy: Boolean,
@@ -162,7 +172,15 @@ fun TradeTerminalScreen(
     fundingRates.firstOrNull { it.symbol.equals(selectedSymbol, ignoreCase = true) }
   }
   val effLeverage = if (tradingConfig.noLeverageMode) 1 else leverage.coerceIn(1, 20)
-  val openPosForList = remember(positions) { positions.filter { it.status == "OPEN" } }
+  // Live exchange positions (Testnet/Mainnet) merged with ledger rows;
+  // the ledger alone hid every real open from this screen.
+  val livePosForList = remember(livePositions) { TerminalPositionsPolicy.liveOpen(livePositions) }
+  val openPosForList = remember(positions, livePositions) {
+    TerminalPositionsPolicy.ledgerToShow(positions, livePositions)
+  }
+  val totalOpenPositions = livePosForList.size + openPosForList.size
+  // Sync positions every time the terminal is entered/re-entered.
+  LaunchedEffect(Unit) { onRefreshPositions() }
   val availableMarginUsdt = (tradingConfig.allocatedCapitalUsdt - engineState.allocatedUsedUsdt).coerceAtLeast(0.0)
 
   LaunchedEffect(selectedSymbol, markPrice) {
@@ -489,8 +507,34 @@ fun TradeTerminalScreen(
 
     item {
       TerminalCard {
-        SectionHeaderRow(strings.openOrdersPositionsTitle, subtitle = "${openOrders.size} ${strings.ordersWord} • ${openPosForList.size} ${strings.positionsWord}")
-        if (openOrders.isEmpty() && openPosForList.isEmpty()) {
+        SectionHeaderRow(
+          strings.openOrdersPositionsTitle,
+          subtitle = "${openOrders.size} ${strings.ordersWord} • $totalOpenPositions ${strings.positionsWord}"
+        )
+        if (lastPositionsSyncMs > 0L) {
+          val ageSec = ((System.currentTimeMillis() - lastPositionsSyncMs) / 1000L).coerceAtLeast(0L)
+          Text(
+            strings.terminalLastSyncLabel.replace("{sec}", ageSec.toString()),
+            style = MaterialTheme.typography.labelSmall,
+            color = TextMuted
+          )
+        }
+        if (positionsSyncError != null) {
+          Text(
+            strings.terminalPositionsSyncError,
+            style = MaterialTheme.typography.labelMedium,
+            color = WarningAmber,
+            fontWeight = FontWeight.SemiBold
+          )
+          PremiumOutlinedButton(
+            text = strings.terminalSyncNowLabel,
+            onClick = onRefreshPositions,
+            enabled = !isBusy,
+            accentColor = WarningAmber,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("terminal_positions_retry")
+          )
+        }
+        if (openOrders.isEmpty() && totalOpenPositions == 0 && positionsSyncError == null) {
           EmptyStatePanel(
             title = strings.noOpenOrdersTitle,
             subtitle = strings.noOpenOrdersSub
@@ -523,6 +567,68 @@ fun TradeTerminalScreen(
               }
             }
           }
+          livePosForList.forEach { fp ->
+            val pnlPos = fp.unrealizedProfit >= 0.0
+            val slOrder = PortfolioOrderMatcher.findSlOrder(fp.symbol, liveOpenOrders)
+            val tpOrder = PortfolioOrderMatcher.findTpOrder(fp.symbol, liveOpenOrders)
+            val slTxt = slOrder?.stopPrice?.takeIf { it > 0.0 }?.let { formatCryptoPrice(it) } ?: strings.notSetLabel
+            val tpTxt = tpOrder?.stopPrice?.takeIf { it > 0.0 }?.let { formatCryptoPrice(it) } ?: strings.notSetLabel
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(ElevatedNavySurface)
+                .padding(10.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    "${ltrIsolate(fp.symbol)} ${ltrIsolate(fp.positionSide)} ${ltrIsolate(fp.leverage.toString() + "x")}",
+                    style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1
+                  )
+                  StatusChip(
+                    text = TerminalPositionsPolicy.environmentBadge(fp.environment),
+                    color = if (fp.environment.equals("TESTNET", true)) WarningAmber else LossCrimson
+                  )
+                }
+                StatusChip(
+                  text = "${if (pnlPos) "+" else ""}${"%.2f".format(fp.unrealizedProfit)} USDT",
+                  color = if (pnlPos) ProfitEmerald else LossCrimson
+                )
+              }
+              Text(
+                "${strings.entryLabel} ${ltrIsolate(formatCryptoPrice(fp.entryPrice))} • ${strings.markLabel} ${ltrIsolate(formatCryptoPrice(fp.markPrice))}",
+                style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 2
+              )
+              MetricKeyValueRow(
+                strings.slTpProtectionLabel,
+                "$slTxt / $tpTxt",
+                if (slOrder != null && tpOrder != null) ProfitEmerald else WarningAmber
+              )
+              if (slOrder == null && tpOrder == null) {
+                Text(
+                  strings.noProtectionWarningLabel,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = LossCrimson,
+                  fontWeight = FontWeight.SemiBold
+                )
+              }
+              PremiumOutlinedButton(
+                text = strings.closeFuturesMarketLabel,
+                onClick = { onCloseLivePosition(fp) },
+                enabled = !isBusy,
+                leadingIcon = Icons.Default.Close,
+                accentColor = WarningAmber,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                  .testTag("terminal_close_live_${fp.symbol}")
+              )
+            }
+          }
           openPosForList.forEach { pos ->
             val pnlPos = pos.unrealizedPnlUsdt >= 0.0
             Row(
@@ -536,6 +642,10 @@ fun TradeTerminalScreen(
             ) {
               Column(modifier = Modifier.weight(1f)) {
                 Text("${ltrIsolate(pos.symbol)} ${ltrIsolate(pos.positionSide)} ${ltrIsolate(pos.leverage.toString() + "x")}", style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1)
+                StatusChip(
+                  text = TerminalPositionsPolicy.environmentBadge(pos.mode),
+                  color = ElectricBlue
+                )
                 Text("${strings.entryLabel} ${ltrIsolate(formatCryptoPrice(pos.entryPrice))} • SL ${ltrIsolate(formatCryptoPrice(pos.stopLoss))} • TP ${ltrIsolate(formatCryptoPrice(pos.takeProfit))}", style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 2)
               }
               StatusChip(

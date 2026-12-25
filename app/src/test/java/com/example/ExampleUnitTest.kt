@@ -616,7 +616,7 @@ class ExampleUnitTest {
     val body = TradeCloseSummary.buildDetailedBody(closeSummary)
     assertTrue(body.contains("SOLUSDT"))
     assertTrue(body.contains("Fees:"))
-    assertTrue(body.contains("Reason: Take-Profit Target Reached"))
+    assertTrue(body.contains("Reason: Closed at protective target before the timer (duration is a maximum)"))
   }
 
   @Test

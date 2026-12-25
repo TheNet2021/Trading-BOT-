@@ -98,9 +98,9 @@ object QuickHistoryPresentation {
     val dir = flag(reason, "dir")
     if (dir != null) {
       parts += when (dir.uppercase()) {
-        "UP" -> strings.quickLeanUpLabel
-        "DOWN" -> strings.quickLeanDownLabel
-        else -> strings.quickLeanNeutralLabel
+        "UP" -> strings.quickHistLeanUpLabel
+        "DOWN" -> strings.quickHistLeanDownLabel
+        else -> strings.quickHistLeanNeutralLabel
       }
     }
     return parts.joinToString(" • ")

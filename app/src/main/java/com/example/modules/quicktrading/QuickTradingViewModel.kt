@@ -1179,6 +1179,19 @@ class QuickTradingViewModel(
     }
     val ranked = QuickOpportunityScanner.rank(candidates)
     val best = ranked.firstOrNull()
+    val bestTradableDiag = QuickOpportunityScanner.bestTradable(candidates)
+    val nowDiag = System.currentTimeMillis()
+    val blockReason = when {
+      candidates.isEmpty() -> "NO_DATA"
+      !state.config.autoTradeEnabled -> "OFF"
+      state.activePosition != null -> "POSITION"
+      QuickLossGuard.autoPaused(state.history.map { it.netRealizedPnlUsdt }) -> "LOSS_GUARD"
+      bestTradableDiag == null -> "ABSTAIN"
+      bestTradableDiag.result.probabilityPct < state.config.minAutoConfidence -> "THRESHOLD"
+      state.lastAutoTradeAtMs > 0L &&
+        nowDiag - state.lastAutoTradeAtMs < state.config.cooldownSeconds.coerceAtLeast(15) * 1000L -> "COOLDOWN"
+      else -> "READY"
+    }
     _uiState.update {
       it.copy(
         scannedCoinsCount = eligible.size,
@@ -1186,7 +1199,9 @@ class QuickTradingViewModel(
         bestCandidateSymbol = best?.symbol,
         bestCandidateProbability = best?.result?.probabilityPct ?: 0,
         bestCandidateTradable = best?.result?.tradable == true,
-        lastScanAtMs = System.currentTimeMillis()
+        bestCandidateAbstain = best?.result?.abstainReasons?.firstOrNull()?.name,
+        autoBlockReason = blockReason,
+        lastScanAtMs = nowDiag
       )
     }
     val bestTradable = QuickOpportunityScanner.bestTradable(candidates) ?: return

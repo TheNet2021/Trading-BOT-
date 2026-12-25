@@ -754,19 +754,57 @@ fun QuickTradingScreen(
                   )
                 }
                 Text(strings.quickCalibratedNote, style = MaterialTheme.typography.labelSmall, color = TextMuted)
-              if (state.scannedCoinsCount > 0) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(strings.quickScanTitle, style = MaterialTheme.typography.labelMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
-                if (!isTestnet) {
-                  Text(strings.quickAutoMainnetRestricted, style = MaterialTheme.typography.bodySmall, color = WarningAmber, fontWeight = FontWeight.SemiBold)
-                }
+              // Auto scan diagnostics: proves the scan runs and why it waits.
+              Spacer(modifier = Modifier.height(6.dp))
+              Text(strings.quickScanDiagTitle, style = MaterialTheme.typography.labelMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+              if (!isTestnet) {
+                Text(strings.quickAutoMainnetRestricted, style = MaterialTheme.typography.bodySmall, color = WarningAmber, fontWeight = FontWeight.SemiBold)
+              }
+              if (state.lastScanAtMs > 0L) {
+                val sinceSec = ((state.nowMs - state.lastScanAtMs) / 1000L).coerceAtLeast(0L)
+                val nextSec = (60L - sinceSec).coerceAtLeast(0L)
                 Text(
-                  "${ltrIsolate(state.scannedCoinsCount.toString())} • deep ${ltrIsolate(state.deepScannedCount.toString())} • " +
-                    if (state.bestCandidateTradable && !state.bestCandidateSymbol.isNullOrBlank()) {
-                      "${strings.quickScanBestLabel}: ${ltrIsolate(state.bestCandidateSymbol.orEmpty())} ${ltrIsolate(state.bestCandidateProbability.toString() + "%")}"
-                    } else strings.quickScanNoneLabel,
+                  strings.quickScanLastLabel.replace("{sec}", sinceSec.toString()) + " • " +
+                    strings.quickScanNextLabel.replace("{sec}", nextSec.toString()),
                   style = MaterialTheme.typography.bodySmall, color = TextSecondary
                 )
+                Text(
+                  strings.quickScanCoinsLabel
+                    .replace("{eligible}", state.scannedCoinsCount.toString())
+                    .replace("{deep}", state.deepScannedCount.toString()),
+                  style = MaterialTheme.typography.bodySmall, color = TextSecondary
+                )
+                if (!state.bestCandidateSymbol.isNullOrBlank()) {
+                  Text(
+                    strings.quickScanBestAnyLabel
+                      .replace("{symbol}", state.bestCandidateSymbol.orEmpty())
+                      .replace("{prob}", state.bestCandidateProbability.toString()),
+                    style = MaterialTheme.typography.bodySmall, color = TextSecondary
+                  )
+                }
+                val reasonText = when (state.autoBlockReason) {
+                  "OFF" -> strings.quickScanBlockOff
+                  "POSITION" -> strings.quickScanBlockPosition
+                  "COOLDOWN" -> strings.quickScanBlockCooldown
+                  "LOSS_GUARD" -> strings.quickScanBlockLossGuard
+                  "THRESHOLD" -> strings.quickScanBlockThreshold.replace("{conf}", state.config.minAutoConfidence.toString())
+                  "NO_DATA" -> strings.quickScanBlockNoData
+                  "READY" -> strings.quickScanReadyLabel
+                  else -> strings.quickScanBlockAbstain +
+                    (state.bestCandidateAbstain?.let { " ($it)" } ?: "")
+                }
+                Text(
+                  strings.quickScanMainReasonLabel.replace("{reason}", reasonText),
+                  style = MaterialTheme.typography.bodySmall, color = WarningAmber, fontWeight = FontWeight.SemiBold
+                )
+                if (state.config.autoTradeEnabled) {
+                  Text(strings.quickScanWaitingLabel, style = MaterialTheme.typography.labelSmall, color = ProfitEmerald)
+                }
+                if (state.config.minAutoConfidence >= 58) {
+                  Text(strings.quickScanThresholdCapNote, style = MaterialTheme.typography.labelSmall, color = WarningAmber)
+                }
+              } else {
+                Text(strings.quickScanBlockNoData, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
               }
               }
             }

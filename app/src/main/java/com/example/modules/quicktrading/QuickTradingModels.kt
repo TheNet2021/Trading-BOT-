@@ -121,6 +121,10 @@ data class QuickTradingUiState(
   val bestCandidateProbability: Int = 0,
   val bestCandidateTradable: Boolean = false,
   val lastScanAtMs: Long = 0L,
+  /** Main abstain reason of best candidate (enum name), for diagnostics. */
+  val bestCandidateAbstain: String? = null,
+  /** Why Auto is waiting: OFF/POSITION/COOLDOWN/LOSS_GUARD/THRESHOLD/ABSTAIN/NO_DATA/READY */
+  val autoBlockReason: String = "NO_DATA",
   val lastAnalysisAtMs: Long = 0L,
   val analysisStale: Boolean = false,
   val protectiveStopPrice: Double = 0.0,

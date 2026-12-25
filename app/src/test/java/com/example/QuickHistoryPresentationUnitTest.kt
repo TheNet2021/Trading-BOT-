@@ -2,6 +2,7 @@ package com.example
 
 import com.example.domain.stringsFor
 import com.example.modules.common.ModuleClosedTradeDto
+import com.example.modules.quicktrading.QuickEnsembleEngine
 import com.example.modules.quicktrading.QuickHistoryPresentation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,5 +74,13 @@ class QuickHistoryPresentationUnitTest {
     val en = QuickHistoryPresentation.exitSummary(stringsFor("en"), manualTestnet)
     assertTrue(en.contains("protective target"))
     assertTrue(en.contains("maximum"))
+  }
+
+  @Test fun threshold58IsTheCapAndRare() {
+    // 58 is the calibrated cap: even a strong score/agreement only reaches it,
+    // and a merely tradable signal sits well below it.
+    assertEquals(58, QuickEnsembleEngine.calibratedProbability(200.0, 100))
+    assertTrue(QuickEnsembleEngine.calibratedProbability(30.0, 70) < 55)
+    assertEquals(55, QuickEnsembleEngine.AUTO_MIN_PROBABILITY)
   }
 }

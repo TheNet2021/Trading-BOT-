@@ -710,6 +710,33 @@ fun QuickTradingScreen(
                     "${strings.quickTargetStopLabel}: ${ltrIsolate("+" + "%.2f".format(ens.targetPct) + "% / -" + "%.2f".format(ens.stopPct) + "%")}",
                   style = MaterialTheme.typography.bodySmall, color = TextSecondary
                 )
+                // Fee gate visual: direction != entry worthiness after fees.
+                run {
+                  val req = QuickHistoryPresentation.requiredMovePct(ens.roundTripCostPct)
+                  val passed = QuickHistoryPresentation.gatePassed(ens.expectedMovePct, ens.roundTripCostPct)
+                  Text(strings.quickGateTitle, style = MaterialTheme.typography.labelMedium,
+                    color = if (passed) ProfitEmerald else WarningAmber, fontWeight = FontWeight.Bold)
+                  Text(
+                    strings.quickGateLine
+                      .replace("{move}", "%.2f".format(ens.expectedMovePct))
+                      .replace("{req}", "%.3f".format(req))
+                      .replace("{cost}", "%.2f".format(ens.roundTripCostPct)),
+                    style = MaterialTheme.typography.bodySmall, color = TextSecondary
+                  )
+                  LinearProgressIndicator(
+                    progress = { QuickHistoryPresentation.gateProgress(ens.expectedMovePct, ens.roundTripCostPct) },
+                    color = if (passed) ProfitEmerald else WarningAmber,
+                    trackColor = ElevatedNavySurface,
+                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp))
+                  )
+                  Text(
+                    if (passed) strings.quickGatePassed else strings.quickGateShortfall
+                      .replace("{short}", "%.3f".format(req - ens.expectedMovePct)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (passed) ProfitEmerald else WarningAmber, fontWeight = FontWeight.SemiBold
+                  )
+                  Text(strings.quickDirectionVsEntryNote, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                }
                 if (ens.factors.isNotEmpty()) {
                   Text(
                     strings.quickTopFactorsLabel + ": " + ens.factors.take(3).joinToString(" • ") {
@@ -787,6 +814,7 @@ fun QuickTradingScreen(
                   "POSITION" -> strings.quickScanBlockPosition
                   "COOLDOWN" -> strings.quickScanBlockCooldown
                   "LOSS_GUARD" -> strings.quickScanBlockLossGuard
+                  "DAILY_LOSS" -> strings.quickScanBlockDailyLoss
                   "THRESHOLD" -> strings.quickScanBlockThreshold.replace("{conf}", state.config.minAutoConfidence.toString())
                   "NO_DATA" -> strings.quickScanBlockNoData
                   "READY" -> strings.quickScanReadyLabel

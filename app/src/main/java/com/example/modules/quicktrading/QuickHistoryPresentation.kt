@@ -126,6 +126,15 @@ object QuickHistoryPresentation {
     } else base
   }
 
+  /** Entry gate: expected move must cover round-trip costs 2.5x. */
+  fun requiredMovePct(costPct: Double): Double = costPct * QuickEnsembleEngine.MIN_COST_COVERAGE
+  fun gateProgress(expectedMovePct: Double, costPct: Double): Float {
+    val req = requiredMovePct(costPct)
+    return if (req <= 0.0) 1f else (expectedMovePct / req).toFloat().coerceIn(0f, 1f)
+  }
+  fun gatePassed(expectedMovePct: Double, costPct: Double): Boolean =
+    expectedMovePct >= requiredMovePct(costPct)
+
   fun evidenceBadge(strings: AppStrings, trade: ModuleClosedTradeDto): String =
     when (evidenceExclusionKey(trade)) {
       null -> strings.quickEvidenceCountedLabel

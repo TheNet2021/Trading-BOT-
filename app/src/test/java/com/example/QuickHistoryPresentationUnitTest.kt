@@ -83,4 +83,12 @@ class QuickHistoryPresentationUnitTest {
     assertTrue(QuickEnsembleEngine.calibratedProbability(30.0, 70) < 55)
     assertEquals(55, QuickEnsembleEngine.AUTO_MIN_PROBABILITY)
   }
+
+  @Test fun feeGateMathMatchesScreenshotCase() {
+    // 0.22% expected vs 0.13% costs: required 0.325%, gate not passed.
+    assertEquals(0.325, QuickHistoryPresentation.requiredMovePct(0.13), 0.0001)
+    assertFalse(QuickHistoryPresentation.gatePassed(0.22, 0.13))
+    assertTrue(QuickHistoryPresentation.gateProgress(0.22, 0.13) in 0.6f..0.75f)
+    assertTrue(QuickHistoryPresentation.gatePassed(0.40, 0.13))
+  }
 }

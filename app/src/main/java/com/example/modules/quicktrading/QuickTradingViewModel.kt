@@ -1186,6 +1186,8 @@ class QuickTradingViewModel(
       !state.config.autoTradeEnabled -> "OFF"
       state.activePosition != null -> "POSITION"
       QuickLossGuard.autoPaused(state.history.map { it.netRealizedPnlUsdt }) -> "LOSS_GUARD"
+      QuickHistoryPresentation.statsFor(state.history, QuickHistoryPresentation.Env.TESTNET)
+        .todayRealizedPnlUsdt <= -state.config.maxDailyLossUsdt -> "DAILY_LOSS"
       bestTradableDiag == null -> "ABSTAIN"
       bestTradableDiag.result.probabilityPct < state.config.minAutoConfidence -> "THRESHOLD"
       state.lastAutoTradeAtMs > 0L &&

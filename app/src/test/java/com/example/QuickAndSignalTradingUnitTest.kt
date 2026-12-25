@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.domain.CandleBar
+import com.example.domain.stringsFor
 import com.example.domain.IndicatorSnapshot
 import com.example.data.remote.BinanceAccountTradeDto
 import com.example.data.remote.BinanceFuturesAccountResponse
@@ -13,6 +14,7 @@ import com.example.modules.common.ModulesAccountSummaryDto
 import com.example.modules.common.RealModulesDirectMath
 import com.example.modules.quicktrading.QuickDirection
 import com.example.modules.quicktrading.QuickTradingConfig
+import com.example.modules.quicktrading.QuickTradeDuration
 import com.example.modules.quicktrading.QuickTradingEngine
 import com.example.modules.signaltrading.MarketSignal
 import com.example.modules.signaltrading.SignalAction
@@ -103,6 +105,46 @@ class QuickAndSignalTradingUnitTest {
   }
 
   @Test
+  fun confidenceThreshold_sliderRangeClampAndSuggestedLimits() {
+    // Slider/field/save all share 50..58: above the engine cap clamps to
+    // 58 instead of snapping back mysteriously after save.
+    assertEquals(58, QuickTradingEngine.clampAutoConfidence(100))
+    assertEquals(58, QuickTradingEngine.clampAutoConfidence(58))
+    assertEquals(55, QuickTradingEngine.clampAutoConfidence(55))
+    assertEquals(50, QuickTradingEngine.clampAutoConfidence(0))
+    // 100/100 limits dwarf a $4.55 balance; suggested values are proportional.
+    assertTrue(QuickTradingEngine.riskLimitsDwarfBalance(100.0, 100.0, 4.55))
+    assertFalse(QuickTradingEngine.riskLimitsDwarfBalance(9.10, 0.23, 4.55))
+    assertEquals(9.10, QuickTradingEngine.suggestedMaxTradeUsdt(4.55), 0.001)
+    assertEquals(0.2275, QuickTradingEngine.suggestedMaxDailyLossUsdt(4.55), 0.001)
+    assertFalse(QuickTradingEngine.riskLimitsDwarfBalance(100.0, 100.0, 0.0))
+  }
+
+  @Test
+  fun oneMinuteDuration_testnetManualOnly() {
+    assertEquals(
+      QuickTradeDuration.ONE_MIN,
+      QuickTradingEngine.effectiveDuration(QuickTradeDuration.ONE_MIN, isAuto = false, isTestnet = true)
+    )
+    assertEquals(
+      QuickTradeDuration.FIVE_MIN,
+      QuickTradingEngine.effectiveDuration(QuickTradeDuration.ONE_MIN, isAuto = false, isTestnet = false)
+    )
+    assertEquals(
+      QuickTradeDuration.FIVE_MIN,
+      QuickTradingEngine.effectiveDuration(QuickTradeDuration.ONE_MIN, isAuto = true, isTestnet = true)
+    )
+    assertEquals(
+      QuickTradeDuration.FIVE_MIN,
+      QuickTradingEngine.effectiveDuration(QuickTradeDuration.TWO_MIN, isAuto = true, isTestnet = true)
+    )
+    assertEquals(
+      QuickTradeDuration.FIFTEEN_MIN,
+      QuickTradingEngine.effectiveDuration(QuickTradeDuration.FIFTEEN_MIN, isAuto = true, isTestnet = false)
+    )
+  }
+
+  @Test
   fun quickTrading_validateRealEntry_enforcesMainnetPermissionsAndSinglePosition() {
     val cfg = QuickTradingConfig(
       defaultAmountUsdt = 25.0,
@@ -165,10 +207,38 @@ class QuickAndSignalTradingUnitTest {
         cfg, readyMainnetAccount(5.0), null, emptyStats, QuickDirection.UP, 50.0, 50_000.0
       )
     )
-    // Below $5 min notional blocked
+    // $20 is NOTIONAL: at 5x margin+fees ~$4.02 fits a $4.55 balance
+    // (the TRXUSDT screenshot case); at 1x it must be rejected locally.
+    assertNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(4.55), null, emptyStats, QuickDirection.UP, 20.0, 0.2863
+      )
+    )
     assertNotNull(
       QuickTradingEngine.validateRealEntry(
-        cfg, readyMainnetAccount(200.0), null, emptyStats, QuickDirection.UP, 3.0, 50_000.0
+        cfg.copy(leverage = 1), readyMainnetAccount(4.55), null, emptyStats,
+        QuickDirection.UP, 20.0, 0.2863
+      )
+    )
+    // Small-balance support: $4.50 configured on a $4.55 balance is accepted;
+    // execution raises it to the ~$5 Binance minimum (margin+fees ~$1.01 at 5x).
+    assertNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(4.55), null, emptyStats, QuickDirection.UP, 4.50, 50_000.0
+      )
+    )
+    assertEquals(5.0, QuickTradingEngine.effectiveNotionalUsdt(4.50), 0.0001)
+    assertEquals(25.0, QuickTradingEngine.effectiveNotionalUsdt(25.0), 0.0001)
+    // Below the $1 configurable floor still blocked
+    assertNotNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(200.0), null, emptyStats, QuickDirection.UP, 0.50, 50_000.0
+      )
+    )
+    // Sub-minimum amount still blocked when margin+fees exceed the balance (1x)
+    assertNotNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg.copy(leverage = 1), readyMainnetAccount(4.55), null, emptyStats, QuickDirection.UP, 4.50, 50_000.0
       )
     )
     // Max daily loss blocked
@@ -178,6 +248,58 @@ class QuickAndSignalTradingUnitTest {
         cfg, readyMainnetAccount(200.0), null, hitLossStats, QuickDirection.UP, 25.0, 50_000.0
       )
     )
+  }
+
+  @Test
+  fun quickTrading_fourDollarAmountOnFourFiftyFiveBalance() {
+    val ar = stringsFor("ar")
+    val cfg = QuickTradingConfig(
+      defaultAmountUsdt = 4.0, leverage = 5, maxTradeAmountUsdt = 100.0,
+      maxDailyLossUsdt = 50.0, cooldownSeconds = 30
+    )
+    // $4 is notional, auto-raised to the $5 Binance minimum; margin+fees
+    // at 5x is ~$1.01, which fits a $4.55 available balance.
+    assertEquals(5.0, QuickTradingEngine.effectiveNotionalUsdt(4.0), 0.0001)
+    assertNull(
+      QuickTradingEngine.validateRealEntry(
+        cfg, readyMainnetAccount(4.55), null, ModuleRealizedStatsDto(),
+        QuickDirection.UP, 4.0, 50_000.0, strings = ar
+      )
+    )
+    // At 1x the same $4 needs $5.01 margin+fees > $4.55: rejection must
+    // state required/available and the minimum leverage that would fit.
+    val lev1 = QuickTradingEngine.validateRealEntry(
+      cfg.copy(leverage = 1), readyMainnetAccount(4.55), null, ModuleRealizedStatsDto(),
+      QuickDirection.UP, 4.0, 50_000.0, strings = ar
+    )
+    assertNotNull(lev1)
+    assertTrue(lev1!!.contains("5.01") && lev1.contains("4.55") && lev1.contains("2x"))
+    // Max-trade below the $5 minimum blocks with the exact raise needed.
+    val maxTrade = QuickTradingEngine.validateRealEntry(
+      cfg.copy(maxTradeAmountUsdt = 4.0), readyMainnetAccount(4.55), null,
+      ModuleRealizedStatsDto(), QuickDirection.UP, 4.0, 50_000.0, strings = ar
+    )
+    assertNotNull(maxTrade)
+    assertTrue(maxTrade!!.contains("5.00") && maxTrade.contains("4.00"))
+    // A stuck active position (e.g. INITUSDT) blocks with its symbol named.
+    val active = ModulePositionDto(
+      id = "q-init", module = "QUICK", symbol = "INITUSDT", side = "LONG",
+      entryPrice = 0.19, quantity = 30.0, notionalUsdt = 5.7, leverage = 5
+    )
+    val blocked = QuickTradingEngine.validateRealEntry(
+      cfg, readyMainnetAccount(4.55), active, ModuleRealizedStatsDto(),
+      QuickDirection.UP, 4.0, 0.19, strings = ar
+    )
+    assertNotNull(blocked)
+    assertTrue(blocked!!.contains("INITUSDT"))
+    // Margin locked by that position: only $0.50 free at 5x also rejects
+    // with required ~$1.01 vs available $0.50.
+    val locked = QuickTradingEngine.validateRealEntry(
+      cfg, readyMainnetAccount(0.50), null, ModuleRealizedStatsDto(),
+      QuickDirection.UP, 4.0, 50_000.0, strings = stringsFor("en")
+    )
+    assertNotNull(locked)
+    assertTrue(locked!!.contains("1.01") && locked.contains("0.50"))
   }
 
   @Test

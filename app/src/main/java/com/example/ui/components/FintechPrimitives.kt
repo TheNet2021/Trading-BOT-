@@ -52,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -64,8 +65,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.CardBorderNavy
+import com.example.ui.theme.CardWhite
+import com.example.ui.theme.CreamInset
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.GoldLight
+import com.example.ui.theme.GoldSoftBg
+import com.example.ui.theme.OnAccent
+import com.example.ui.theme.OnHeroText
 import com.example.ui.theme.DarkNavySurface
-import com.example.ui.theme.DeepBlack
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricPurple
 import com.example.ui.theme.ElevatedNavySurface
@@ -88,12 +96,12 @@ fun GlassCard(
   glowColor: Color = Color.Transparent,
   content: @Composable ColumnScope.() -> Unit
 ) {
-  val shape = RoundedCornerShape(20.dp)
+  val shape = RoundedCornerShape(24.dp)
   Surface(
-    modifier = modifier,
+    modifier = modifier.shadow(elevation = 3.dp, shape = shape, clip = false),
     shape = shape,
-    color = GlassSurface.copy(alpha = 0.88f),
-    tonalElevation = 2.dp,
+    color = CardWhite,
+    tonalElevation = 0.dp,
     shadowElevation = 0.dp,
     border = BorderStroke(1.dp, borderColor)
   ) {
@@ -123,7 +131,7 @@ fun GlowHeroCard(
   content: @Composable ColumnScope.() -> Unit
 ) {
   val accents = LocalNemotradeAccents.current
-  val shape = RoundedCornerShape(24.dp)
+  val shape = RoundedCornerShape(26.dp)
   val strokeBrush = if (borderColor != null) {
     Brush.linearGradient(listOf(borderColor, borderColor.copy(alpha = 0.45f)))
   } else {
@@ -132,20 +140,21 @@ fun GlowHeroCard(
   Box(
     modifier = modifier
       .fillMaxWidth()
+      .shadow(elevation = 5.dp, shape = shape, clip = false)
       .clip(shape)
       .background(
         Brush.linearGradient(
           colors = listOf(
-            accents.primary.copy(alpha = 0.16f),
-            DarkNavySurface,
-            accents.secondary.copy(alpha = 0.12f)
+            accents.primary.copy(alpha = 0.10f),
+            CardWhite,
+            GoldLight.copy(alpha = 0.22f)
           ),
           start = Offset(0f, 0f),
           end = Offset(900f, 600f)
         )
       )
       .border(1.dp, strokeBrush, shape)
-      .padding(16.dp)
+      .padding(18.dp)
   ) {
     Column(
       modifier = Modifier.fillMaxWidth(),
@@ -160,14 +169,15 @@ fun TerminalCard(
   modifier: Modifier = Modifier,
   containerColor: Color = DarkNavySurface,
   borderColor: Color = CardBorderNavy,
-  padding: Dp = 14.dp,
+  padding: Dp = 16.dp,
   onClick: (() -> Unit)? = null,
   content: @Composable ColumnScope.() -> Unit
 ) {
-  val shape = RoundedCornerShape(18.dp)
+  val shape = RoundedCornerShape(24.dp)
   Surface(
     modifier = modifier
       .fillMaxWidth()
+      .shadow(elevation = 3.dp, shape = shape, clip = false)
       .clip(shape)
       .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     shape = shape,
@@ -201,18 +211,20 @@ fun MetricKeyValueRow(
       text = label,
       style = MaterialTheme.typography.bodySmall,
       color = TextMuted,
-      maxLines = 1,
+      maxLines = 2,
       overflow = TextOverflow.Ellipsis,
       modifier = Modifier.weight(1f).padding(end = 8.dp)
     )
-    Text(
-      text = value,
-      style = MaterialTheme.typography.labelMedium,
-      color = valueColor,
-      fontWeight = FontWeight.SemiBold,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis
-    )
+    LtrContent {
+      Text(
+        text = value,
+        style = MaterialTheme.typography.labelMedium,
+        color = valueColor,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+    }
   }
 }
 
@@ -227,7 +239,7 @@ fun StatusPill(
       .clip(RoundedCornerShape(999.dp))
       .background(color.copy(alpha = 0.16f))
       .border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-      .padding(horizontal = 9.dp, vertical = 4.dp),
+      .padding(horizontal = 11.dp, vertical = 6.dp),
     contentAlignment = Alignment.Center
   ) {
     Text(
@@ -362,7 +374,7 @@ fun SectionHeaderRow(
         onClick = onAction,
         modifier = Modifier.heightIn(min = 48.dp)
       ) {
-        Text(actionLabel, color = ElectricBlue, fontWeight = FontWeight.SemiBold)
+        Text(actionLabel, color = EmeraldPrimary, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
       }
     }
   }
@@ -379,9 +391,9 @@ fun SegmentedTabRow(
   val useScroll = options.size > 3
   val rowModifier = modifier
     .fillMaxWidth()
-    .clip(RoundedCornerShape(14.dp))
-    .background(ObsidianSurface)
-    .border(1.dp, CardBorderNavy, RoundedCornerShape(14.dp))
+    .clip(RoundedCornerShape(18.dp))
+    .background(CreamInset)
+    .border(1.dp, CardBorderNavy, RoundedCornerShape(18.dp))
     .padding(4.dp)
 
   Row(
@@ -393,12 +405,15 @@ fun SegmentedTabRow(
       val selected = key == selectedKey
       val itemMod = (if (useScroll) Modifier else Modifier.weight(1f))
         .heightIn(min = 48.dp)
-        .clip(RoundedCornerShape(10.dp))
-        .background(if (selected) accents.primary.copy(alpha = 0.22f) else Color.Transparent)
+        .clip(RoundedCornerShape(14.dp))
+        .background(
+          if (selected) Brush.linearGradient(listOf(accents.primary, accents.primaryDeep))
+          else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
+        )
         .border(
           width = 1.dp,
-          color = if (selected) accents.primary.copy(alpha = 0.7f) else Color.Transparent,
-          shape = RoundedCornerShape(10.dp)
+          color = if (selected) GoldAccent.copy(alpha = 0.55f) else Color.Transparent,
+          shape = RoundedCornerShape(14.dp)
         )
         .clickable { onSelect(key) }
         .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -410,10 +425,11 @@ fun SegmentedTabRow(
         Text(
           text = label,
           style = MaterialTheme.typography.labelMedium,
-          color = if (selected) TextPrimary else TextSecondary,
-          fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis
+          color = if (selected) OnAccent else TextSecondary,
+          fontWeight = FontWeight.Bold,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+          textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
       }
     }
@@ -442,16 +458,17 @@ fun EmptyStatePanel(
     ) {
       Box(
         modifier = Modifier
-          .size(44.dp)
+          .size(52.dp)
           .clip(CircleShape)
-          .background(ElectricBlue.copy(alpha = 0.14f)),
+          .background(GoldSoftBg)
+          .border(1.dp, GoldAccent.copy(alpha = 0.45f), CircleShape),
         contentAlignment = Alignment.Center
       ) {
         Icon(
           imageVector = icon,
           contentDescription = title,
           tint = ElectricBlue,
-          modifier = Modifier.size(22.dp)
+          modifier = Modifier.size(25.dp)
         )
       }
       Text(
@@ -491,12 +508,12 @@ fun PremiumButton(
   Button(
     onClick = onClick,
     enabled = enabled && !isLoading,
-    modifier = modifier.heightIn(min = 48.dp),
-    shape = RoundedCornerShape(14.dp),
-    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+    modifier = modifier.heightIn(min = 52.dp),
+    shape = RoundedCornerShape(18.dp),
+    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     colors = ButtonDefaults.buttonColors(
       containerColor = accentColor,
-      contentColor = DeepBlack,
+      contentColor = OnAccent,
       disabledContainerColor = ElevatedNavySurface,
       disabledContentColor = TextMuted
     )
@@ -505,7 +522,7 @@ fun PremiumButton(
       CircularProgressIndicator(
         modifier = Modifier.size(18.dp),
         strokeWidth = 2.dp,
-        color = if (enabled) DeepBlack else TextMuted
+        color = if (enabled) OnAccent else TextMuted
       )
       Spacer(modifier = Modifier.width(8.dp))
     } else if (leadingIcon != null) {
@@ -520,8 +537,9 @@ fun PremiumButton(
       text = text,
       fontWeight = FontWeight.Bold,
       fontSize = 14.sp,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis,
+      textAlign = androidx.compose.ui.text.style.TextAlign.Center
     )
   }
 }
@@ -539,18 +557,20 @@ fun PremiumOutlinedButton(
   OutlinedButton(
     onClick = onClick,
     enabled = enabled && !isLoading,
-    modifier = modifier.heightIn(min = 48.dp),
-    shape = RoundedCornerShape(14.dp),
+    modifier = modifier.heightIn(min = 52.dp),
+    shape = RoundedCornerShape(18.dp),
     border = BorderStroke(
       width = 1.dp,
       color = if (enabled) accentColor.copy(alpha = 0.72f) else CardBorderNavy
     ),
     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     colors = ButtonDefaults.outlinedButtonColors(
-      containerColor = accentColor.copy(alpha = 0.08f),
+      containerColor = CardWhite,
       contentColor = accentColor,
-      disabledContainerColor = Color.Transparent,
-      disabledContentColor = TextMuted
+      // Stable surface while loading/disabled: transparent<->white toggling
+      // on every close retry made the Close button visibly flicker.
+      disabledContainerColor = CardWhite,
+      disabledContentColor = accentColor.copy(alpha = 0.75f)
     )
   ) {
     if (isLoading) {
@@ -570,10 +590,11 @@ fun PremiumOutlinedButton(
     }
     Text(
       text = text,
-      fontWeight = FontWeight.SemiBold,
+      fontWeight = FontWeight.Bold,
       fontSize = 13.sp,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis,
+      textAlign = androidx.compose.ui.text.style.TextAlign.Center
     )
   }
 }
@@ -630,18 +651,18 @@ fun PremiumTextField(
     minLines = minLines,
     visualTransformation = visualTransformation,
     keyboardOptions = keyboardOptions,
-    shape = RoundedCornerShape(14.dp),
+    shape = RoundedCornerShape(18.dp),
     colors = OutlinedTextFieldDefaults.colors(
       focusedBorderColor = accentColor,
       unfocusedBorderColor = CardBorderNavy,
       focusedTextColor = TextPrimary,
       unfocusedTextColor = TextPrimary,
-      focusedContainerColor = ObsidianSurface,
-      unfocusedContainerColor = ObsidianSurface,
+      focusedContainerColor = CardWhite,
+      unfocusedContainerColor = CardWhite,
       focusedLabelColor = accentColor,
       unfocusedLabelColor = TextSecondary
     ),
-    modifier = modifier
+    modifier = modifier.heightIn(min = 56.dp)
   )
 }
 

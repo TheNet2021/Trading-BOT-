@@ -1,6 +1,8 @@
 package com.example.ui.navigation
 
 import android.Manifest
+import android.content.Intent
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,23 +18,26 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Notifications
@@ -41,8 +46,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
@@ -56,6 +59,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -71,7 +75,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,10 +82,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -90,6 +95,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -119,6 +127,7 @@ import com.example.ui.TradingViewModel
 import com.example.ui.UiState
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
+import com.example.ui.notifications.OsNotificationPermission
 import com.example.ui.notifications.TradeNotificationDispatcher
 import com.example.ui.screens.ai.AiCenterScreen
 import com.example.ui.screens.home.HomeDashboardScreen
@@ -166,22 +175,25 @@ import com.example.modules.signaltrading.SignalTradingViewModel
 import com.example.ui.screens.tools.ToolsHubScreen
 import com.example.ui.screens.trade.TradeTerminalScreen
 import com.example.ui.screens.tradingcenter.TradingCenterScreen
-import com.example.ui.theme.DarkNavySurface
-import com.example.ui.theme.DeepBlack
-import com.example.ui.theme.ElectricBlue
-import com.example.ui.theme.ElectricPurple
-import com.example.ui.theme.GlassGradient
-import com.example.ui.theme.GlassSurfaceStrong
+import com.example.ui.components.LanguageSwitcher
+import com.example.ui.theme.CardWhite
+import com.example.ui.theme.CreamBackground
+import com.example.ui.theme.CreamInset
+import com.example.ui.theme.EmeraldGradient
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.HeroEmeraldGradient
+import com.example.ui.theme.OnHeroMuted
+import com.example.ui.theme.OnHeroText
+import com.example.ui.theme.WarmBorder
 import com.example.ui.theme.LossCrimson
-import com.example.ui.theme.NavyGlassBorder
 import com.example.ui.theme.NemotradeTheme
 import com.example.ui.theme.ProfitEmerald
-import com.example.ui.theme.PurpleGlow
-import com.example.ui.theme.SubtleBorderGlow
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.ThemeAccentPreset
+import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.WarningAmber
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -190,10 +202,16 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 @Composable
-fun AppRoot() {
+fun AppRoot(
+  pendingNotificationDestination: String? = null,
+  onNotificationDestinationConsumed: () -> Unit = {}
+) {
   val context = LocalContext.current
   val prefsStore = remember(context) { AppPreferencesStore(context.applicationContext) }
-  val savedLang by prefsStore.languageFlow.collectAsStateWithLifecycle(initialValue = "en")
+  val savedLang by prefsStore.languageFlow.collectAsStateWithLifecycle(initialValue = "ar")
+  val savedThemeMode by prefsStore.themeModeFlow.collectAsStateWithLifecycle(
+    initialValue = prefsStore.mirroredThemeModeOrDefault()
+  )
   val rootScope = rememberCoroutineScope()
 
   val hasFirebase = remember(context) { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }
@@ -218,7 +236,10 @@ fun AppRoot() {
     else -> null
   }
   if (activeUid == null) {
-    NemotradeTheme(isArabic = savedLang == "ar") {
+    NemotradeTheme(
+      isArabic = savedLang == "ar",
+      themeMode = ThemeMode.fromId(savedThemeMode)
+    ) {
       AuthScreen(
         language = savedLang,
         onLanguageChanged = { lang -> rootScope.launch { prefsStore.setLanguage(lang) } },
@@ -232,6 +253,13 @@ fun AppRoot() {
     }
   } else {
     key(activeUid) {
+      // One shared market repository: explorer/ticker state is common to the
+      // main, Quick and Signal view models instead of three empty copies.
+      val sharedMarketRepo = remember(activeUid) {
+        MarketDataRepository(
+          NemotradeDatabase.getInstance(context.applicationContext).tickerDao()
+        )
+      }
       val vm: TradingViewModel = viewModel(
         key = activeUid,
         factory = viewModelFactory {
@@ -241,7 +269,7 @@ fun AppRoot() {
             TradingViewModel(
               tradingRepo = TradingRepository(app),
               featuresRepo = TradingFeaturesRepository(app),
-              marketRepo = MarketDataRepository(db.tickerDao()),
+              marketRepo = sharedMarketRepo,
               notificationDao = db.notificationDao(),
               prefsStore = AppPreferencesStore(app),
               currentUserId = activeUid,
@@ -258,7 +286,7 @@ fun AppRoot() {
             val app = checkNotNull(this[APPLICATION_KEY])
             val db = NemotradeDatabase.getInstance(app)
             QuickTradingViewModel(
-              marketRepo = MarketDataRepository(db.tickerDao()),
+              marketRepo = sharedMarketRepo,
               store = QuickTradingStore(app, activeUid),
               backendClient = RealModulesDirectGateway(
                 context = app,
@@ -278,7 +306,7 @@ fun AppRoot() {
             val app = checkNotNull(this[APPLICATION_KEY])
             val db = NemotradeDatabase.getInstance(app)
             SignalTradingViewModel(
-              marketRepo = MarketDataRepository(db.tickerDao()),
+              marketRepo = sharedMarketRepo,
               store = SignalTradingStore(app, activeUid),
               backendClient = RealModulesDirectGateway(
                 context = app,
@@ -373,6 +401,8 @@ fun AppRoot() {
         capitalProtectionVm = capitalProtectionVm,
         profitOptimizationVm = profitOptimizationVm,
         selfLearningVm = selfLearningVm,
+        pendingNotificationDestination = pendingNotificationDestination,
+        onNotificationDestinationConsumed = onNotificationDestinationConsumed,
         onSignedOut = {
           isPinUnlocked = false
           currentUser = null
@@ -394,6 +424,8 @@ private fun AuthenticatedAppShell(
   capitalProtectionVm: CapitalProtectionViewModel,
   profitOptimizationVm: ProfitOptimizationViewModel,
   selfLearningVm: SelfLearningViewModel,
+  pendingNotificationDestination: String? = null,
+  onNotificationDestinationConsumed: () -> Unit = {},
   onSignedOut: () -> Unit
 ) {
   val context = LocalContext.current
@@ -407,7 +439,9 @@ private fun AuthenticatedAppShell(
   val workerLatencyMs by vm.workerLatencyMs.collectAsStateWithLifecycle()
   val binanceDiagnostics by vm.binanceDiagnostics.collectAsStateWithLifecycle()
   val hasLocalBinanceCreds by vm.hasLocalBinanceCredsState.collectAsStateWithLifecycle()
+  val savedBinanceKeyMasks by vm.savedBinanceKeyMasksState.collectAsStateWithLifecycle()
   val accentPresetId by vm.accentPresetState.collectAsStateWithLifecycle()
+  val themeModeId by vm.themeModeState.collectAsStateWithLifecycle()
   val currencyDisplay by vm.currencyDisplayState.collectAsStateWithLifecycle()
   val notificationsEnabled by vm.notificationsEnabledState.collectAsStateWithLifecycle()
   val keepTrackingEnabled by vm.keepTrackingEnabledState.collectAsStateWithLifecycle()
@@ -430,11 +464,20 @@ private fun AuthenticatedAppShell(
   val widgetOrder by vm.widgetOrderState.collectAsStateWithLifecycle()
   val hiddenWidgets by vm.hiddenWidgetsState.collectAsStateWithLifecycle()
 
+  val tradeNotificationDispatcher = remember(context) {
+    TradeNotificationDispatcher(context.applicationContext)
+  }
+  var osNotificationPermission by remember(tradeNotificationDispatcher) {
+    mutableStateOf(tradeNotificationDispatcher.osNotificationPermission())
+  }
   val notificationPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission()
-  ) { /* Continue regardless; in-app notifications always persist in Room */ }
+  ) {
+    osNotificationPermission = tradeNotificationDispatcher.osNotificationPermission()
+  }
 
   fun ensureNotificationPermissionIfNeeded() {
+    osNotificationPermission = tradeNotificationDispatcher.osNotificationPermission()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && notificationsEnabled) {
       val granted = ContextCompat.checkSelfPermission(
         context,
@@ -446,6 +489,25 @@ private fun AuthenticatedAppShell(
     }
   }
 
+  // Ask as soon as the signed-in shell appears (notifications default on).
+  // Previously permission was only requested from Start-AI / toggling the
+  // settings switch, so a Quick/Demo trade could open with no OS permission
+  // and only the in-app banner showed.
+  LaunchedEffect(notificationsEnabled) {
+    if (notificationsEnabled) ensureNotificationPermissionIfNeeded()
+  }
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, tradeNotificationDispatcher) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        osNotificationPermission = tradeNotificationDispatcher.osNotificationPermission()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
   val profileState by vm.profileState.collectAsStateWithLifecycle()
   val tradingConfigState by vm.tradingConfigState.collectAsStateWithLifecycle()
   val aiConfigState by vm.aiConfigState.collectAsStateWithLifecycle()
@@ -454,6 +516,8 @@ private fun AuthenticatedAppShell(
   val positionsState by vm.livePositionsState.collectAsStateWithLifecycle()
   val openOrdersState by vm.openOrdersState.collectAsStateWithLifecycle()
   val liveOpenOrders by vm.liveOpenOrders.collectAsStateWithLifecycle()
+  val lastPositionsSyncMs by vm.lastPositionsSyncMs.collectAsStateWithLifecycle()
+  val positionsSyncError by vm.positionsSyncError.collectAsStateWithLifecycle()
   val tradesState by vm.tradesState.collectAsStateWithLifecycle()
   val decisionsState by vm.decisionsState.collectAsStateWithLifecycle()
   val backtestsState by vm.backtestsState.collectAsStateWithLifecycle()
@@ -491,7 +555,9 @@ private fun AuthenticatedAppShell(
   val actionBanner by vm.actionBanner.collectAsStateWithLifecycle()
   val isBusy by vm.isBusy.collectAsStateWithLifecycle()
 
-  val strings = stringsFor(language)
+  // Memoized: rebuilding AppStrings on every recomposition broke Compose
+  // skipping for the whole shell and froze returning to the Main tab.
+  val strings = remember(language) { stringsFor(language) }
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentRoute = backStackEntry?.destination?.route ?: "home"
@@ -506,7 +572,7 @@ private fun AuthenticatedAppShell(
     }
   }
 
-  val topLevelRoutes = setOf("home", "markets", "trade", "agent", "portfolio")
+  val topLevelRoutes = NavigationPolicy.topLevelRoutes
   val navItems = listOf(
     Triple("home", strings.navHome, Icons.Default.Dashboard),
     Triple("markets", strings.navMarkets, Icons.AutoMirrored.Filled.ShowChart),
@@ -530,14 +596,56 @@ private fun AuthenticatedAppShell(
   val strategies = (strategiesState as? UiState.Success)?.data ?: emptyList()
   val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
 
+  // Re-sync live positions whenever the user enters the Trade Terminal so
+  // a just-opened position is never missing there.
+  LaunchedEffect(currentRoute) {
+    if (currentRoute == "trade") vm.refreshTerminalPositions()
+  }
+
   val isInitialLoading = profileState is UiState.Loading && tradingConfigState is UiState.Loading
 
   fun navigateSingleTop(route: String) {
+    // Guard: never navigate before the graph exists or while initial
+    // loading is showing (findStartDestination would throw), and never
+    // re-navigate to the current route.
+    val graphReady = runCatching {
+      navController.graph.findStartDestination().id
+    }.isSuccess
+    if (!NavigationPolicy.shouldNavigate(currentRoute, route, graphReady, isInitialLoading)) {
+      return
+    }
     navController.navigate(route) {
       popUpTo(navController.graph.findStartDestination().id) { saveState = true }
       launchSingleTop = true
       restoreState = true
     }
+  }
+
+  // Trade notification taps land on the relevant screen exactly once.
+  LaunchedEffect(pendingNotificationDestination, isInitialLoading) {
+    val destination = pendingNotificationDestination ?: return@LaunchedEffect
+    // Wait for the graph/loading to settle; do not consume the destination
+    // (or crash on findStartDestination) on a cold start.
+    if (isInitialLoading) return@LaunchedEffect
+    val graphReady = runCatching {
+      navController.graph.findStartDestination().id
+    }.isSuccess
+    if (!graphReady) return@LaunchedEffect
+    val route = when (destination) {
+      "home" -> "home"
+      "positions" -> "portfolio"
+      "history" -> "history"
+      "quick" -> "quick_trading"
+      "signal" -> "signal_trading"
+      "micro" -> "micro_growth"
+      "autonomous" -> "autonomous_engine"
+      "capital_protection" -> "capital_protection"
+      else -> null
+    }
+    if (route != null && route != currentRoute) {
+      navigateSingleTop(route)
+    }
+    onNotificationDestinationConsumed()
   }
 
   fun handleDiagnosisAction(diag: SelfDiagnosisUiModel) {
@@ -558,7 +666,8 @@ private fun AuthenticatedAppShell(
 
   NemotradeTheme(
     isArabic = strings.isArabic,
-    accentPreset = ThemeAccentPreset.fromId(accentPresetId)
+    accentPreset = ThemeAccentPreset.fromId(accentPresetId),
+    themeMode = ThemeMode.fromId(themeModeId)
   ) {
     CompositionLocalProvider(
       LocalLayoutDirection provides if (strings.isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -571,39 +680,42 @@ private fun AuthenticatedAppShell(
           drawerContent = {
             PremiumDrawerContent(
               strings = strings,
+              language = language,
+              onLanguageChanged = { lang -> vm.setLanguage(lang) },
+              themeMode = ThemeMode.fromId(themeModeId),
+              onThemeModeChanged = { mode -> vm.setThemeMode(mode.name) },
               navController = navController,
               drawerState = drawerState,
               onNavigate = { route ->
-                navController.navigate(route) {
-                  popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                  launchSingleTop = true
-                }
+                navigateSingleTop(route)
                 scope.launch { drawerState.close() }
               }
             )
           }
         ) {
           Scaffold(
-            containerColor = DeepBlack,
+            containerColor = CreamBackground,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
               PremiumTopAppBar(
                 currentRoute = currentRoute,
                 strings = strings,
+                language = language,
+                onLanguageChanged = { lang -> vm.setLanguage(lang) },
                 isWebSocketConnected = isWebSocketConnected,
                 unreadCount = unreadCount,
                 selectedSymbol = selectedSymbol,
                 onBack = { navController.popBackStack() },
-                onNotifications = { navController.navigate("notifications") },
+                onNotifications = { navigateSingleTop("notifications") },
                 onHub = {
                   scope.launch { drawerState.open() }
                 },
-                onSettings = { navController.navigate("settings") }
+                onSettings = { navigateSingleTop("settings") }
               )
             },
             bottomBar = {
-              if (!useRail && currentRoute in topLevelRoutes) {
+              if (!useRail && NavigationPolicy.isBottomBarVisible(currentRoute)) {
                 PremiumBottomNav(
                   navItems = navItems,
                   currentRoute = currentRoute,
@@ -622,15 +734,9 @@ private fun AuthenticatedAppShell(
               }
 
               Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                if (isInitialLoading) {
-                  Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(
-                      modifier = Modifier.size(48.dp),
-                      strokeWidth = 3.dp
-                    )
-                  }
-                } else {
-                  Box(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
+                // NavHost stays composed during initial loading so the graph
+                // always exists; a spinner overlays it instead of replacing it.
+                Box(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
                     NavHost(
                       navController = navController,
                       startDestination = "home",
@@ -676,7 +782,7 @@ private fun AuthenticatedAppShell(
                             vm.startAiEngine()
                           },
                           onStopAi = { vm.stopAiEngine(false) },
-                          onEmergencyStop = { vm.stopAiEngine(true) },
+                          onEmergencyStop = { quickVm.emergencyStopAutoOnly(); vm.stopAiEngine(true) },
                           onSelectMode = { mode -> vm.updateTradingConfig(tradingConfig.copy(tradingMode = mode)) },
                           onSelectLeverage = { lev -> vm.setFuturesLeverage(selectedSymbol, lev, tradingConfig.futuresMarginType) },
                           onToggleNoLeverageMode = { enabled -> vm.setNoLeverageMode(enabled) },
@@ -742,12 +848,12 @@ private fun AuthenticatedAppShell(
                       composable("trade") {
                         Column(modifier = Modifier.fillMaxSize()) {
                           TradingCenterMiniSwitcher(
+                            strings = strings,
                             activeKey = "trade",
-                            onSelect = { target ->
-                              if (target != "trade") navController.navigate(target) { launchSingleTop = true }
-                            }
+                            onSelect = { target -> navigateSingleTop(target) }
                           )
                           TradeTerminalScreen(
+                            strings = strings,
                             selectedSymbol = selectedSymbol,
                             selectedInterval = selectedInterval,
                             candles = candles,
@@ -760,6 +866,12 @@ private fun AuthenticatedAppShell(
                             tradingConfig = tradingConfig,
                             engineState = engine,
                             positions = positions,
+                            livePositions = futuresAccount?.positions.orEmpty(),
+                            liveOpenOrders = liveOpenOrders,
+                            positionsSyncError = positionsSyncError,
+                            lastPositionsSyncMs = lastPositionsSyncMs,
+                            onCloseLivePosition = { fp -> vm.closeLiveFuturesPosition(fp) },
+                            onRefreshPositions = { vm.refreshTerminalPositions() },
                             openOrders = openOrders,
                             trades = trades,
                             isBusy = isBusy,
@@ -795,74 +907,70 @@ private fun AuthenticatedAppShell(
                           profitOptimizationState = poState,
                           selfLearningState = slState,
                           onOpenMainTrading = { navigateSingleTop("trade") },
-                          onOpenQuickTrading = { navController.navigate("quick_trading") { launchSingleTop = true } },
-                          onOpenSignalTrading = { navController.navigate("signal_trading") { launchSingleTop = true } },
-                          onOpenMicroGrowth = { navController.navigate("micro_growth") { launchSingleTop = true } },
-                          onOpenAutonomousEngine = { navController.navigate("autonomous_engine") { launchSingleTop = true } },
-                          onOpenMarketIntelligence = { navController.navigate("market_intelligence") { launchSingleTop = true } },
-                          onOpenCapitalProtection = { navController.navigate("capital_protection") { launchSingleTop = true } },
-                          onOpenProfitOptimization = { navController.navigate("profit_optimization") { launchSingleTop = true } },
-                          onOpenSelfLearning = { navController.navigate("self_learning") { launchSingleTop = true } }
+                          onOpenQuickTrading = { navigateSingleTop("quick_trading") },
+                          onOpenSignalTrading = { navigateSingleTop("signal_trading") },
+                          onOpenMicroGrowth = { navigateSingleTop("micro_growth") },
+                          onOpenAutonomousEngine = { navigateSingleTop("autonomous_engine") },
+                          onOpenMarketIntelligence = { navigateSingleTop("market_intelligence") },
+                          onOpenCapitalProtection = { navigateSingleTop("capital_protection") },
+                          onOpenProfitOptimization = { navigateSingleTop("profit_optimization") },
+                          onOpenSelfLearning = { navigateSingleTop("self_learning") }
                         )
                       }
                       composable("quick_trading") {
                         Column(modifier = Modifier.fillMaxSize()) {
                           TradingCenterMiniSwitcher(
+                            strings = strings,
                             activeKey = "quick_trading",
-                            onSelect = { target ->
-                              if (target == "trade") navigateSingleTop("trade")
-                              else if (target != "quick_trading") navController.navigate(target) { launchSingleTop = true }
-                            }
+                            onSelect = { target -> navigateSingleTop(target) }
                           )
                           QuickTradingScreen(
+                            strings = strings,
                             viewModel = quickVm,
-                            onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } },
-                            onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
+                            onOpenTradingCenter = { navigateSingleTop("trading_center") },
+                            onOpenBinanceConnection = { navigateSingleTop("binance") },
+                            onEmergencyStopAll = { vm.stopAiEngine(true) }
                           )
                         }
                       }
                       composable("signal_trading") {
                         Column(modifier = Modifier.fillMaxSize()) {
                           TradingCenterMiniSwitcher(
+                            strings = strings,
                             activeKey = "signal_trading",
-                            onSelect = { target ->
-                              if (target == "trade") navigateSingleTop("trade")
-                              else if (target != "signal_trading") navController.navigate(target) { launchSingleTop = true }
-                            }
+                            onSelect = { target -> navigateSingleTop(target) }
                           )
                           SignalTradingScreen(
                             viewModel = signalVm,
-                            onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } },
-                            onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
+                            onOpenTradingCenter = { navigateSingleTop("trading_center") },
+                            onOpenBinanceConnection = { navigateSingleTop("binance") }
                           )
                         }
                       }
                       composable("micro_growth") {
                         Column(modifier = Modifier.fillMaxSize()) {
                           TradingCenterMiniSwitcher(
+                            strings = strings,
                             activeKey = "micro_growth",
-                            onSelect = { target ->
-                              if (target == "trade") navigateSingleTop("trade")
-                              else if (target != "micro_growth") navController.navigate(target) { launchSingleTop = true }
-                            }
+                            onSelect = { target -> navigateSingleTop(target) }
                           )
                           MicroGrowthScreen(
                             viewModel = microVm,
-                            onOpenTradingCenter = { navController.navigate("trading_center") { launchSingleTop = true } },
-                            onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
+                            onOpenTradingCenter = { navigateSingleTop("trading_center") },
+                            onOpenBinanceConnection = { navigateSingleTop("binance") }
                           )
                         }
                       }
                       composable("autonomous_engine") {
                         AutonomousEngineScreen(
                           viewModel = autoVm,
-                          onOpenBinanceConnection = { navController.navigate("binance") { launchSingleTop = true } }
+                          onOpenBinanceConnection = { navigateSingleTop("binance") }
                         )
                       }
                       composable("market_intelligence") {
                         MarketIntelligenceScreen(
                           viewModel = marketIntelVm,
-                          onOpenAutonomousEngine = { navController.navigate("autonomous_engine") { launchSingleTop = true } }
+                          onOpenAutonomousEngine = { navigateSingleTop("autonomous_engine") }
                         )
                       }
                       composable("capital_protection") {
@@ -1043,13 +1151,23 @@ private fun AuthenticatedAppShell(
                           backendUrl = backendUrl.ifBlank { profile.backendBaseUrl },
                           hasWorkerAuth = hasWorkerAuth,
                           hasLocalFallback = hasLocalBinanceCreds,
+                          savedKeyMasks = savedBinanceKeyMasks,
                           workerHealthSummary = workerHealthSummary,
                           binanceBalances = binanceBalances,
                           diagnostics = binanceDiagnostics,
                           isBusy = isBusy,
                           strings = strings,
                           onConnectBinance = { key, sec, env -> vm.connectBinanceFutures(key, sec, env) },
-                          onDisconnectBinance = { vm.disconnectBinance() },
+                          onDisconnectBinance = { env ->
+                            // Revoke stops Quick Auto immediately (both envs'
+                            // stored configs), then deletes the keys.
+                            runCatching {
+                              quickVm.onKeysRevoked(
+                                com.example.data.remote.BinanceEnvironment.requireStrict(env)
+                              )
+                            }
+                            vm.disconnectBinance(env)
+                          },
                           onSyncBalances = { vm.syncBinanceBalances() },
                           onRunDiagnostics = { diagEnv -> vm.runBinanceDiagnostics(diagEnv) },
                           onAutoVerifyDiagnostics = { vm.autoVerifyCloudflareIfNeeded(force = false) },
@@ -1122,11 +1240,32 @@ private fun AuthenticatedAppShell(
                           workerHealthSummary = workerHealthSummary,
                           strings = strings,
                           onLanguageChanged = { lang -> vm.setLanguage(lang) },
+                          themeMode = ThemeMode.fromId(themeModeId),
+                          onThemeModeChanged = { mode -> vm.setThemeMode(mode.name) },
                           onAccentChanged = { preset -> vm.setAccentPreset(preset) },
                           onCurrencyChanged = { curr -> vm.setCurrencyDisplay(curr) },
                           onNotificationsChanged = { enabled ->
                             vm.setNotificationsEnabled(enabled)
                             if (enabled) ensureNotificationPermissionIfNeeded()
+                          },
+                          notificationPermissionGranted =
+                            osNotificationPermission == OsNotificationPermission.GRANTED,
+                          onSendTestNotification = {
+                            if (osNotificationPermission != OsNotificationPermission.GRANTED) {
+                              ensureNotificationPermissionIfNeeded()
+                              false
+                            } else {
+                              tradeNotificationDispatcher.postTestNotification(
+                                title = strings.testNotificationTitle,
+                                body = strings.testNotificationBody
+                              )
+                            }
+                          },
+                          onOpenNotificationSettings = {
+                            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                              putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            }
+                            runCatching { context.startActivity(intent) }
                           },
                           onSaveBackendUrl = { url -> vm.saveBackendUrl(url) },
                           onSaveWorkerToken = { token -> vm.saveWorkerToken(token) },
@@ -1140,6 +1279,20 @@ private fun AuthenticatedAppShell(
                         )
                       }
                     }
+                }
+                if (isInitialLoading) {
+                  Box(
+                    modifier = Modifier
+                      .fillMaxSize()
+                      .background(CreamBackground)
+                      // Block touches to the (invisible) content underneath.
+                      .clickable(enabled = false) {},
+                    contentAlignment = Alignment.Center
+                  ) {
+                    CircularProgressIndicator(
+                      modifier = Modifier.size(48.dp),
+                      strokeWidth = 3.dp
+                    )
                   }
                 }
               }
@@ -1156,6 +1309,8 @@ private fun AuthenticatedAppShell(
 private fun PremiumTopAppBar(
   currentRoute: String,
   strings: AppStrings,
+  language: String,
+  onLanguageChanged: (String) -> Unit,
   isWebSocketConnected: Boolean,
   unreadCount: Int,
   selectedSymbol: String,
@@ -1191,17 +1346,17 @@ private fun PremiumTopAppBar(
             text = when (currentRoute) {
               "home" -> strings.appName
               "markets" -> strings.screenLiveMarkets
-              "coin_detail" -> "$selectedSymbol • ${strings.screenCoinDetail}"
+              "coin_detail" -> "${com.example.ui.components.ltrIsolate(selectedSymbol)} • ${strings.screenCoinDetail}"
               "trade" -> strings.screenTradeTerminal
-              "trading_center" -> "Trading Center"
-              "quick_trading" -> "AI Quick Trading"
-              "signal_trading" -> "AI Signal Trading"
-              "micro_growth" -> "AI Micro Growth"
-              "autonomous_engine" -> "Autonomous AI Engine"
-              "market_intelligence" -> "AI Market Intelligence"
-              "capital_protection" -> "Capital Protection"
-              "profit_optimization" -> "Profit Optimization"
-              "self_learning" -> "AI Self-Learning"
+              "trading_center" -> strings.tradingCenterLabel
+              "quick_trading" -> strings.quickTradingLabel
+              "signal_trading" -> strings.signalTradingLabel
+              "micro_growth" -> strings.microGrowthLabel
+              "autonomous_engine" -> strings.autonomousEngineLabel
+              "market_intelligence" -> strings.marketIntelligenceLabel
+              "capital_protection" -> strings.capitalProtectionLabel
+              "profit_optimization" -> strings.profitOptimizationLabel
+              "self_learning" -> strings.selfLearningLabel
               "agent" -> strings.screenAiAgent
               "portfolio" -> strings.screenPortfolio
               "performance" -> strings.screenAiPerformance
@@ -1233,13 +1388,47 @@ private fun PremiumTopAppBar(
         IconButton(onClick = onBack) {
           Icon(
             Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = "Back",
+            contentDescription = strings.backLabel,
             tint = TextPrimary
           )
         }
       }
     },
     actions = {
+      // Language toggle: shows the *other* language in its own script.
+      // Fixed minimum touch target, text never wraps or squeezes the title
+      // because the title column is weighted and ellipsizes first.
+      Box(
+        modifier = Modifier
+          .heightIn(min = 48.dp)
+          .clip(RoundedCornerShape(999.dp))
+          .background(CreamInset)
+          .border(1.dp, WarmBorder, RoundedCornerShape(999.dp))
+          .clickable { onLanguageChanged(if (language == "ar") "en" else "ar") }
+          .padding(horizontal = 12.dp, vertical = 8.dp)
+          .testTag("topbar_language_toggle"),
+        contentAlignment = Alignment.Center
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+          Icon(
+            Icons.Default.Language,
+            contentDescription = strings.languageLabel,
+            tint = EmeraldPrimary,
+            modifier = Modifier.size(18.dp)
+          )
+          Text(
+            text = if (language == "ar") "EN" else "عربي",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = EmeraldPrimary,
+            maxLines = 1,
+            softWrap = false
+          )
+        }
+      }
       // Notification badge with crimson accent
       IconButton(
         onClick = onNotifications,
@@ -1254,7 +1443,7 @@ private fun PremiumTopAppBar(
             }
           }
         ) {
-          Icon(Icons.Default.Notifications, contentDescription = "Notifications", tint = TextPrimary)
+          Icon(Icons.Default.Notifications, contentDescription = strings.notificationsLabel, tint = TextPrimary)
         }
       }
       // Hub icon with electric blue accent
@@ -1262,18 +1451,21 @@ private fun PremiumTopAppBar(
         onClick = onHub,
         modifier = Modifier.testTag("topbar_hub_btn")
       ) {
-        Icon(Icons.Default.Tune, contentDescription = "Control Hub", tint = ElectricBlue)
+        Icon(Icons.Default.Tune, contentDescription = strings.controlHubLabel, tint = EmeraldPrimary)
       }
       // Settings icon
       IconButton(
         onClick = onSettings,
         modifier = Modifier.testTag("topbar_settings_btn")
       ) {
-        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextPrimary)
+        Icon(Icons.Default.Settings, contentDescription = strings.screenAppSettings, tint = TextPrimary)
       }
     },
     colors = TopAppBarDefaults.topAppBarColors(
-      containerColor = DeepBlack.copy(alpha = 0.92f)
+      containerColor = CreamBackground.copy(alpha = 0.96f),
+      titleContentColor = TextPrimary,
+      actionIconContentColor = TextPrimary,
+      navigationIconContentColor = TextPrimary
     ),
     windowInsets = WindowInsets.safeDrawing
   )
@@ -1285,64 +1477,97 @@ private fun PremiumBottomNav(
   currentRoute: String,
   navigateSingleTop: (String) -> Unit
 ) {
-  NavigationBar(
-    containerColor = DarkNavySurface.copy(alpha = 0.95f),
-    tonalElevation = 8.dp,
+  // Floating pill bar with five equal flexible columns. A custom row (not
+  // NavigationBarItem) keeps labels fully visible on narrow phones: the
+  // Material item's internal padding clipped "AI Center"/"Portfolio".
+  //
+  // navigationBarsPadding() is load-bearing: MainActivity is edge-to-edge
+  // and Scaffold does not inset the bottomBar slot, so without it the pill
+  // sat under the Android system navigation bar — labels obscured and all
+  // five tabs unpressable on 3-button devices (see NavigationPolicy).
+  // Order matters: background first so the inset strip behind the system
+  // bar is painted with the app background, then the inset padding lifts
+  // the pill fully above the system buttons, plus the constant floating
+  // gap (gesture mode included). Scaffold reserves this whole height in
+  // the content padding, so content is never hidden behind the pill.
+  Box(
     modifier = Modifier
       .fillMaxWidth()
-      .border(
-        width = 0.5.dp,
-        color = SubtleBorderGlow.copy(alpha = 0.3f),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+      .background(CreamBackground)
+      .navigationBarsPadding()
+      .padding(
+        start = 8.dp,
+        end = 8.dp,
+        top = 8.dp,
+        bottom = NavigationPolicy.BOTTOM_BAR_FLOAT_GAP_DP.dp
       )
   ) {
-    navItems.forEach { (route, label, icon) ->
-      NavigationBarItem(
-        selected = currentRoute == route,
-        onClick = { navigateSingleTop(route) },
-        icon = {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(
-              icon,
-              contentDescription = label,
-              tint = if (currentRoute == route) ElectricPurple else TextMuted,
-              modifier = Modifier.size(24.dp)
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .shadow(elevation = 10.dp, shape = RoundedCornerShape(28.dp), clip = false)
+        .clip(RoundedCornerShape(28.dp))
+        .background(CardWhite)
+        .border(1.dp, GoldAccent.copy(alpha = 0.35f), RoundedCornerShape(28.dp))
+        .padding(horizontal = 4.dp, vertical = 6.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      navItems.forEach { (route, label, icon) ->
+        val selected = NavigationPolicy.activeTabFor(currentRoute) == route
+        Column(
+          modifier = Modifier
+            .weight(1f)
+            // Whole column is the touch target: >= 56dp tall and one
+            // fifth of the bar wide, comfortably above the 48dp minimum.
+            .heightIn(min = NavigationPolicy.BOTTOM_BAR_MIN_TOUCH_TARGET_DP.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(
+              if (selected) EmeraldPrimary.copy(alpha = 0.16f)
+              else androidx.compose.ui.graphics.Color.Transparent
             )
-            if (currentRoute == route) {
-              Box(
-                modifier = Modifier
-                  .align(Alignment.BottomCenter)
-                  .padding(bottom = 2.dp)
-                  .size(4.dp)
-                  .clip(CircleShape)
-                  .background(ElectricPurple)
-              )
+            .selectable(selected = selected, role = Role.Tab) {
+              navigateSingleTop(route)
             }
-          }
-        },
-        label = {
+            .padding(horizontal = 1.dp, vertical = 6.dp)
+            .testTag("nav_tab_$route"),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center
+        ) {
+          Icon(
+            icon,
+            contentDescription = label,
+            // TextSecondary (not TextMuted) keeps unselected tabs clearly
+            // legible in both palettes: ~7.7:1 light, ~9.9:1 dark.
+            tint = if (selected) EmeraldPrimary else TextSecondary,
+            modifier = Modifier.size(22.dp)
+          )
           Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
               fontSize = 11.sp,
-              letterSpacing = (-0.2).sp
+              lineHeight = 13.sp,
+              letterSpacing = 0.sp
             ),
-            fontWeight = if (currentRoute == route) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (currentRoute == route) ElectricPurple else TextMuted,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) EmeraldPrimary else TextSecondary,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis
           )
-        },
-        modifier = Modifier.testTag("nav_tab_$route"),
-        colors = NavigationBarItemDefaults.colors(
-          selectedIconColor = ElectricPurple,
-          selectedTextColor = ElectricPurple,
-          unselectedIconColor = TextMuted,
-          unselectedTextColor = TextMuted,
-          indicatorColor = ElectricPurple.copy(alpha = 0.14f)
-        )
-      )
+          // Gold dot space is always reserved so labels never shift when
+          // the active tab changes.
+          Box(
+            modifier = Modifier
+              .padding(top = 2.dp)
+              .size(5.dp)
+              .clip(RoundedCornerShape(50))
+              .background(
+                if (selected) GoldAccent
+                else androidx.compose.ui.graphics.Color.Transparent
+              )
+          )
+        }
+      }
     }
   }
 }
@@ -1354,37 +1579,50 @@ private fun PremiumNavRail(
   navigateSingleTop: (String) -> Unit
 ) {
   NavigationRail(
-    containerColor = DarkNavySurface.copy(alpha = 0.95f),
+    containerColor = CardWhite,
+    contentColor = TextPrimary,
     modifier = Modifier
-      .widthIn(min = 72.dp)
-      .border(
-        width = 0.5.dp,
-        color = SubtleBorderGlow.copy(alpha = 0.3f),
-        shape = RoundedCornerShape(20.dp)
-      )
+      .widthIn(min = 76.dp)
       .padding(12.dp)
+      .shadow(elevation = 6.dp, shape = RoundedCornerShape(28.dp), clip = false)
+      .clip(RoundedCornerShape(28.dp))
+      .border(1.dp, WarmBorder, RoundedCornerShape(28.dp))
   ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(20.dp)) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+      modifier = Modifier.padding(vertical = 14.dp)
+    ) {
       navItems.forEach { (route, label, icon) ->
+        val selected = NavigationPolicy.activeTabFor(currentRoute) == route
         NavigationRailItem(
-          selected = currentRoute == route,
+          selected = selected,
           onClick = { navigateSingleTop(route) },
           icon = {
             Icon(
               icon,
               contentDescription = label,
-              tint = if (currentRoute == route) ElectricPurple else TextMuted,
+              tint = if (selected) EmeraldPrimary else TextSecondary,
               modifier = Modifier.size(26.dp)
             )
           },
           label = {
             Text(
               label,
-              fontWeight = if (currentRoute == route) FontWeight.SemiBold else FontWeight.Normal,
-              color = if (currentRoute == route) ElectricPurple else TextMuted,
-              maxLines = 1
+              fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+              color = if (selected) EmeraldPrimary else TextSecondary,
+              maxLines = 1,
+              softWrap = false,
+              overflow = TextOverflow.Ellipsis
             )
-          }
+          },
+          colors = NavigationRailItemDefaults.colors(
+            selectedIconColor = EmeraldPrimary,
+            selectedTextColor = EmeraldPrimary,
+            unselectedIconColor = TextSecondary,
+            unselectedTextColor = TextSecondary,
+            indicatorColor = EmeraldPrimary.copy(alpha = 0.14f)
+          )
         )
       }
     }
@@ -1394,66 +1632,136 @@ private fun PremiumNavRail(
 @Composable
 private fun PremiumDrawerContent(
   strings: AppStrings,
+  language: String,
+  onLanguageChanged: (String) -> Unit,
+  themeMode: ThemeMode,
+  onThemeModeChanged: (ThemeMode) -> Unit,
   navController: androidx.navigation.NavController,
   drawerState: DrawerState,
   onNavigate: (String) -> Unit
 ) {
   ModalDrawerSheet(
-    drawerContainerColor = GlassSurfaceStrong.copy(alpha = 0.97f),
-    modifier = Modifier
-      .fillMaxWidth(0.8f)
-      .border(
-        width = 1.dp,
-        brush = NavyGlassBorder,
-        shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp)
-      )
+    drawerContainerColor = CreamBackground,
+    drawerContentColor = TextPrimary,
+    modifier = Modifier.fillMaxWidth(0.86f)
   ) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
         .verticalScroll(rememberScrollState())
-        .padding(24.dp),
-      horizontalAlignment = Alignment.Start
+        .padding(20.dp),
+      horizontalAlignment = Alignment.Start,
+      verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-      // Header with gradient accent
+      // Emerald hero header
       Box(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(bottom = 20.dp)
-          .clip(RoundedCornerShape(16.dp))
-          .background(GlassGradient)
-          .border(1.dp, SubtleBorderGlow.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
-          .padding(16.dp)
+          .clip(RoundedCornerShape(24.dp))
+          .background(HeroEmeraldGradient)
+          .border(1.dp, GoldAccent.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+          .padding(18.dp)
       ) {
-        Column {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
           Text(
-            strings.navMore,
-            fontWeight = FontWeight.Bold,
+            strings.appName,
+            fontWeight = FontWeight.ExtraBold,
             style = MaterialTheme.typography.titleLarge,
-            color = TextPrimary
+            color = OnHeroText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
           )
-          Spacer(modifier = Modifier.height(4.dp))
           Text(
-            "Advanced controls & configuration",
+            strings.drawerSubtitle,
             style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary
+            color = OnHeroMuted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
           )
         }
       }
 
-      HorizontalDivider(color = SubtleBorderGlow.copy(alpha = 0.2f), modifier = Modifier.padding(vertical = 8.dp))
+      // Language switcher — applies instantly, identical shape in RTL/LTR
+      Text(
+        strings.languageLabel,
+        style = MaterialTheme.typography.labelLarge,
+        color = TextSecondary,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 6.dp)
+      )
+      LanguageSwitcher(
+        language = language,
+        onLanguageChanged = onLanguageChanged,
+        modifier = Modifier.fillMaxWidth().testTag("drawer_language_switcher")
+      )
 
-      // Navigation items
+      Text(
+        strings.themeModeTitle,
+        style = MaterialTheme.typography.labelLarge,
+        color = TextSecondary,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 6.dp)
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        listOf(
+          ThemeMode.LIGHT to strings.themeLightLabel,
+          ThemeMode.DARK to strings.themeDarkLabel,
+          ThemeMode.SYSTEM to strings.themeSystemLabel
+        ).forEach { (mode, label) ->
+          val selected = themeMode == mode
+          Box(
+            modifier = Modifier
+              .weight(1f)
+              .heightIn(min = 48.dp)
+              .clip(RoundedCornerShape(14.dp))
+              .background(if (selected) EmeraldPrimary else CardWhite)
+              .border(
+                1.dp,
+                if (selected) EmeraldPrimary else WarmBorder,
+                RoundedCornerShape(14.dp)
+              )
+              .clickable { onThemeModeChanged(mode) }
+              .padding(horizontal = 6.dp, vertical = 10.dp)
+              .testTag("drawer_theme_${mode.name}"),
+            contentAlignment = Alignment.Center
+          ) {
+            Text(
+              text = label,
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = if (selected) {
+                com.example.ui.theme.OnAccent
+              } else {
+                TextSecondary
+              },
+              maxLines = 1,
+              softWrap = false,
+              overflow = TextOverflow.Ellipsis
+            )
+          }
+        }
+      }
+
+      HorizontalDivider(color = WarmBorder, modifier = Modifier.padding(vertical = 6.dp))
+
       val drawerItems = listOf(
-        "Trading Center" to "trading_center",
-        "AI Quick Trading" to "quick_trading",
-        "AI Signal Trading" to "signal_trading",
-        "AI Micro Growth" to "micro_growth",
-        "Autonomous AI Engine" to "autonomous_engine",
-        "AI Market Intelligence" to "market_intelligence",
-        "Capital Protection" to "capital_protection",
-        "Profit Optimization" to "profit_optimization",
-        "AI Self-Learning" to "self_learning",
+        strings.navHome to "home",
+        strings.navMarkets to "markets",
+        strings.navTrade to "trade",
+        strings.navAiCenter to "agent",
+        strings.navPortfolio to "portfolio",
+        strings.tradingCenterLabel to "trading_center",
+        strings.quickTradingLabel to "quick_trading",
+        strings.signalTradingLabel to "signal_trading",
+        strings.microGrowthLabel to "micro_growth",
+        strings.autonomousEngineLabel to "autonomous_engine",
+        strings.marketIntelligenceLabel to "market_intelligence",
+        strings.capitalProtectionLabel to "capital_protection",
+        strings.profitOptimizationLabel to "profit_optimization",
+        strings.selfLearningLabel to "self_learning",
         strings.screenBinanceConnection to "binance",
         strings.screenAiAgentConfig to "ai_config",
         strings.screenCapitalManagement to "capital",
@@ -1467,38 +1775,35 @@ private fun PremiumDrawerContent(
         strings.screenStrategies to "strategies"
       )
 
-      drawerItems.forEachIndexed { index, (title, route) ->
-        Card(
+      drawerItems.forEach { (title, route) ->
+        Row(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(GlassSurfaceStrong.copy(alpha = 0.6f))
-            .border(
-              width = 0.5.dp,
-              color = SubtleBorderGlow.copy(alpha = 0.2f),
-              shape = RoundedCornerShape(12.dp)
-            )
-            .clickable { onNavigate(route) },
-          colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
-          elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+            .heightIn(min = 52.dp)
+            .shadow(elevation = 2.dp, shape = RoundedCornerShape(16.dp), clip = false)
+            .clip(RoundedCornerShape(16.dp))
+            .background(CardWhite)
+            .border(1.dp, WarmBorder, RoundedCornerShape(16.dp))
+            .clickable { onNavigate(route) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Text(
-              title,
-              fontWeight = FontWeight.Medium,
-              style = MaterialTheme.typography.bodyMedium,
-              color = TextPrimary
-            )
-          }
-        }
-        if (index < drawerItems.lastIndex) {
-          Spacer(modifier = Modifier.height(2.dp))
+          Text(
+            title,
+            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+          )
+          Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = TextMuted,
+            modifier = Modifier.size(20.dp)
+          )
         }
       }
     }
@@ -1507,50 +1812,60 @@ private fun PremiumDrawerContent(
 
 @Composable
 private fun TradingCenterMiniSwitcher(
+  strings: AppStrings,
   activeKey: String,
   onSelect: (String) -> Unit
 ) {
   val tabs = listOf(
-    Triple("trade", "Main", ElectricPurple),
-    Triple("quick_trading", "Quick", WarningAmber),
-    Triple("signal_trading", "Signals", ElectricBlue),
-    Triple("micro_growth", "Micro", ProfitEmerald)
+    "trade" to strings.mainTabLabel,
+    "quick_trading" to strings.quickTabLabel,
+    "signal_trading" to strings.signalsTabLabel,
+    "micro_growth" to strings.microTabLabel
   )
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .background(DeepBlack)
-      .padding(horizontal = 12.dp, vertical = 6.dp),
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
+      .background(CreamBackground)
+      .padding(horizontal = 16.dp, vertical = 8.dp)
+      .clip(RoundedCornerShape(20.dp))
+      .background(CreamInset)
+      .border(1.dp, WarmBorder, RoundedCornerShape(20.dp))
+      .padding(4.dp),
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
     verticalAlignment = Alignment.CenterVertically
   ) {
-    tabs.forEach { (route, label, accent) ->
+    tabs.forEach { (route, label) ->
       val selected = route == activeKey
       Box(
         modifier = Modifier
           .weight(1f)
-          .height(48.dp)
-          .clip(RoundedCornerShape(12.dp))
-          .background(if (selected) accent.copy(alpha = 0.22f) else DarkNavySurface)
+          .heightIn(min = 48.dp)
+          .clip(RoundedCornerShape(16.dp))
+          .background(
+            if (selected) EmeraldGradient
+            else Brush.linearGradient(listOf(androidx.compose.ui.graphics.Color.Transparent, androidx.compose.ui.graphics.Color.Transparent))
+          )
           .border(
             width = 1.dp,
-            color = if (selected) accent else SubtleBorderGlow.copy(alpha = 0.3f),
-            shape = RoundedCornerShape(12.dp)
+            color = if (selected) GoldAccent.copy(alpha = 0.55f) else androidx.compose.ui.graphics.Color.Transparent,
+            shape = RoundedCornerShape(16.dp)
           )
           .clickable { onSelect(route) }
+          .padding(horizontal = 8.dp, vertical = 10.dp)
           .testTag("trading_switcher_$route"),
         contentAlignment = Alignment.Center
       ) {
         Text(
           text = label,
           style = MaterialTheme.typography.labelMedium,
-          fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-          color = if (selected) TextPrimary else TextMuted,
+          fontWeight = FontWeight.Bold,
+          color = if (selected) OnHeroText else TextSecondary,
           maxLines = 1,
-          overflow = TextOverflow.Ellipsis
+          softWrap = false,
+          overflow = TextOverflow.Ellipsis,
+          textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
       }
     }
   }
 }
-

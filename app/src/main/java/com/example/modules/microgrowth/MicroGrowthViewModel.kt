@@ -2,7 +2,11 @@ package com.example.modules.microgrowth
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ui.notifications.TradeCloseSummary
 import com.example.ui.notifications.TradeNotificationDispatcher
+import com.example.ui.notifications.TradeNotificationKind
+import com.example.ui.notifications.TradeNotificationText
+import com.example.ui.notifications.TradeOpenSummary
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -100,35 +104,123 @@ class MicroGrowthViewModel(
 
   private fun dispatchUnacknowledgedNotifications(state: MicroGrowthStateDto) {
     val enabled = state.config.notificationsEnabled
-    val unacked = state.notifications.filter { !it.acknowledged && it.id !in dispatchedNotifIds }
+    // Oldest first so a buy is never announced after its close.
+    val unacked = state.notifications
+      .filter { !it.acknowledged && it.id !in dispatchedNotifIds }
+      .sortedBy { it.createdAtMs }
     if (unacked.isEmpty()) return
 
-    val newlySent = mutableListOf<String>()
-    for (n in unacked.take(6)) {
-      dispatchedNotifIds += n.id
-      newlySent += n.id
-      val highPriority = n.eventType in setOf(
-        "PROTECTION_FAILED",
-        "API_ERROR",
-        "DAILY_LOSS_LIMIT_REACHED",
-        "DAILY_TARGET_REACHED",
-        "SL_TRIGGERED",
-        "TP_TRIGGERED",
-        "BUY_CONFIRMED"
-      )
-      notificationDispatcher.postGenericNotification(
-        idKey = "mg_${n.id}",
-        title = n.title,
-        body = n.body,
-        notificationsEnabled = enabled,
-        highPriority = highPriority
-      )
-    }
-    if (newlySent.isNotEmpty()) {
-      viewModelScope.launch {
-        gateway.ackNotifications(newlySent)
+    val ackIds = mutableListOf<String>()
+    for (n in unacked.take(10)) {
+      // Consume the id only once posting settled; a missing OS permission
+      // must leave the event retryable on the next sync.
+      if (postMicroNotification(n, state, enabled)) {
+        dispatchedNotifIds += n.id
+        ackIds += n.id
       }
     }
+    if (ackIds.isNotEmpty()) {
+      viewModelScope.launch {
+        gateway.ackNotifications(ackIds)
+      }
+    }
+  }
+
+  /**
+   * Structured open/close posting for Micro Growth events, enriched from
+   * the active position / closed-trade record in the same state snapshot.
+   * Returns true when the event may be acknowledged upstream.
+   */
+  private fun postMicroNotification(
+    n: MicroGrowthNotificationDto,
+    state: MicroGrowthStateDto,
+    enabled: Boolean
+  ): Boolean {
+    if (!enabled) return true
+    // The open notification already shows verified SL/TP; a second
+    // "protection placed" alert would only add noise.
+    if (n.eventType == "PROTECTION_PLACED") return true
+    val eventKey = "micro|${n.id}"
+    val kind = TradeNotificationText.classify(n.eventType)
+    val posted = when (kind) {
+      TradeNotificationKind.OPEN -> {
+        val pos = state.activePosition?.takeIf { it.symbol.equals(n.symbol, true) }
+        val closed = state.closedTrades
+          .filter { it.symbol.equals(n.symbol, true) }
+          .maxByOrNull { it.closedAtMs }
+        notificationDispatcher.postOrderOpenedNotification(
+          TradeOpenSummary(
+            symbol = n.symbol,
+            positionSide = "LONG",
+            leverage = 1,
+            mode = "SPOT",
+            source = "MICRO",
+            entryPrice = pos?.entryPrice ?: closed?.entryPrice ?: 0.0,
+            quantity = pos?.quantity ?: closed?.quantity ?: 0.0,
+            stopLoss = pos?.stopLoss?.takeIf { it > 0.0 },
+            takeProfit = pos?.takeProfit?.takeIf { it > 0.0 },
+            orderId = pos?.buyOrderId?.takeIf { it.isNotBlank() }
+              ?: closed?.buyOrderId?.takeIf { it.isNotBlank() },
+            stopLossVerified = pos?.slVerified ?: false,
+            takeProfitVerified = pos?.tpVerified ?: false,
+            eventKey = eventKey,
+            openedAtMs = pos?.openedAtMs ?: n.createdAtMs,
+            destination = TradeNotificationDispatcher.DEST_MICRO
+          ),
+          notificationsEnabled = true
+        )
+      }
+      TradeNotificationKind.CLOSE -> {
+        val trade = state.closedTrades
+          .filter { it.symbol.equals(n.symbol, true) }
+          .maxByOrNull { it.closedAtMs }
+        val reason = when (n.eventType) {
+          "SL_TRIGGERED" -> "Stop Loss Triggered"
+          "TP_TRIGGERED" -> "Take Profit Triggered"
+          else -> trade?.exitReason?.takeIf { it.isNotBlank() } ?: "Position Closed"
+        }
+        val invested = trade?.investedUsdt?.takeIf { it > 0.0 } ?: 0.0
+        notificationDispatcher.postTradeClosedNotification(
+          TradeCloseSummary(
+            symbol = n.symbol,
+            positionSide = "LONG",
+            leverage = 1,
+            mode = "SPOT",
+            entryPrice = trade?.entryPrice ?: 0.0,
+            exitPrice = trade?.exitPrice ?: 0.0,
+            quantity = trade?.quantity ?: 0.0,
+            netPnlUsdt = trade?.netRealizedPnlUsdt ?: 0.0,
+            roePct = if (invested > 0.0) {
+              (trade?.netRealizedPnlUsdt ?: 0.0) / invested * 100.0
+            } else 0.0,
+            totalFeesUsdt = trade?.tradingFeesUsdt ?: 0.0,
+            durationMs = trade?.durationMs ?: 0L,
+            closingReason = reason,
+            eventKey = eventKey,
+            orderId = trade?.sellOrderId?.takeIf { it.isNotBlank() },
+            openedAtMs = trade?.openedAtMs ?: 0L,
+            closedAtMs = trade?.closedAtMs ?: n.createdAtMs,
+            destination = TradeNotificationDispatcher.DEST_MICRO
+          ),
+          notificationsEnabled = true
+        )
+      }
+      else -> notificationDispatcher.postGenericNotification(
+        idKey = eventKey,
+        title = n.title,
+        body = n.body,
+        notificationsEnabled = true,
+        highPriority = n.eventType in setOf(
+          "PROTECTION_FAILED", "API_ERROR",
+          "DAILY_LOSS_LIMIT_REACHED", "DAILY_TARGET_REACHED"
+        ),
+        kind = kind,
+        destination = TradeNotificationDispatcher.DEST_MICRO,
+        symbol = n.symbol
+      )
+    }
+    if (posted) return true
+    return notificationDispatcher.isEventSeen(listOf(eventKey, "gen|$eventKey"))
   }
 
   fun scanNow(allowAutoTrade: Boolean = false) {
@@ -215,7 +307,8 @@ class MicroGrowthViewModel(
               title = "Micro Growth • Opportunity Detected (${best.symbol})",
               body = "1H+15M bullish • Exp NET +$${"%.4f".format(best.expectedNetProfitUsdt)} • NET R:R ${"%.2f".format(best.netRewardRisk)}:1",
               notificationsEnabled = cfg.notificationsEnabled,
-              highPriority = true
+              highPriority = true,
+              destination = TradeNotificationDispatcher.DEST_MICRO
             )
           }
 
@@ -231,11 +324,12 @@ class MicroGrowthViewModel(
           )
         }
         notificationDispatcher.postGenericNotification(
-          idKey = "mg_scan_err_${System.currentTimeMillis() / 60_000L}",
+          idKey = "mg_scan_err_${MicroGrowthAnalysisEngine.utcDayKey(System.currentTimeMillis())}_${(e.message ?: "scan").hashCode()}",
           title = "Micro Growth • Scanner Error",
           body = e.message ?: "Market scan failed.",
           notificationsEnabled = _uiState.value.state.config.notificationsEnabled,
-          highPriority = false
+          highPriority = false,
+          destination = TradeNotificationDispatcher.DEST_MICRO
         )
       }
     }
@@ -260,13 +354,6 @@ class MicroGrowthViewModel(
     viewModelScope.launch {
       _uiState.update { it.copy(isExecutingOrder = true, bannerMessage = null) }
       val cid = "NMMG_${System.currentTimeMillis().toString(36)}"
-      notificationDispatcher.postGenericNotification(
-        idKey = "mg_sub_$cid",
-        title = "Micro Growth • Submitting Spot BUY (${candidate.symbol})",
-        body = "$sourceLabel • Qty ${candidate.quantity} • Est $${"%.2f".format(candidate.investedUsdt)} USDT",
-        notificationsEnabled = curr.state.config.notificationsEnabled,
-        highPriority = true
-      )
 
       val req = OpenMicroGrowthRequest(
         symbol = candidate.symbol,
@@ -299,7 +386,8 @@ class MicroGrowthViewModel(
           title = "Micro Growth • Order Error (${candidate.symbol})",
           body = errMsg,
           notificationsEnabled = curr.state.config.notificationsEnabled,
-          highPriority = true
+          highPriority = true,
+          destination = TradeNotificationDispatcher.DEST_MICRO
         )
         syncAccountAndState(silent = true)
       }
@@ -329,11 +417,12 @@ class MicroGrowthViewModel(
         val errMsg = res.exceptionOrNull()?.message ?: "Failed to close position."
         _uiState.update { it.copy(isClosingPosition = false, bannerMessage = errMsg) }
         notificationDispatcher.postGenericNotification(
-          idKey = "mg_close_err_${System.currentTimeMillis()}",
+          idKey = "mg_close_err_${pos.id}_${errMsg.hashCode()}",
           title = "Micro Growth • Close Error (${pos.symbol})",
           body = errMsg,
           notificationsEnabled = _uiState.value.state.config.notificationsEnabled,
-          highPriority = true
+          highPriority = true,
+          destination = TradeNotificationDispatcher.DEST_MICRO
         )
       }
     }

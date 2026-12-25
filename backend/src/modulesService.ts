@@ -1,4 +1,5 @@
 import { BinanceFuturesClient } from "./binanceClient";
+import { autoCloseRetryDelayMs, MAX_AUTO_CLOSE_ATTEMPTS, resolveClientOrderId } from "./criticalSafety";
 import { FreePlanStorageVault } from "./storageVault";
 import {
   BinanceEnvironment,
@@ -14,6 +15,44 @@ import {
 } from "./types";
 
 const DAY_MS = 86_400_000;
+// Bounded automatic overdue-close retries per position (manual close bypasses).
+const autoCloseRetryState = new Map<string, { attempts: number; nextRetryAtMs: number }>();
+
+/** Smallest Quick Default Amount a user may configure (small-balance support). */
+export const MIN_CONFIGURABLE_QUICK_AMOUNT_USDT = 1.0;
+/** A sub-minimum amount is only raised to the exchange minimum up to this notional. */
+export const SMALL_ACCOUNT_QUICK_BUMP_MAX_NOTIONAL_USDT = 10.0;
+
+/**
+ * Resolve the effective Quick order notional. Amounts below the symbol's
+ * step-aligned minimum notional (e.g. $4.50 configured on a $4.55 balance)
+ * are raised to exactly that minimum instead of being rejected, as long as
+ * the minimum itself is genuinely small. Margin+fees and max-trade checks
+ * are enforced by the caller on the returned value.
+ */
+export function resolveQuickEffectiveNotionalUsdt(
+  amountUsdt: number,
+  filters: { minNotional: number; minQty: number; stepSize: number },
+  markPrice: number
+): number {
+  if (!Number.isFinite(amountUsdt) || amountUsdt < MIN_CONFIGURABLE_QUICK_AMOUNT_USDT) {
+    throw new Error(`Trade amount must be at least $${MIN_CONFIGURABLE_QUICK_AMOUNT_USDT.toFixed(2)} USDT.`);
+  }
+  if (!(markPrice > 0) || !Number.isFinite(markPrice)) {
+    throw new Error("Could not fetch live Binance mark price.");
+  }
+  const minNotional = Math.max(1.0, Number.isFinite(filters.minNotional) ? filters.minNotional : 5.0);
+  const rawMinQty = Math.max(Math.max(0, filters.minQty || 0), minNotional / markPrice);
+  const step = filters.stepSize > 0 ? filters.stepSize : 0;
+  const stepAlignedMinQty = step > 0 ? Math.ceil((rawMinQty - 1e-12) / step) * step : rawMinQty;
+  const effectiveMinNotional = Math.max(minNotional, stepAlignedMinQty * markPrice);
+  if (amountUsdt < effectiveMinNotional && effectiveMinNotional > SMALL_ACCOUNT_QUICK_BUMP_MAX_NOTIONAL_USDT) {
+    throw new Error(
+      `Order notional $${amountUsdt.toFixed(2)} is below Binance MIN_NOTIONAL ($${effectiveMinNotional.toFixed(2)}) for this symbol, which is too large to auto-raise for a small balance.`
+    );
+  }
+  return Math.max(amountUsdt, effectiveMinNotional);
+}
 
 export interface RealModulesAccountSummary {
   connected: boolean;
@@ -135,6 +174,18 @@ function pushNotification(
   title: string,
   body: string
 ): StoredModuleNotification[] {
+  // One unacknowledged notification per module/event/symbol/direction/title:
+  // a scanner retrying the same failing order must not stack identical
+  // error notifications with fresh ids every cycle.
+  const duplicate = state.notifications.some(
+    (x) =>
+      !x.acknowledged &&
+      x.eventType === eventType &&
+      x.symbol === symbol &&
+      x.direction === direction &&
+      x.title === title
+  );
+  if (duplicate) return state.notifications;
   const n: StoredModuleNotification = {
     id: makeId("mnotif"),
     module: state.module,
@@ -376,7 +427,7 @@ export async function openQuickLivePosition(
 ): Promise<{ position: StoredModulePosition; state: StoredModuleState }> {
   const symbol = input.symbol.trim().toUpperCase();
   if (!/^[A-Z0-9]{5,20}$/.test(symbol)) throw new Error("Invalid Binance trading pair symbol.");
-  const durationMinutes = input.durationMinutes === 2 || input.durationMinutes === 5 ? input.durationMinutes : 1;
+  const durationMinutes = [1, 2, 5, 15, 30].includes(input.durationMinutes) ? input.durationMinutes : 5;
   const side: "LONG" | "SHORT" = input.direction === "DOWN" ? "SHORT" : "LONG";
   const binanceSide: "BUY" | "SELL" = side === "LONG" ? "BUY" : "SELL";
 
@@ -391,27 +442,33 @@ export async function openQuickLivePosition(
   }
 
   const amountUsdt = Number(input.amountUsdt || 0);
-  if (!Number.isFinite(amountUsdt) || amountUsdt <= 0) throw new Error("Trade amount must be greater than $0.");
+  if (!Number.isFinite(amountUsdt) || amountUsdt < MIN_CONFIGURABLE_QUICK_AMOUNT_USDT) {
+    throw new Error(`Trade amount must be at least $${MIN_CONFIGURABLE_QUICK_AMOUNT_USDT.toFixed(2)} USDT.`);
+  }
   if (amountUsdt > state.riskConfig.maxTradeAmountUsdt) {
     throw new Error(`Amount $${amountUsdt.toFixed(2)} exceeds Quick Trading max trade limit ($${state.riskConfig.maxTradeAmountUsdt.toFixed(2)}).`);
   }
 
   const { creds, account } = await requireLiveMainnetFuturesCreds(uid, vault, client);
   const leverage = Math.min(20, Math.max(1, Math.round(input.leverage ?? state.riskConfig.leverage ?? 1)));
-  const requiredMargin = amountUsdt / leverage;
-  if (requiredMargin > account.availableBalance) {
-    throw new Error(
-      `Insufficient real Binance USDT available margin ($${account.availableBalance.toFixed(2)} free, need $${requiredMargin.toFixed(2)} for $${amountUsdt.toFixed(2)} notional at ${leverage}x).`
-    );
-  }
-
   const filters = await client.getFuturesSymbolFilters(symbol, "MAINNET");
-  if (amountUsdt < filters.minNotional) {
-    throw new Error(`Order notional $${amountUsdt.toFixed(2)} is below Binance MIN_NOTIONAL ($${filters.minNotional}) for ${symbol}.`);
-  }
   const markPrice = await client.getFuturesMarkPrice(symbol, "MAINNET");
   if (!(markPrice > 0)) throw new Error(`Could not fetch live Binance mark price for ${symbol}.`);
-  const qty = amountUsdt / markPrice;
+  // Small-balance support: raise a sub-minimum configured amount (e.g. $4.50)
+  // to the symbol minimum notional (~$5) instead of rejecting it.
+  const effectiveNotionalUsdt = resolveQuickEffectiveNotionalUsdt(amountUsdt, filters, markPrice);
+  if (effectiveNotionalUsdt > state.riskConfig.maxTradeAmountUsdt) {
+    throw new Error(
+      `Effective order notional $${effectiveNotionalUsdt.toFixed(2)} (Binance minimum) exceeds Quick Trading max trade limit ($${state.riskConfig.maxTradeAmountUsdt.toFixed(2)}).`
+    );
+  }
+  const requiredMarginAndFees = effectiveNotionalUsdt / leverage + effectiveNotionalUsdt * 0.001;
+  if (requiredMarginAndFees > account.availableBalance) {
+    throw new Error(
+      `Insufficient real Binance USDT available margin ($${account.availableBalance.toFixed(2)} free, need $${requiredMarginAndFees.toFixed(2)} margin+fees for $${effectiveNotionalUsdt.toFixed(2)} notional at ${leverage}x).`
+    );
+  }
+  const qty = effectiveNotionalUsdt / markPrice;
 
   // Guard against conflicting existing open position on same symbol in Quick module
   const clientOrderId = (input.clientOrderId || makeClientOrderId("QUICK", "O")).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
@@ -516,7 +573,7 @@ export async function openQuickLivePosition(
         symbol,
         side,
         markPrice,
-        amountUsdt,
+        effectiveNotionalUsdt,
         "FAILED",
         `AI Quick Trading • ${side} ${symbol} Rejected`,
         `Order failed: ${errMsg}`
@@ -538,14 +595,16 @@ async function closeModulePositionInternal(
 ): Promise<{ closedTrade: StoredModuleClosedTrade; state: StoredModuleState }> {
   const { creds } = await requireLiveMainnetFuturesCreds(uid, vault, client);
   const closeSide: "BUY" | "SELL" = pos.side === "LONG" ? "SELL" : "BUY";
-  const clientOrderId = makeClientOrderId(module, "C");
+  const clientOrderId = resolveClientOrderId(null, `close-${pos.id}-${pos.quantity}`, module === "QUICK" ? "NMQC" : "NMSC");
   let state = await vault.getModuleState(uid, module);
 
   let closeOrderId = "";
   let exitPrice = pos.lastMarkPrice || pos.entryPrice;
 
   // First check live Binance position risk to avoid sending redundant close order if already flat
-  const liveRisk = await client.getFuturesPositionRisk(creds.apiKey, creds.apiSecret, "MAINNET", pos.symbol).catch(() => []);
+  // Never fabricate EXCHANGE_CLOSED on lookup failure: the real position may
+  // still be open. Propagate so the caller retries/alerts instead.
+  const liveRisk = await client.getFuturesPositionRisk(creds.apiKey, creds.apiSecret, "MAINNET", pos.symbol);
   const matchingLive = liveRisk.find((p) => {
     const amt = Math.abs(p.positionAmt);
     if (amt <= 0) return false;
@@ -553,6 +612,12 @@ async function closeModulePositionInternal(
   });
 
   if (matchingLive && Math.abs(matchingLive.positionAmt) > 0) {
+    // Cancel known brackets first so they cannot conflict with the exit.
+    for (const bracketId of [pos.stopLossOrderId, pos.takeProfitOrderId]) {
+      if (bracketId) {
+        await client.cancelFuturesOrder(creds.apiKey, creds.apiSecret, "MAINNET", pos.symbol, bracketId).catch(() => undefined);
+      }
+    }
     const closeQty = Math.min(pos.quantity, Math.abs(matchingLive.positionAmt));
     const closeRes = await client.placeFuturesOrder(creds.apiKey, creds.apiSecret, "MAINNET", {
       symbol: pos.symbol,
@@ -563,6 +628,7 @@ async function closeModulePositionInternal(
       positionSide: pos.side,
       skipBalanceCheck: true,
       newClientOrderId: clientOrderId,
+      verifyFlatAfterClose: true,
     });
     closeOrderId = closeRes.orderId;
     exitPrice = closeRes.avgFillPrice > 0 ? closeRes.avgFillPrice : closeRes.price > 0 ? closeRes.price : matchingLive.markPrice || exitPrice;
@@ -716,6 +782,7 @@ export async function openSignalLivePosition(
       marginType: state.riskConfig.marginType || "ISOLATED",
       noLeverageMode: leverage === 1,
       newClientOrderId: clientOrderId,
+      requireStopLoss: true,
     });
 
     const verifiedStatus = classifyOrderStatus(order.status, order.executedQty, order.origQty);
@@ -841,7 +908,10 @@ export async function syncModuleWithBinance(
   for (const pos of positionsSnapshot) {
     // Auto-close overdue Quick Trading position
     if (module === "QUICK" && pos.expiresAtMs && now >= pos.expiresAtMs) {
-      try {
+      const retry = autoCloseRetryState.get(pos.id);
+      if (retry && (retry.attempts >= MAX_AUTO_CLOSE_ATTEMPTS || now < retry.nextRetryAtMs)) {
+        // Bounded auto-retry exhausted/not due; manual close remains available.
+      } else try {
         const res = await closeModulePositionInternal(
           uid,
           "QUICK",
@@ -852,9 +922,15 @@ export async function syncModuleWithBinance(
           "EXPIRED_CLOSED"
         );
         state = res.state;
+        autoCloseRetryState.delete(pos.id);
         continue;
       } catch {
-        // Retry on next sync tick
+        const attempts = (retry?.attempts || 0) + 1;
+        const delayMs = autoCloseRetryDelayMs(attempts);
+        autoCloseRetryState.set(pos.id, {
+          attempts,
+          nextRetryAtMs: delayMs === null ? Number.MAX_SAFE_INTEGER : now + delayMs,
+        });
       }
     }
 
@@ -893,7 +969,10 @@ export async function syncModuleWithBinance(
       const exitPx = closingFill?.price || pos.lastMarkPrice || pos.entryPrice;
       const feeInfo = extractExactOrderFeesAndPnl(trades, pos.openOrderId, closeOrderId, pos.notionalUsdt);
 
-      let exitReason = "Exchange Position Closed";
+      let exitReason =
+        pos.expiresAtMs && now >= pos.expiresAtMs
+          ? `Timer Expired (${pos.durationMinutes || 1}m)`
+          : "Exchange Position Closed";
       let eventType: StoredModuleNotification["eventType"] = "POSITION_CLOSED";
       if (pos.takeProfit > 0 && ((pos.side === "LONG" && exitPx >= pos.takeProfit * 0.997) || (pos.side === "SHORT" && exitPx <= pos.takeProfit * 1.003))) {
         exitReason = "Take Profit Triggered";
@@ -944,8 +1023,8 @@ export async function updateModuleRiskConfig(
 ): Promise<StoredModuleState> {
   const state = await vault.getModuleState(uid, module);
   const nextRisk: ModuleRiskConfig = {
-    maxTradeAmountUsdt: Math.max(5, Number(patch.maxTradeAmountUsdt ?? state.riskConfig.maxTradeAmountUsdt)),
-    maxDailyLossUsdt: Math.max(5, Number(patch.maxDailyLossUsdt ?? state.riskConfig.maxDailyLossUsdt)),
+    maxTradeAmountUsdt: Math.max(MIN_CONFIGURABLE_QUICK_AMOUNT_USDT, Number(patch.maxTradeAmountUsdt ?? state.riskConfig.maxTradeAmountUsdt)),
+    maxDailyLossUsdt: Math.max(MIN_CONFIGURABLE_QUICK_AMOUNT_USDT, Number(patch.maxDailyLossUsdt ?? state.riskConfig.maxDailyLossUsdt)),
     leverage: Math.min(20, Math.max(1, Math.round(Number(patch.leverage ?? state.riskConfig.leverage)))),
     marginType: patch.marginType === "CROSSED" ? "CROSSED" : "ISOLATED",
     maxOpenPositions: module === "QUICK" ? 1 : Math.min(10, Math.max(1, Math.round(Number(patch.maxOpenPositions ?? state.riskConfig.maxOpenPositions)))),

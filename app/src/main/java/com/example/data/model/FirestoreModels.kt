@@ -13,7 +13,7 @@ data class UserProfile(
   val userId: String = "",
   val displayName: String = "Trader",
   val email: String = "",
-  val language: String = "en",
+  val language: String = "ar",
   val backendBaseUrl: String = "",
   val liveModeUnlocked: Boolean = false,
   @ServerTimestamp val createdAt: Timestamp? = null,

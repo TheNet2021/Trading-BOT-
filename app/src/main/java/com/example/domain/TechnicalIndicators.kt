@@ -361,8 +361,11 @@ object TechnicalIndicators {
     val priorSupport = priorLookback.minOfOrNull { it.low } ?: last
     val priorResistance = priorLookback.maxOfOrNull { it.high } ?: last
 
-    val recentVol = candles.lastOrNull()?.volume ?: 0.0
-    val avgVol = candles.takeLast(20).map { it.volume }.average().takeIf { it > 0 } ?: 1.0
+    // Last candle is still forming (volume ~0 at minute start, esp. Demo):
+    // compare the last COMPLETED candle with the prior completed average.
+    val completed = if (candles.size > 1) candles.dropLast(1) else candles
+    val recentVol = completed.lastOrNull()?.volume ?: 0.0
+    val avgVol = completed.takeLast(20).map { it.volume }.average().takeIf { it > 0 } ?: 1.0
     val volRatio = recentVol / avgVol
     val prevClose = if (candles.size >= 2) candles[candles.size - 2].close else last
 

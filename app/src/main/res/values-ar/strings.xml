@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Arabic mirror of values/strings.xml (see note there). -->
+<resources>
+    <string name="app_name">NEMOTRADE AI</string>
+    <string name="tagline">رفيقك الذكي في التداول</string>
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_markets">الأسواق</string>
+    <string name="nav_trade">التداول</string>
+    <string name="nav_ai_center">مركز AI</string>
+    <string name="nav_portfolio">المحفظة</string>
+    <string name="nav_more">المزيد</string>
+    <string name="language_label">لغة الواجهة</string>
+    <string name="start_ai">تشغيل الوكيل</string>
+    <string name="stop_ai">إيقاف الوكيل</string>
+    <string name="emergency_stop">إيقاف طوارئ</string>
+    <string name="allocated_capital">رأس المال المخصص</string>
+    <string name="daily_pnl">أرباح/خسائر اليوم</string>
+    <string name="total_pnl">صافي الربح المحقق</string>
+    <string name="open_positions">الصفقات المفتوحة</string>
+    <string name="sign_in_google">تسجيل الدخول عبر Google</string>
+    <string name="sign_out">قفل / تسجيل الخروج</string>
+    <string name="screen_dashboard">لوحة القيادة الذكية</string>
+    <string name="screen_settings">الإعدادات والتحكم</string>
+    <string name="screen_notifications">مركز التنبيهات</string>
+    <string name="no_data_yet">لا توجد بيانات بعد</string>
+</resources>

@@ -1,7 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.MyApplication" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#05070E</item>
-        <item name="android:colorBackground">#05070E</item>
+    <!-- Light cream window so cold start / splash never flashes dark navy.
+         Status/navigation bar icons are dark (light bars) to match. -->
+    <style name="Theme.MyApplication" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/cream_background</item>
+        <item name="android:colorBackground">@color/cream_background</item>
+        <item name="android:statusBarColor">@color/cream_background</item>
+        <item name="android:navigationBarColor">@color/cream_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:colorPrimary">@color/emerald_primary</item>
+        <item name="android:colorAccent">@color/gold_accent</item>
     </style>
 </resources>

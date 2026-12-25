@@ -1,3 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Main UI strings (English). The in-app language switcher is driven by
+  AppStrings/stringsFor() so it applies instantly without an Activity
+  recreate; these resources mirror the primary labels for the system
+  (launcher, accessibility, future stringResource migration).
+  Arabic mirror: values-ar/strings.xml
+-->
 <resources>
     <string name="app_name">NEMOTRADE AI</string>
+    <string name="tagline">Your smart trading companion</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_markets">Markets</string>
+    <string name="nav_trade">Trade</string>
+    <string name="nav_ai_center">AI Center</string>
+    <string name="nav_portfolio">Portfolio</string>
+    <string name="nav_more">More</string>
+    <string name="language_label">Interface Language</string>
+    <string name="start_ai">Start AI</string>
+    <string name="stop_ai">Stop AI</string>
+    <string name="emergency_stop">Emergency Stop</string>
+    <string name="allocated_capital">Allocated Capital</string>
+    <string name="daily_pnl">Daily PnL</string>
+    <string name="total_pnl">Realized PnL</string>
+    <string name="open_positions">Open Positions</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_out">Lock / Sign Out</string>
+    <string name="screen_dashboard">Smart Dashboard</string>
+    <string name="screen_settings">Settings &amp; Control</string>
+    <string name="screen_notifications">Notifications</string>
+    <string name="no_data_yet">No data yet</string>
 </resources>

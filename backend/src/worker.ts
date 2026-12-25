@@ -26,6 +26,7 @@ import {
   GeminiUpstreamError,
   StrategyRulePromptDto,
 } from "./geminiAgent";
+import { isUidAllowedWhenAllowlistConfigured, resolveClientOrderId } from "./criticalSafety";
 import { IsolateRateLimiter, linkAbortSignals, mapWithConcurrency } from "./rateLimit";
 import { DeterministicRiskEngine } from "./riskEngine";
 import { FreePlanStorageVault } from "./storageVault";
@@ -206,6 +207,9 @@ async function authenticateRequest(request: Request, env: WorkerEnv): Promise<{ 
 
   const projectId = (env.FIREBASE_PROJECT_ID || "gen-lang-client-0530048392").trim();
   const verified = await verifyFirebaseIdToken(bearerToken, projectId);
+  if (!isUidAllowedWhenAllowlistConfigured(verified.uid, env)) {
+    throw new Error("This Firebase account is not on the worker owner allowlist (OWNER_UID/ALLOWED_UIDS).");
+  }
 
   if (env.ENFORCE_APP_CHECK === "true") {
     const appCheckToken = (request.headers.get("X-Firebase-AppCheck") || "").trim();
@@ -609,6 +613,17 @@ export async function runScheduledUserCycle(
   const creds = await vault.getCredentials(uid);
   const now = Date.now();
   const mode = config.tradingMode || runtime.activeMode || "PAPER";
+  // Daily loss gate must use actually-closed trades, not a stale counter (C7).
+  runtime.dailyPnlUsdt = await vault.getDailyPnlUsdt(uid, now);
+  // Autonomous LIVE requires durable state; ephemeral memory can lose
+  // position/engine state on isolate recycle while real positions are open.
+  if (mode === "LIVE" && runtime.status === "RUNNING" && !env.NEMOTRADE_KV) {
+    runtime.lastActionSummary =
+      "Autonomous LIVE refused: bind NEMOTRADE_KV for durable engine state before live trading.";
+    runtime.lastCycleTimestampMs = now;
+    await vault.saveEngineRuntime(runtime);
+    return;
+  }
 
   // --- PASS 1: KEEP TRACKING (Real TESTNET/LIVE positions + closure detection + SL/TP guard) ---
   if (config.keepTrackingEnabled && creds && mode !== "PAPER" && creds.environment === (mode === "LIVE" ? "MAINNET" : "TESTNET")) {
@@ -1289,6 +1304,21 @@ export async function runScheduledUserCycle(
       const orderSide: "BUY" | "SELL" = posSide === "SHORT" ? "SELL" : "BUY";
 
       if (mode !== "PAPER" && creds) {
+        const cronClientOrderId = resolveClientOrderId(
+          undefined,
+          `cron:${uid}:${cand.symbol}:${posSide}:${Math.floor(now / 60_000)}`,
+          "NMCR"
+        );
+        const reservation = await vault.acquireExposureReservation(
+          uid,
+          cronClientOrderId,
+          candValidation.computedOrderNotionalUsdt
+        );
+        if (!reservation.approved) {
+          cand.status = "REJECTED_RISK";
+          cand.rejectionReason = reservation.reason;
+          continue;
+        }
         try {
           const placed = await binanceClient.placeFuturesOrder(creds.apiKey, creds.apiSecret, creds.environment, {
             symbol: cand.symbol,
@@ -1301,7 +1331,10 @@ export async function runScheduledUserCycle(
             noLeverageMode: cronNoLeverage,
             marginType: config.futuresMarginType,
             positionSide: posSide,
+            newClientOrderId: cronClientOrderId,
+            requireStopLoss: true,
           });
+          await vault.releaseExposureReservation(uid, cronClientOrderId);
           await vault.saveDiagnosticExecutionState({
             userId: uid,
             orderExecutionReady: placed.executedQty > 0,
@@ -1352,11 +1385,25 @@ export async function runScheduledUserCycle(
             body: `Rank #${cand.rank} | Fill ${(placed.avgFillPrice || cand.entryPrice).toFixed(4)} | Qty ${placed.executedQty} | SL=${placed.stopLossVerified ? "YES" : "NO"} TP=${placed.takeProfitVerified ? "YES" : "NO"}`,
             symbol: cand.symbol,
             createdAtMs: now,
+            tradeOpen: {
+              symbol: cand.symbol,
+              positionSide: posSide,
+              leverage: candValidation.effectiveLeverage,
+              mode,
+              entryPrice: placed.avgFillPrice || cand.entryPrice,
+              quantity: placed.executedQty,
+              stopLoss: cand.stopLoss,
+              takeProfit: cand.takeProfit,
+              orderId: placed.orderId,
+              stopLossVerified: Boolean(placed.stopLossVerified),
+              takeProfitVerified: Boolean(placed.takeProfitVerified),
+            },
           });
           cand.status = "EXECUTED";
           executedCandidate = cand;
           break;
         } catch (execErr) {
+          await vault.releaseExposureReservation(uid, cronClientOrderId).catch(() => undefined);
           const info = extractBinanceErrorDetails(execErr);
           if (info.wafBlocked || info.geoRestricted || info.binanceCode === -2015 || info.responseStatus === 401 || info.responseStatus === 403) {
             throw execErr;
@@ -1420,6 +1467,7 @@ export async function runScheduledUserCycle(
 
 export default {
   async fetch(request: Request, env: WorkerEnv, _ctx: ExecutionContextLike): Promise<Response> {
+    binanceClient.setGlobalExposureLimitsFromEnv(env);
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const method = request.method.toUpperCase();
@@ -1834,15 +1882,15 @@ export default {
             {
               key: "CLOUDFLARE_CONNECTED",
               label: "CLOUDFLARE_CONNECTED",
-              ok: true,
-              status: "PASS",
+              ok: Boolean(env.NEMOTRADE_KV),
+              status: env.NEMOTRADE_KV ? "PASS" : "WARN",
               component: "CLOUDFLARE_WORKER",
               httpStatus: 200,
               binanceCode: null,
               message: `Worker OK • PoP ${colo} • Auth=${uid === "worker_owner" ? "WORKER_TOKEN" : "FIREBASE"} • KV=${env.NEMOTRADE_KV ? "Bound" : "Ephemeral"} • ${diagLatencyMs}ms`,
               recommendedAction: env.NEMOTRADE_KV
                 ? "Ready"
-                : "Ready (bind NEMOTRADE_KV namespace optionally for cron Keep Tracking durability).",
+                : "NEMOTRADE_KV is NOT bound (KV=Ephemeral): Worker state is temporary and Autonomous LIVE trading is refused. Bind a KV namespace named NEMOTRADE_KV in Cloudflare Dashboard > Workers & Pages > trading-bot > Settings > Bindings. This does not mean Workers Builds succeeded.",
             },
             {
               key: "BINANCE_AUTHENTICATED",
@@ -2005,6 +2053,7 @@ export default {
             aiProvidersHealthyCount: gatewayReadiness.healthyCount,
             aiTelemetry,
             lastCycleSummary: engineRuntime.lastActionSummary,
+            kvBound: Boolean(env.NEMOTRADE_KV),
             overallReady: !nonAiCriticalFail && aiGatewayReady,
             summary: `${checks.filter((c) => c.status === "PASS").length}/10 checks passed`,
             checks,
@@ -2322,6 +2371,10 @@ export default {
             marginType,
             reduceOnly,
             positionSide,
+            // Only a caller-declared full-close intent verifies flat;
+            // partial reduce-only closes must not trip this check.
+            verifyFlatAfterClose: reduceOnly && body.verifyFlatAfterClose === true,
+            newClientOrderId: typeof body.clientOrderId === "string" ? body.clientOrderId : undefined,
           });
 
           const resolvedPosSide: "LONG" | "SHORT" =
@@ -2484,6 +2537,7 @@ export default {
             price,
             stopPrice,
             timeInForce,
+            newClientOrderId: typeof body.clientOrderId === "string" ? body.clientOrderId : undefined,
           });
           await vault.saveDiagnosticExecutionState({
             userId: uid,
@@ -4504,6 +4558,7 @@ export default {
   async scheduled(_event: ScheduledEventLike, env: WorkerEnv, ctx: ExecutionContextLike): Promise<void> {
     const vault = new FreePlanStorageVault(env);
     const binanceClient = new BinanceFuturesClient();
+    binanceClient.setGlobalExposureLimitsFromEnv(env);
     ctx.waitUntil(
       (async () => {
         const users = await vault.listRegisteredUsers();

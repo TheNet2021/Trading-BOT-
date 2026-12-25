@@ -1,6 +1,9 @@
 package com.example.modules.microgrowth
 
+import com.example.data.remote.DirectTradingHalt
+import com.example.data.remote.OrderSafetyPolicy
 import com.example.domain.CandleBar
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -142,6 +145,8 @@ class DirectBinanceSpotClient {
           if (resp.code == 451 || resp.code == 403 || resp.code >= 500) continue
           throw lastErr!!
         }
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
         lastErr = e
       }
@@ -157,6 +162,10 @@ class DirectBinanceSpotClient {
     params: LinkedHashMap<String, String> = linkedMapOf()
   ): String = withContext(Dispatchers.IO) {
     syncServerTimeIfNeeded()
+    // C2: cross-host retry only when the request cannot duplicate an order
+    // (GET/DELETE, or an order POST carrying a client order id).
+    val safeToRetry = OrderSafetyPolicy.isSafeToRetryAcrossHosts(method, path, params)
+    val effectiveHosts = if (safeToRetry) SPOT_HOSTS else SPOT_HOSTS.take(1)
     var lastErr: Exception? = null
     for (attempt in 0..1) {
       val qs = buildString {
@@ -170,7 +179,7 @@ class DirectBinanceSpotClient {
       val signature = hmacSha256Hex(apiSecret, qs)
       val signedQuery = "$qs&signature=$signature"
       var retryTimeSync = false
-      for (host in SPOT_HOSTS) {
+      for (host in effectiveHosts) {
         try {
           val url = "$host$path?$signedQuery"
           val builder = Request.Builder().url(url).header("X-MBX-APIKEY", apiKey)
@@ -190,15 +199,18 @@ class DirectBinanceSpotClient {
               retryTimeSync = true
             } else {
               lastErr = IllegalStateException("Binance Spot error ($code / HTTP ${resp.code}): $msg")
-              if (resp.code == 451 || resp.code == 403 || resp.code >= 500) {
-                // failover host
+              if (safeToRetry && (resp.code == 451 || resp.code == 403 || resp.code >= 500)) {
+                // failover host (same clientOrderId, deduplicated by Binance)
               } else {
                 throw lastErr!!
               }
             }
           }
+        } catch (e: CancellationException) {
+          throw e
         } catch (e: Exception) {
           lastErr = e
+          if (!safeToRetry) throw e
           if (e.message?.contains("Binance Spot error (-") == true && !e.message.orEmpty().contains("HTTP 451") && !e.message.orEmpty().contains("HTTP 403")) {
             throw e
           }
@@ -355,12 +367,16 @@ class DirectBinanceSpotClient {
     quantity: String,
     clientOrderId: String
   ): SpotOrderResultData {
+    if (side.equals("BUY", ignoreCase = true)) {
+      DirectTradingHalt.checkEntryAllowed("MAINNET")
+    }
     val params = linkedMapOf(
       "symbol" to symbol.uppercase(),
       "side" to side.uppercase(),
       "type" to "MARKET",
       "quantity" to quantity,
-      "newClientOrderId" to clientOrderId.take(32)
+      // C2: mandatory idempotency key, identical across hosts/retries.
+      "newClientOrderId" to OrderSafetyPolicy.resolveClientOrderId(clientOrderId, null, "NMMG")
     )
     return parseOrderResult(JSONObject(signedRequest("/api/v3/order", "POST", apiKey, apiSecret, params)))
   }
@@ -371,7 +387,8 @@ class DirectBinanceSpotClient {
     symbol: String,
     quantity: String,
     stopPrice: String,
-    limitPrice: String
+    limitPrice: String,
+    clientOrderId: String? = null
   ): SpotOrderResultData {
     val params = linkedMapOf(
       "symbol" to symbol.uppercase(),
@@ -380,7 +397,9 @@ class DirectBinanceSpotClient {
       "timeInForce" to "GTC",
       "quantity" to quantity,
       "stopPrice" to stopPrice,
-      "price" to limitPrice
+      "price" to limitPrice,
+      // C2: protective orders carry an idempotency key too.
+      "newClientOrderId" to OrderSafetyPolicy.resolveClientOrderId(clientOrderId, null, "NMMG-SL")
     )
     return parseOrderResult(JSONObject(signedRequest("/api/v3/order", "POST", apiKey, apiSecret, params)))
   }
@@ -462,7 +481,7 @@ class DirectBinanceSpotClient {
       "belowStopPrice" to stopPrice,
       "belowPrice" to stopLimitPrice,
       "belowTimeInForce" to "GTC",
-      "listClientOrderId" to listClientOrderId.take(32)
+      "listClientOrderId" to OrderSafetyPolicy.resolveClientOrderId(listClientOrderId, null, "NMMG-OCO")
     )
     val obj = JSONObject(signedRequest("/api/v3/orderList/oco", "POST", apiKey, apiSecret, params))
     val reports = obj.optJSONArray("orderReports") ?: JSONArray()

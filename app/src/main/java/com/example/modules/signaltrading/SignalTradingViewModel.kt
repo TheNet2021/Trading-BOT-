@@ -5,12 +5,16 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.repository.MarketDataRepository
 import com.example.domain.TechnicalIndicators
 import com.example.domain.formatCryptoPrice
-import com.example.modules.common.ModuleNotificationDto
+import com.example.data.remote.OrderSafetyPolicy
+import com.example.domain.stringsFor
 import com.example.modules.common.ModulePositionDto
 import com.example.modules.common.ModuleStateDto
 import com.example.modules.common.OpenSignalModuleRequest
 import com.example.modules.common.RealModulesDirectGateway
+import com.example.modules.common.postModuleNotification
 import com.example.modules.common.UpdateModuleConfigRequest
+import com.example.ui.notifications.NotifModule
+import com.example.ui.notifications.NotifType
 import com.example.ui.notifications.TradeNotificationDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +42,9 @@ class SignalTradingViewModel(
   private val lastSignalNotifAtMs = mutableMapOf<String, Long>()
   private val lastSymbolEntryAtMs = mutableMapOf<String, Long>()
   private val executedSignalIds = mutableSetOf<String>()
+  // symbol|side -> (consecutive failures, next auto-retry time). Signal ids
+  // are regenerated every scan, so failure state must key on symbol+side.
+  private val autoFailureBackoff = mutableMapOf<String, Pair<Int, Long>>()
 
   init {
     val strategy = store.loadStrategyConfig()
@@ -157,24 +164,35 @@ class SignalTradingViewModel(
         stats = dto.stats
       )
     }
-    processBackendNotifications(dto.notifications)
+    processBackendNotifications(dto)
   }
 
-  private fun processBackendNotifications(notifs: List<ModuleNotificationDto>) {
-    val fresh = notifs.filter { !it.acknowledged && dispatchedNotifIds.add(it.id) }
+  private fun processBackendNotifications(state: ModuleStateDto) {
+    // Oldest first so an open is never announced after its close.
+    val fresh = state.notifications
+      .filter { !it.acknowledged && it.id !in dispatchedNotifIds }
+      .sortedBy { it.createdAtMs }
     if (fresh.isEmpty()) return
     val enabled = _uiState.value.riskConfig.notificationsEnabled
-    fresh.forEach { n ->
-      notificationDispatcher.postGenericNotification(
-        idKey = "real_signal_${n.id}",
-        title = n.title,
-        body = n.body,
+    val ackIds = fresh.filter { n ->
+      val settled = postModuleNotification(
+        dispatcher = notificationDispatcher,
+        notification = n,
+        state = state,
         notificationsEnabled = enabled,
-        highPriority = true
+        fallbackLeverage = _uiState.value.riskConfig.leverage,
+        source = "SIGNAL",
+        destination = TradeNotificationDispatcher.DEST_SIGNAL
       )
-    }
-    viewModelScope.launch(Dispatchers.IO) {
-      backendClient.ackNotifications("SIGNAL", fresh.map { it.id })
+      // Consume the id only once posting settled; a missing OS permission
+      // must leave the event retryable on the next sync.
+      if (settled) dispatchedNotifIds.add(n.id)
+      settled
+    }.map { it.id }
+    if (ackIds.isNotEmpty()) {
+      viewModelScope.launch(Dispatchers.IO) {
+        backendClient.ackNotifications("SIGNAL", ackIds)
+      }
     }
   }
 
@@ -283,11 +301,15 @@ class SignalTradingViewModel(
         lastSignalNotifAtMs[sig.symbol] = nowMs
         val dir = if (sig.action == SignalAction.BUY) "LONG" else "SHORT"
         notificationDispatcher.postGenericNotification(
-          idKey = "sig_opp_${sig.symbol}_${sig.timeframe.interval}_${nowMs / 60_000L}",
+          // 6h bucket + persistent dispatcher dedupe: no repeat after restart.
+          idKey = "sig_opp_${sig.symbol}_${sig.timeframe.interval}_${nowMs / (6 * 3_600_000L)}",
           title = "AI Signal Trading • $dir Opportunity ${sig.symbol}",
           body = "Conf ${sig.confidence}% • Entry ${formatCryptoPrice(sig.entryPrice)} • Amt $${"%.2f".format(risk.orderNotionalUsdt)} • Status SIGNAL_DETECTED • SL ${formatCryptoPrice(sig.stopLoss)} / TP ${formatCryptoPrice(sig.takeProfit)}",
           notificationsEnabled = true,
-          highPriority = false
+          highPriority = false,
+          destination = TradeNotificationDispatcher.DEST_SIGNAL,
+          module = NotifModule.SIGNAL,
+          type = NotifType.OPPORTUNITY
         )
       }
   }
@@ -297,8 +319,10 @@ class SignalTradingViewModel(
     if (!state.strategyConfig.autoTradeEnabled) return
     if (state.isExecuting) return
     val candidate = signals.firstOrNull { sig ->
+      val sideKey = "${sig.symbol.uppercase()}|${if (sig.action == SignalAction.BUY) "LONG" else "SHORT"}"
       sig.action != SignalAction.HOLD &&
         sig.id !in executedSignalIds &&
+        (autoFailureBackoff[sideKey]?.second ?: 0L) <= nowMs &&
         SignalScannerEngine.validateRealExecution(
           signal = sig,
           strategy = state.strategyConfig,
@@ -469,18 +493,31 @@ class SignalTradingViewModel(
           _uiState.update { it.copy(account = acc, accountError = acc.blockerReason) }
         }
       }.onFailure { err ->
+        val strings = stringsFor(notificationDispatcher.currentLanguage())
+        val raw = err.message.orEmpty()
+        val code = Regex("-\\d{3,4}").find(raw)?.value
+          ?: if (raw.contains("HTTP 502") || raw.contains("HTTP 503")) "HTTP 502" else "FAILED"
+        if (source == "AI_AUTO") {
+          val sideKey = "${signal.symbol.uppercase()}|$side"
+          val failures = (autoFailureBackoff[sideKey]?.first ?: 0) + 1
+          autoFailureBackoff[sideKey] =
+            failures to (System.currentTimeMillis() + OrderSafetyPolicy.signalFailureBackoffMs(failures))
+        }
+        val body = strings.signalRejectedBody
+          .replace("{side}", side).replace("{symbol}", signal.symbol).replace("{code}", code)
         _uiState.update {
-          it.copy(
-            isExecuting = false,
-            bannerMessage = "Signal order rejected: ${err.message ?: "Binance execution failed"}"
-          )
+          it.copy(isExecuting = false, bannerMessage = body)
         }
         notificationDispatcher.postGenericNotification(
-          idKey = "signal_rej_$clientOrderId",
-          title = "AI Signal Trading • $side ${signal.symbol} Rejected",
-          body = "Amount $${"%.2f".format(amount)} • Entry ${formatCryptoPrice(signal.entryPrice)} • Status FAILED • ${err.message ?: "Rejected"}",
+          // Stable per symbol/side/cause — never the random clientOrderId.
+          idKey = OrderSafetyPolicy.signalFailureNotificationKey(signal.symbol, side, raw),
+          title = strings.signalRejectedTitle.replace("{symbol}", signal.symbol),
+          body = body,
           notificationsEnabled = state.riskConfig.notificationsEnabled,
-          highPriority = true
+          highPriority = true,
+          destination = TradeNotificationDispatcher.DEST_SIGNAL,
+          module = NotifModule.SIGNAL,
+          type = NotifType.ERROR
         )
         // Reconcile state with Binance to prevent duplicate retries
         withContext(Dispatchers.IO) { backendClient.syncSignal() }.onSuccess { applyBackendState(it) }
@@ -509,18 +546,30 @@ class SignalTradingViewModel(
           _uiState.update { it.copy(account = acc, accountError = acc.blockerReason) }
         }
       }.onFailure { err ->
+        val strings = stringsFor(notificationDispatcher.currentLanguage())
+        val raw = err.message.orEmpty()
+        val isLiquidity = OrderSafetyPolicy.isPercentPriceMarketRejectText(raw)
+        val isPending = raw.contains("CLOSE_PENDING", ignoreCase = true)
+        val code = Regex("-\\d{4}").find(raw)?.value ?: if (isPending) "CLOSE_PENDING" else "CLOSE_FAILED"
+        val body = when {
+          isLiquidity && isPending -> strings.closeLiquidityPendingBody.replace("{code}", code)
+          isLiquidity -> strings.closeLiquidityFailedBody.replace("{code}", code)
+          else -> strings.closeFailedBody.replace("{symbol}", position.symbol).replace("{code}", code)
+        }
         _uiState.update {
-          it.copy(
-            closingPositionId = null,
-            bannerMessage = "Close failed: ${err.message ?: "Retry after syncing"}"
-          )
+          it.copy(closingPositionId = null, bannerMessage = body)
         }
         notificationDispatcher.postGenericNotification(
-          idKey = "signal_close_err_${position.id}_${System.currentTimeMillis() / 10_000L}",
-          title = "AI Signal Trading • Close Failed (${position.symbol})",
-          body = "${position.side} • Entry ${formatCryptoPrice(position.entryPrice)} • Status CLOSE_FAILED • ${err.message}",
+          idKey = OrderSafetyPolicy.closeFailureNotificationKey("signal", "MAINNET", position.id, raw),
+          title = strings.closeLiquidityTitle.replace("{symbol}", position.symbol),
+          body = "${position.side} • Entry ${formatCryptoPrice(position.entryPrice)} • $body",
           notificationsEnabled = _uiState.value.riskConfig.notificationsEnabled,
-          highPriority = true
+          highPriority = true,
+          destination = TradeNotificationDispatcher.DEST_SIGNAL,
+          symbol = position.symbol,
+          environment = "MAINNET",
+          module = NotifModule.SIGNAL,
+          type = NotifType.ERROR
         )
       }
     }

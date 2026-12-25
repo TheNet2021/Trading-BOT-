@@ -84,7 +84,7 @@ data class ModulePositionDto(
   val expiresAtMs: Long? = null,
   val entryReason: String = "",
   val aiConfidence: Int = 0,
-  val environment: String = "MAINNET",
+  val environment: String = "",
   val lastSyncedAtMs: Long = 0L
 )
 
@@ -113,7 +113,7 @@ data class ModuleClosedTradeDto(
   val exitReason: String = "",
   val openOrderId: String = "",
   val closeOrderId: String = "",
-  val environment: String = "MAINNET"
+  val environment: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -128,6 +128,7 @@ data class ModuleNotificationDto(
   val orderStatus: String = "",
   val title: String = "",
   val body: String = "",
+  val environment: String = "",
   val createdAtMs: Long = 0L,
   val acknowledged: Boolean = false
 )

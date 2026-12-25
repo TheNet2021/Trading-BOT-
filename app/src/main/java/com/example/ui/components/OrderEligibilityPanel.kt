@@ -5,12 +5,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -35,7 +33,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.EligibilityReportDto
 import com.example.data.remote.SymbolEligibilityDto
+import com.example.domain.AppStrings
 import com.example.domain.formatCryptoPrice
+import com.example.domain.stringsFor
 import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElevatedNavySurface
@@ -49,6 +49,7 @@ import com.example.ui.theme.WarningAmber
 
 @Composable
 fun OrderEligibilityPanel(
+  strings: AppStrings = stringsFor("ar"),
   report: EligibilityReportDto?,
   isBusy: Boolean,
   onRefreshEligibility: () -> Unit,
@@ -74,7 +75,7 @@ fun OrderEligibilityPanel(
     ) {
       Column(modifier = Modifier.weight(1f)) {
         Text(
-          text = "Minimum Order Eligibility Checker",
+          text = strings.eligibilityCheckerTitle,
           style = MaterialTheme.typography.titleMedium,
           color = TextPrimary
         )
@@ -95,7 +96,7 @@ fun OrderEligibilityPanel(
       ) {
         if (report != null) {
           StatusPill(
-            text = "${report.eligibleCount}/${report.totalChecked} ELIGIBLE",
+            text = "${report.eligibleCount}/${report.totalChecked} ${strings.eligibleWordLabel}",
             color = if (report.eligibleCount > 0) ProfitEmerald else LossCrimson
           )
         }
@@ -106,7 +107,7 @@ fun OrderEligibilityPanel(
         ) {
           Icon(
             imageVector = Icons.Default.Refresh,
-            contentDescription = "Recheck Order Eligibility",
+            contentDescription = strings.recheckLabel,
             tint = ElectricBlue
           )
         }
@@ -115,12 +116,12 @@ fun OrderEligibilityPanel(
 
     if (report == null) {
       Text(
-        text = "Sync balances or scan Futures markets to inspect minimum required capital per pair.",
+        text = strings.eligibilityHint,
         style = MaterialTheme.typography.bodySmall,
         color = TextMuted
       )
       PremiumOutlinedButton(
-        text = "Check Minimum Order Capital",
+        text = strings.checkMinCapitalLabel,
         onClick = onRefreshEligibility,
         enabled = !isBusy,
         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("run_eligibility_check_button"),
@@ -139,7 +140,7 @@ fun OrderEligibilityPanel(
       horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
       Column(modifier = Modifier.weight(1f)) {
-        Text("Available Capital", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+        Text(strings.availableCapitalLabel, style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 2)
         Text(
           text = "$${"%.2f".format(report.availableUsdt)} USDT",
           style = MaterialTheme.typography.titleMedium,
@@ -148,7 +149,7 @@ fun OrderEligibilityPanel(
       }
       Column(modifier = Modifier.weight(1f)) {
         Text(
-          text = if (report.cheapestEligibleSymbol != null) "Lowest Eligible Req" else "Lowest Pair Req",
+          text = if (report.cheapestEligibleSymbol != null) strings.lowestEligibleReqLabel else strings.lowestPairReqLabel,
           style = MaterialTheme.typography.labelSmall,
           color = TextMuted
         )
@@ -197,7 +198,7 @@ fun OrderEligibilityPanel(
     val visibleResults = if (expanded) sortedResults else sortedResults.take(4)
 
     visibleResults.forEach { item ->
-      EligibilitySymbolCard(item)
+      EligibilitySymbolCard(strings, item)
     }
 
     if (sortedResults.size > 4) {
@@ -206,7 +207,7 @@ fun OrderEligibilityPanel(
         modifier = Modifier.fillMaxWidth().height(48.dp)
       ) {
         Text(
-          text = if (expanded) "Show Fewer Markets" else "Show All ${sortedResults.size} Checked Markets (${report.rejectedCount} Rejected)",
+          text = if (expanded) strings.showFewerMarketsLabel else strings.showAllMarketsLabel.replace("{count}", sortedResults.size.toString()) + " (${report.rejectedCount} ${strings.rejectedLabel})",
           color = ElectricBlue
         )
       }
@@ -215,7 +216,7 @@ fun OrderEligibilityPanel(
 }
 
 @Composable
-private fun EligibilitySymbolCard(item: SymbolEligibilityDto) {
+private fun EligibilitySymbolCard(strings: AppStrings, item: SymbolEligibilityDto) {
   val statusColor = when {
     item.eligible -> ProfitEmerald
     item.rejectionCode == "ALREADY_OPEN" -> ElectricBlue
@@ -259,12 +260,12 @@ private fun EligibilitySymbolCard(item: SymbolEligibilityDto) {
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
       Text(
-        text = "Min Order: $${"%.2f".format(item.effectiveMinNotionalUsdt)}",
+        text = "${strings.minOrderLabel}: ${ltrIsolate("$" + "%.2f".format(item.effectiveMinNotionalUsdt))}",
         style = MaterialTheme.typography.labelSmall,
         color = TextSecondary
       )
       Text(
-        text = "Min Capital Req: $${"%.2f".format(item.minRequiredCapitalUsdt)} USDT",
+        text = "${strings.minCapitalReqLabel}: ${ltrIsolate("$" + "%.2f".format(item.minRequiredCapitalUsdt) + " USDT")}",
         style = MaterialTheme.typography.labelSmall,
         color = if (item.eligible) ProfitEmerald else WarningAmber,
         fontWeight = FontWeight.SemiBold
@@ -273,12 +274,12 @@ private fun EligibilitySymbolCard(item: SymbolEligibilityDto) {
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
       Text(
-        text = "Margin+Fee: $${"%.2f".format(item.minMarginPlusFeesUsdt)} (${item.effectiveLeverage}x)",
+        text = "${strings.marginFeeLabel}: ${ltrIsolate("$" + "%.2f".format(item.minMarginPlusFeesUsdt))} (${ltrIsolate(item.effectiveLeverage.toString() + "x")})",
         style = MaterialTheme.typography.labelSmall,
         color = TextMuted
       )
       Text(
-        text = "Exp: $${"%.2f".format(item.minCapitalForExposureUsdt)} • Risk: $${"%.2f".format(item.minCapitalForRiskUsdt)} • Liq: ${if (item.liquidationSafe) "SAFE" else "UNSAFE"}",
+        text = "${strings.exposureShortLabel}: ${ltrIsolate("$" + "%.2f".format(item.minCapitalForExposureUsdt))} • ${strings.riskLabel}: ${ltrIsolate("$" + "%.2f".format(item.minCapitalForRiskUsdt))} • ${strings.liquidationShortLabel}: ${if (item.liquidationSafe) strings.safeLabel else strings.unsafeLabel}",
         style = MaterialTheme.typography.labelSmall,
         color = if (item.liquidationSafe) TextMuted else LossCrimson
       )
@@ -286,7 +287,7 @@ private fun EligibilitySymbolCard(item: SymbolEligibilityDto) {
 
     if (!item.eligible && item.affordableMinLeverage != null) {
       Text(
-        text = "Hint: Minimum exchange order fits available margin+fees at >= ${item.affordableMinLeverage}x leverage (current leverage unchanged).",
+        text = strings.eligibilityLeverageHint.replace("{lev}", item.affordableMinLeverage.toString()),
         style = MaterialTheme.typography.labelSmall,
         color = ElectricBlue
       )

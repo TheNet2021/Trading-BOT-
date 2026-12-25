@@ -2,6 +2,18 @@ import { TechnicalSnapshot } from "./technicalAnalysis";
 
 export const ROUND_TRIP_TAKER_FEE_RATE = 0.001; // 0.05% entry + 0.05% exit USD-M Futures taker fee
 
+/**
+ * Small-balance min-order policy (mirrors Android MinimumOrderEligibilityChecker):
+ * when risk-based sizing at the configured risk % falls below the exchange
+ * minimum notional, the order may be raised to exactly that minimum ONLY if
+ * worst-case stop-loss loss plus round-trip fees stays within this explicit
+ * cap of the available balance, and only for genuinely small minimum orders.
+ * Margin+fees, max-exposure and liquidation-buffer gates are unchanged, and
+ * sizing above the minimum still obeys the configured risk %.
+ */
+export const SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT = 5.0;
+export const SMALL_ACCOUNT_MIN_ORDER_MAX_NOTIONAL_USDT = 25.0;
+
 export type EligibilityRejectionCode =
   | "ELIGIBLE"
   | "ALREADY_OPEN"
@@ -156,7 +168,15 @@ export function evaluateSymbolEligibility(
   const estimatedFeesUsdt = effectiveMinNotionalUsdt * ROUND_TRIP_TAKER_FEE_RATE;
   const minMarginPlusFeesUsdt = minMarginUsdt + estimatedFeesUsdt;
 
-  const minCapitalForRiskUsdt = (effectiveMinNotionalUsdt * estimatedStopPct) / (maxRiskPct / 100);
+  const minOrderLossUsdt = effectiveMinNotionalUsdt * (estimatedStopPct + ROUND_TRIP_TAKER_FEE_RATE);
+  const standardMinCapitalForRiskUsdt = (effectiveMinNotionalUsdt * estimatedStopPct) / (maxRiskPct / 100);
+  const smallAccountMinCapitalForRiskUsdt =
+    effectiveMinNotionalUsdt <= SMALL_ACCOUNT_MIN_ORDER_MAX_NOTIONAL_USDT
+      ? minOrderLossUsdt / (SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT / 100)
+      : Number.POSITIVE_INFINITY;
+  const minCapitalForRiskUsdt = Math.min(standardMinCapitalForRiskUsdt, smallAccountMinCapitalForRiskUsdt);
+  const usesSmallAccountCap = smallAccountMinCapitalForRiskUsdt < standardMinCapitalForRiskUsdt;
+  const actualMinOrderRiskPct = availableUsdt > 0 ? (minOrderLossUsdt / availableUsdt) * 100 : 0;
   const expRatio = Math.max(0.05, maxExpPct / 100);
   const minCapitalForExposureUsdt = (effectiveMinNotionalUsdt / effectiveLeverage + usedMarginUsdt) / expRatio;
   const minRequiredCapitalUsdt = ceil2(
@@ -165,7 +185,13 @@ export function evaluateSymbolEligibility(
 
   const remainingWallet = Math.max(0, availableUsdt - usedMarginUsdt);
   const capByMarginAndFees = remainingWallet / (1 / effectiveLeverage + ROUND_TRIP_TAKER_FEE_RATE);
-  const capByRisk = (availableUsdt * (maxRiskPct / 100)) / Math.max(estimatedStopPct, 0.002);
+  const standardCapByRisk = (availableUsdt * (maxRiskPct / 100)) / Math.max(estimatedStopPct, 0.002);
+  const capByRisk =
+    usesSmallAccountCap &&
+    availableUsdt > 0 &&
+    minOrderLossUsdt <= availableUsdt * (SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT / 100) + 1e-9
+      ? Math.max(standardCapByRisk, effectiveMinNotionalUsdt)
+      : standardCapByRisk;
   const capByExposure = Math.max(0, availableUsdt * expRatio - usedMarginUsdt) * effectiveLeverage;
   const maxAffordableNotionalUsdt = round2(Math.max(0, Math.min(capByMarginAndFees, capByRisk, capByExposure)));
 
@@ -183,14 +209,21 @@ export function evaluateSymbolEligibility(
 
   const liquidationSafe = estimatedStopPct < maxSafeStopPct && estimatedStopPct >= 0.002;
   const shortfall = ceil2(Math.max(0, minRequiredCapitalUsdt - availableUsdt));
+  const riskLabel = usesSmallAccountCap
+    ? `Risk(min-order cap ${SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT.toFixed(2)}%, actual ${actualMinOrderRiskPct.toFixed(2)}% = $${minOrderLossUsdt.toFixed(2)} SL+fees)`
+    : `Risk(${maxRiskPct.toFixed(1)}%)`;
   const breakdownSuffix =
-    `Margin+Fee=$${ceil2(minMarginPlusFeesUsdt).toFixed(2)} | Exp(${maxExpPct.toFixed(0)}%)=$${ceil2(minCapitalForExposureUsdt).toFixed(2)} | Risk(${maxRiskPct.toFixed(1)}%)=$${ceil2(minCapitalForRiskUsdt).toFixed(2)}` +
+    `Margin+Fee=$${ceil2(minMarginPlusFeesUsdt).toFixed(2)} | Exp(${maxExpPct.toFixed(0)}%)=$${ceil2(minCapitalForExposureUsdt).toFixed(2)} | ${riskLabel}=$${ceil2(minCapitalForRiskUsdt).toFixed(2)}` +
     (affordableMinLeverage && affordableMinLeverage > effectiveLeverage
       ? ` (margin+exposure fits @ >=${affordableMinLeverage}x)`
       : "");
 
   let rejectionCode: EligibilityRejectionCode = "ELIGIBLE";
-  let rejectionReason = `Eligible: $${availableUsdt.toFixed(2)} >= min required $${minRequiredCapitalUsdt.toFixed(2)} USDT (${levLabel}, min order $${round2(effectiveMinNotionalUsdt).toFixed(2)} | ${breakdownSuffix}).`;
+  const smallAccountNote =
+    usesSmallAccountCap && availableUsdt + 1e-6 < standardMinCapitalForRiskUsdt
+      ? ` Small-balance min-order policy: SL loss + fees $${minOrderLossUsdt.toFixed(2)} (${actualMinOrderRiskPct.toFixed(2)}% of balance) within ${SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT.toFixed(2)}% cap.`
+      : "";
+  let rejectionReason = `Eligible: $${availableUsdt.toFixed(2)} >= min required $${minRequiredCapitalUsdt.toFixed(2)} USDT (${levLabel}, min order $${round2(effectiveMinNotionalUsdt).toFixed(2)} | ${breakdownSuffix}).${smallAccountNote}`;
 
   if (cfg.openSymbols.includes(symbol)) {
     rejectionCode = "ALREADY_OPEN";
@@ -209,7 +242,7 @@ export function evaluateSymbolEligibility(
     rejectionReason = `${symbol} rejected: ${maxExpPct.toFixed(0)}% max exposure caps notional at $${capByExposure.toFixed(2)} < $${round2(effectiveMinNotionalUsdt).toFixed(2)} exchange min. Min required: $${minRequiredCapitalUsdt.toFixed(2)} (${breakdownSuffix}).`;
   } else if (availableUsdt + 1e-6 < minCapitalForRiskUsdt) {
     rejectionCode = "RISK_LIMIT";
-    rejectionReason = `${symbol} rejected: ${maxRiskPct.toFixed(2)}% risk limit with ${(estimatedStopPct * 100).toFixed(2)}% stop caps notional at $${capByRisk.toFixed(2)} < $${round2(effectiveMinNotionalUsdt).toFixed(2)} exchange min. Min required: $${minRequiredCapitalUsdt.toFixed(2)} (${breakdownSuffix}).`;
+    rejectionReason = `${symbol} rejected: min-order SL loss + fees $${minOrderLossUsdt.toFixed(2)} (${actualMinOrderRiskPct.toFixed(2)}% of balance) exceeds the ${SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT.toFixed(2)}% small-balance cap and ${maxRiskPct.toFixed(2)}% configured risk with ${(estimatedStopPct * 100).toFixed(2)}% stop caps notional at $${standardCapByRisk.toFixed(2)} < $${round2(effectiveMinNotionalUsdt).toFixed(2)} exchange min. Min required: $${minRequiredCapitalUsdt.toFixed(2)} (${breakdownSuffix}).`;
   }
 
   return {
@@ -243,7 +276,10 @@ export function evaluateMarketEligibilityBatch(
   cfg: EligibilityAccountConfig,
   nowMs = Date.now()
 ): EligibilityReport {
-  const results = candidates.map((c) => evaluateSymbolEligibility(c, cfg));
+  // Cheapest-to-enter markets first so small balances surface affordable candidates.
+  const results = candidates
+    .map((c) => evaluateSymbolEligibility(c, cfg))
+    .sort((a, b) => Number(b.eligible) - Number(a.eligible) || a.minRequiredCapitalUsdt - b.minRequiredCapitalUsdt);
   const eligible = results.filter((r) => r.eligible);
   const rejected = results.filter((r) => !r.eligible);
 
@@ -261,11 +297,11 @@ export function evaluateMarketEligibilityBatch(
     summaryReason = "No candidate markets provided for Minimum Order Eligibility Check.";
   } else if (eligible.length === 0) {
     const cheapestDesc = cheapestOverall
-      ? `Lowest requirement is ${cheapestOverall.symbol} ($${cheapestOverall.minRequiredCapitalUsdt.toFixed(2)} USDT for $${cheapestOverall.effectiveMinNotionalUsdt.toFixed(2)} min notional at ${levDesc} / ${cfg.maxRiskPerTradePct}% risk).`
+      ? `Lowest requirement is ${cheapestOverall.symbol} ($${cheapestOverall.minRequiredCapitalUsdt.toFixed(2)} USDT for $${cheapestOverall.effectiveMinNotionalUsdt.toFixed(2)} min notional at ${levDesc} / ${cfg.maxRiskPerTradePct}% risk, ${SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT.toFixed(2)}% small-balance min-order cap).`
       : "No market met exchange minimum notional and risk limits.";
     summaryReason = `INSUFFICIENT BALANCE — TRADE SKIPPED: 0/${results.length} markets eligible with $${cfg.availableUsdt.toFixed(2)} USDT at ${levDesc}. ${cheapestDesc}`;
   } else {
-    summaryReason = `${eligible.length}/${results.length} markets eligible at ${levDesc} • ${cfg.maxRiskPerTradePct}% risk (Avail $${cfg.availableUsdt.toFixed(2)} USDT${cheapestEligible ? `, min req from $${cheapestEligible.minRequiredCapitalUsdt.toFixed(2)} USDT on ${cheapestEligible.symbol}` : ""}).`;
+    summaryReason = `${eligible.length}/${results.length} markets eligible at ${levDesc} • ${cfg.maxRiskPerTradePct}% risk (${SMALL_ACCOUNT_MIN_ORDER_RISK_CAP_PCT.toFixed(2)}% small-balance min-order cap; Avail $${cfg.availableUsdt.toFixed(2)} USDT${cheapestEligible ? `, min req from $${cheapestEligible.minRequiredCapitalUsdt.toFixed(2)} USDT on ${cheapestEligible.symbol}` : ""}).`;
   }
 
   return {

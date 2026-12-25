@@ -312,6 +312,9 @@ data class BinanceDiagnosticsResponse(
   val aiTelemetry: AiTelemetryResponse? = null,
   val lastCycleSummary: String? = null,
   val overallReady: Boolean = false,
+  // Default true so an older deployed Worker without the field does not
+  // false-warn; the KV=Ephemeral check message is also honoured in UI.
+  val kvBound: Boolean = true,
   val summary: String = "",
   val checks: List<DiagnosticCheckDto> = emptyList(),
   val hosts: List<BinanceDiagnosticHostDto> = emptyList()
@@ -346,7 +349,13 @@ data class BinanceSpotOrderRequest(
   val leverage: Int? = 5,
   val noLeverageMode: Boolean = false,
   val marginType: String? = "ISOLATED",
-  val reduceOnly: Boolean = false
+  val reduceOnly: Boolean = false,
+  // Idempotency key for this order intent (C2): generated once by the caller and
+  // reused verbatim for the Worker request and any permitted direct execution,
+  // so the same intent can never become two orders.
+  val clientOrderId: String? = null,
+  // Full-close intents verify positionRisk is flat before success is declared.
+  val verifyFlatAfterClose: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -371,7 +380,11 @@ data class BinanceFuturesPositionDto(
   val leverage: Int = 5,
   val marginType: String = "ISOLATED",
   val isolatedMargin: Double = 0.0,
-  val notional: Double = 0.0
+  val notional: Double = 0.0,
+  /** Actual environment this position lives in: TESTNET or MAINNET.
+   * Stamped by the account sync that produced it; never inferred from the
+   * global PAPER/TESTNET/LIVE selector. Blank = unknown (fail-closed). */
+  val environment: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -443,7 +456,10 @@ data class BinanceOpenOrderDto(
   val stopPrice: Double = 0.0,
   val origQty: Double = 0.0,
   val executedQty: Double = 0.0,
-  val time: Long = 0L
+  val time: Long = 0L,
+  val clientOrderId: String = "",
+  val positionSide: String = "",
+  val reduceOnly: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -917,6 +933,21 @@ data class WorkerTradeCloseEventDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class WorkerTradeOpenEventDto(
+  val symbol: String = "",
+  val positionSide: String = "LONG",
+  val leverage: Int = 1,
+  val mode: String = "TESTNET",
+  val entryPrice: Double = 0.0,
+  val quantity: Double = 0.0,
+  val stopLoss: Double = 0.0,
+  val takeProfit: Double = 0.0,
+  val orderId: String = "",
+  val stopLossVerified: Boolean = false,
+  val takeProfitVerified: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
 data class WorkerNotificationDto(
   val id: String = "",
   val category: String = "SYSTEM",
@@ -924,7 +955,8 @@ data class WorkerNotificationDto(
   val body: String = "",
   val symbol: String = "",
   val createdAtMs: Long = 0L,
-  val tradeClose: WorkerTradeCloseEventDto? = null
+  val tradeClose: WorkerTradeCloseEventDto? = null,
+  val tradeOpen: WorkerTradeOpenEventDto? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1444,12 +1476,14 @@ object NetworkFactory {
     "https://fapi.binance.me/"
   )
 
+  // Binance Demo Trading public host only (official USD-M testnet base
+  // URL) — never a production host, never the legacy testnet host.
   val FUTURES_TESTNET_HOSTS = listOf(
-    "https://testnet.binancefuture.com/"
+    "https://demo-fapi.binance.com/"
   )
 
   const val STREAM_FUTURES_MAINNET = "wss://fstream.binance.com/stream"
-  const val STREAM_FUTURES_TESTNET = "wss://stream.binancefuture.com/stream"
+  const val STREAM_FUTURES_TESTNET = "wss://demo-fstream.binance.com/stream"
 
   private val moshi: Moshi = Moshi.Builder()
     .addLast(KotlinJsonAdapterFactory())

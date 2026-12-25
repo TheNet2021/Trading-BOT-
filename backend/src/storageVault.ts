@@ -1,4 +1,11 @@
 import { AI_PROVIDER_CATALOG, AI_PROVIDER_PRIORITY, MultiProviderAiGateway } from "./aiGateway";
+import {
+  canUseGlobalWorkerCredentials,
+  computeDailyPnlUsdt,
+  globalExposureLimitsFromEnv,
+  isUidAllowedWhenAllowlistConfigured,
+  withKeyedLock,
+} from "./criticalSafety";
 import { decryptCredentialSecret, encryptCredentialSecret, maskApiKey } from "./cryptoWeb";
 import {
   AiGatewayAttemptLog,
@@ -37,6 +44,10 @@ const memoryClosedTrades = new Map<string, StoredClosedTradeRecord[]>();
 const memoryAiTelemetry = new Map<string, StoredAiGatewayTelemetry>();
 const memoryModuleStates = new Map<string, StoredModuleState>();
 const memoryRegisteredUids = new Set<string>(["worker_owner"]);
+const memoryExposureReservations = new Map<
+  string,
+  Array<{ id: string; notionalUsdt: number; expiresAtMs: number }>
+>();
 
 export interface DecryptedCredentials {
   apiKey: string;
@@ -67,6 +78,8 @@ export class FreePlanStorageVault {
 
   async registerActiveUser(uid: string): Promise<void> {
     if (!uid) return;
+    // With an owner allowlist configured, strangers never join the cron set.
+    if (!isUidAllowedWhenAllowlistConfigured(uid, this.env)) return;
     memoryRegisteredUids.add(uid);
     if (this.env.NEMOTRADE_KV) {
       const existing = (await this.getJson<string[]>("engine_users")) || ["worker_owner"];
@@ -168,7 +181,9 @@ export class FreePlanStorageVault {
 
     const secretKey = (this.env.BINANCE_API_KEY || "").trim();
     const secretVal = (this.env.BINANCE_API_SECRET || "").trim();
-    if (secretKey && secretVal) {
+    // Global Worker-Secret credentials are owner-only (C1, fail-closed):
+    // a Firebase uid needs OWNER_UID/ALLOWED_UIDS; worker_owner always may.
+    if (secretKey && secretVal && canUseGlobalWorkerCredentials(uid, this.env)) {
       const binEnv: BinanceEnvironment =
         (this.env.BINANCE_ENV || "").toUpperCase() === "MAINNET" ? "MAINNET" : "TESTNET";
       return {
@@ -198,7 +213,9 @@ export class FreePlanStorageVault {
 
     const secretKey = (this.env.BINANCE_API_KEY || "").trim();
     const secretVal = (this.env.BINANCE_API_SECRET || "").trim();
-    if (secretKey && secretVal) {
+    // Global Worker-Secret credentials are owner-only (C1, fail-closed):
+    // a Firebase uid needs OWNER_UID/ALLOWED_UIDS; worker_owner always may.
+    if (secretKey && secretVal && canUseGlobalWorkerCredentials(uid, this.env)) {
       const binEnv: BinanceEnvironment =
         (this.env.BINANCE_ENV || "").toUpperCase() === "MAINNET" ? "MAINNET" : "TESTNET";
       return {
@@ -279,11 +296,84 @@ export class FreePlanStorageVault {
 
   async saveEngineRuntime(runtime: StoredEngineRuntime): Promise<void> {
     await this.registerActiveUser(runtime.userId);
-    if (this.env.NEMOTRADE_KV) {
-      await this.putJson(`engine:${runtime.userId}`, runtime);
-    } else {
-      memoryEngine.set(runtime.userId, runtime);
+    // Serialize read-modify-write per uid within this isolate and bump a
+    // monotonic version so stale overwrites are at least detectable. KV is
+    // eventually consistent, so cross-isolate atomicity still needs a
+    // Durable Object (documented residual risk).
+    await withKeyedLock(`engine:${runtime.userId}`, async () => {
+      const existing = this.env.NEMOTRADE_KV
+        ? await this.getJson<StoredEngineRuntime>(`engine:${runtime.userId}`)
+        : memoryEngine.get(runtime.userId) || null;
+      const nextVersion = Math.max(existing?.stateVersion || 0, runtime.stateVersion || 0) + 1;
+      runtime.stateVersion = nextVersion;
+      if (this.env.NEMOTRADE_KV) {
+        await this.putJson(`engine:${runtime.userId}`, runtime);
+      } else {
+        memoryEngine.set(runtime.userId, runtime);
+      }
+    });
+  }
+
+  /** Daily net PnL (UTC day) computed from actually closed trades (C7). */
+  async getDailyPnlUsdt(uid: string, nowMs = Date.now()): Promise<number> {
+    const trades = await this.getClosedTrades(uid);
+    return computeDailyPnlUsdt(trades, nowMs);
+  }
+
+  /**
+   * Cross-engine exposure reservation in KV (best effort: KV has no CAS,
+   * so this narrows but cannot eliminate cross-isolate races; the Futures
+   * client also gates on live account positions). Idempotent per id.
+   */
+  async acquireExposureReservation(
+    uid: string,
+    reservationId: string,
+    notionalUsdt: number,
+    ttlMs = 10 * 60 * 1000
+  ): Promise<{ approved: boolean; reason: string }> {
+    if (!reservationId || !Number.isFinite(notionalUsdt) || notionalUsdt <= 0) {
+      return { approved: false, reason: "Exposure reservation: invalid id or notional (fail-closed)." };
     }
+    const limits = globalExposureLimitsFromEnv(this.env);
+    if (!Number.isFinite(limits.maxTotalNotionalUsdt)) {
+      return { approved: false, reason: "Exposure reservation: invalid GLOBAL_MAX_TOTAL_NOTIONAL_USDT (fail-closed)." };
+    }
+    return withKeyedLock(`exposure:${uid}`, async () => {
+      const now = Date.now();
+      const key = `exposure_reservations:${uid}`;
+      const stored =
+        (this.env.NEMOTRADE_KV
+          ? await this.getJson<Array<{ id: string; notionalUsdt: number; expiresAtMs: number }>>(key)
+          : memoryExposureReservations.get(uid)) || [];
+      const active = stored.filter((r) => r.expiresAtMs > now && Number.isFinite(r.notionalUsdt));
+      if (active.some((r) => r.id === reservationId)) {
+        return { approved: true, reason: "Exposure reservation already held for this order intent." };
+      }
+      const reserved = active.reduce((sum, r) => sum + Math.max(0, r.notionalUsdt), 0);
+      if (reserved + notionalUsdt > limits.maxTotalNotionalUsdt) {
+        return {
+          approved: false,
+          reason: `Exposure reservation: reserved $${reserved.toFixed(2)} + proposed $${notionalUsdt.toFixed(2)} exceeds global cap $${limits.maxTotalNotionalUsdt.toFixed(2)}.`,
+        };
+      }
+      const next = [...active, { id: reservationId, notionalUsdt, expiresAtMs: now + ttlMs }];
+      if (this.env.NEMOTRADE_KV) await this.putJson(key, next);
+      else memoryExposureReservations.set(uid, next);
+      return { approved: true, reason: "Exposure reservation acquired." };
+    });
+  }
+
+  async releaseExposureReservation(uid: string, reservationId: string): Promise<void> {
+    await withKeyedLock(`exposure:${uid}`, async () => {
+      const key = `exposure_reservations:${uid}`;
+      const stored =
+        (this.env.NEMOTRADE_KV
+          ? await this.getJson<Array<{ id: string; notionalUsdt: number; expiresAtMs: number }>>(key)
+          : memoryExposureReservations.get(uid)) || [];
+      const next = stored.filter((r) => r.id !== reservationId);
+      if (this.env.NEMOTRADE_KV) await this.putJson(key, next);
+      else memoryExposureReservations.set(uid, next);
+    });
   }
 
   async getEngineConfig(uid: string): Promise<StoredEngineConfig> {

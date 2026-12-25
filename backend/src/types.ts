@@ -41,6 +41,13 @@ export interface WorkerEnv {
   BINANCE_API_KEY?: string;
   BINANCE_API_SECRET?: string;
   BINANCE_ENV?: string;
+  /** Firebase uid of the owner; only this uid (or ALLOWED_UIDS) may use global Worker-Secret Binance credentials. */
+  OWNER_UID?: string;
+  /** Comma-separated Firebase uids allowed to use the worker / global credentials. */
+  ALLOWED_UIDS?: string;
+  GLOBAL_MAX_SINGLE_ORDER_NOTIONAL_USDT?: string;
+  GLOBAL_MAX_TOTAL_NOTIONAL_USDT?: string;
+  GLOBAL_MAX_OPEN_POSITIONS?: string;
   NEMOTRADE_KV?: KVNamespaceLike;
 }
 
@@ -192,6 +199,8 @@ export interface StoredEngineRuntime {
   recentOrderTimestampsMs?: Record<string, number>;
   lastEligibilityReport?: Record<string, unknown>;
   lastRankedSelection?: Record<string, unknown>;
+  /** Monotonic version bumped on every save; helps detect stale overwrites. */
+  stateVersion?: number;
 }
 
 export interface StoredStrategyRule {
@@ -300,6 +309,19 @@ export interface StoredNotificationEvent {
   body: string;
   symbol: string;
   createdAtMs: number;
+  tradeOpen?: {
+    symbol: string;
+    positionSide: string;
+    leverage: number;
+    mode: string;
+    entryPrice: number;
+    quantity: number;
+    stopLoss: number;
+    takeProfit: number;
+    orderId: string;
+    stopLossVerified: boolean;
+    takeProfitVerified: boolean;
+  };
   tradeClose?: {
     symbol: string;
     positionSide: string;

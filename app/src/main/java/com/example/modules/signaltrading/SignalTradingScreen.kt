@@ -74,6 +74,7 @@ import com.example.ui.theme.CardBorderNavy
 import com.example.ui.theme.CyanGlow
 import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.DeepBlack
+import com.example.ui.theme.OnAccent
 import com.example.ui.theme.ElectricPurple
 import com.example.ui.theme.LossCrimson
 import com.example.ui.theme.ObsidianSurface
@@ -500,7 +501,7 @@ private fun SignalOpportunityCard(
         shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(
           containerColor = accent,
-          contentColor = if (signal.action == SignalAction.BUY) DeepBlack else TextPrimary
+          contentColor = if (signal.action == SignalAction.BUY) OnAccent else TextPrimary
         )
       ) {
         Icon(Icons.Default.Bolt, contentDescription = "Execute live signal", modifier = Modifier.size(18.dp))

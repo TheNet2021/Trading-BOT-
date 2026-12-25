@@ -1,5 +1,7 @@
 package com.example.modules.quicktrading
 
+import com.example.data.remote.BinanceEnvironment
+import com.example.data.repository.QuickMarketOption
 import com.example.domain.CandleBar
 import com.example.domain.IndicatorSnapshot
 import com.example.modules.common.ModuleAuditEntryDto
@@ -11,7 +13,9 @@ import com.example.modules.common.ModulesAccountSummaryDto
 enum class QuickTradeDuration(val minutes: Int, val durationMs: Long, val label: String) {
   ONE_MIN(1, 60_000L, "1m"),
   TWO_MIN(2, 120_000L, "2m"),
-  FIVE_MIN(5, 300_000L, "5m");
+  FIVE_MIN(5, 300_000L, "5m"),
+  FIFTEEN_MIN(15, 900_000L, "15m"),
+  THIRTY_MIN(30, 1_800_000L, "30m");
 
   companion object {
     fun fromLabel(raw: String): QuickTradeDuration =
@@ -26,8 +30,19 @@ enum class QuickDirection {
   NEUTRAL
 }
 
-enum class QuickExecutionMode(val badge: String) {
-  BINANCE_MAINNET("MAINNET LIVE")
+enum class QuickExecutionMode(val badge: String, val environment: BinanceEnvironment) {
+  BINANCE_MAINNET("MAINNET LIVE", BinanceEnvironment.MAINNET),
+  BINANCE_TESTNET("TESTNET / DEMO", BinanceEnvironment.TESTNET);
+
+  companion object {
+    fun of(env: BinanceEnvironment): QuickExecutionMode =
+      if (env == BinanceEnvironment.TESTNET) BINANCE_TESTNET else BINANCE_MAINNET
+  }
+}
+
+/** Environment switching is blocked while a position is active. */
+object QuickEnvironmentPolicy {
+  fun canSwitch(hasActivePosition: Boolean): Boolean = !hasActivePosition
 }
 
 val DEFAULT_QUICK_PAIRS = listOf(
@@ -44,10 +59,10 @@ val DEFAULT_QUICK_PAIRS = listOf(
 data class QuickTradingConfig(
   val defaultAmountUsdt: Double = 25.0,
   val leverage: Int = 5,
-  val defaultDuration: QuickTradeDuration = QuickTradeDuration.ONE_MIN,
+  val defaultDuration: QuickTradeDuration = QuickTradeDuration.FIVE_MIN,
   val selectedSymbol: String = "BTCUSDT",
   val autoTradeEnabled: Boolean = false,
-  val minAutoConfidence: Int = 78,
+  val minAutoConfidence: Int = 55,
   val maxTradeAmountUsdt: Double = 100.0,
   val maxDailyLossUsdt: Double = 100.0,
   val cooldownSeconds: Int = 25,
@@ -68,11 +83,19 @@ data class QuickMarketSignal(
   val supportLevel: Double,
   val resistanceLevel: Double,
   val rationale: String,
-  val computedAtMs: Long
+  val computedAtMs: Long,
+  val ensemble: QuickEnsembleEngine.Result? = null
 )
 
 data class QuickTradingUiState(
   val executionMode: QuickExecutionMode = QuickExecutionMode.BINANCE_MAINNET,
+  /** All tradable perpetuals of the active environment (hundreds). */
+  val markets: List<QuickMarketOption> = emptyList(),
+  val isLoadingMarkets: Boolean = false,
+  val marketsError: String? = null,
+  /** Masked saved Testnet key (first4****last4), null when none saved. */
+  val testnetKeyMasked: String? = null,
+  val isSavingTestnetKeys: Boolean = false,
   val config: QuickTradingConfig = QuickTradingConfig(),
   val account: ModulesAccountSummaryDto = ModulesAccountSummaryDto(),
   val activePosition: ModulePositionDto? = null,
@@ -92,6 +115,20 @@ data class QuickTradingUiState(
   val lastFeedSyncMs: Long = 0L,
   val lastAutoTradeAtMs: Long = 0L,
   val accountError: String? = null,
+  val scannedCoinsCount: Int = 0,
+  val deepScannedCount: Int = 0,
+  val bestCandidateSymbol: String? = null,
+  val bestCandidateProbability: Int = 0,
+  val bestCandidateTradable: Boolean = false,
+  val lastScanAtMs: Long = 0L,
+  /** Main abstain reason of best candidate (enum name), for diagnostics. */
+  val bestCandidateAbstain: String? = null,
+  /** Why Auto is waiting: OFF/POSITION/COOLDOWN/LOSS_GUARD/THRESHOLD/ABSTAIN/NO_DATA/READY */
+  val autoBlockReason: String = "NO_DATA",
+  val lastAnalysisAtMs: Long = 0L,
+  val analysisStale: Boolean = false,
+  val protectiveStopPrice: Double = 0.0,
+  val protectiveTargetPrice: Double = 0.0,
   val bannerMessage: String? = null,
   val errorMessage: String? = null
 )

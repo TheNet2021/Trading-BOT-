@@ -69,7 +69,7 @@ interface CapitalProtectionRetrofitApi {
  * Zero Binance credentials are stored, loaded, or transmitted from Android.
  */
 class CapitalProtectionBackendClient(
-  private val prefsStore: AppPreferencesStore,
+  val prefsStore: AppPreferencesStore,
   private val currentUserId: String
 ) {
   private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()

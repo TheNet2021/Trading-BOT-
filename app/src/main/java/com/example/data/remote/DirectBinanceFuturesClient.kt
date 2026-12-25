@@ -1,6 +1,8 @@
 package com.example.data.remote
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -26,6 +28,15 @@ import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+/** A reduce-only exit is resting on Binance; the position is NOT closed yet. */
+class ClosePendingException(
+  val symbol: String,
+  val orderId: String,
+  val limitPrice: Double,
+  val executedQty: Double,
+  message: String
+) : IllegalStateException(message)
+
 class DirectBinanceFuturesClient {
 
   data class PublicSymbolFilterSummary(
@@ -47,7 +58,10 @@ class DirectBinanceFuturesClient {
     val maxQty: Double,
     val tickSize: Double,
     val minNotional: Double,
-    val cachedAtMs: Long
+    val cachedAtMs: Long,
+    val multiplierUp: Double = 0.0,
+    val multiplierDown: Double = 0.0,
+    val marketTakeBound: Double = 0.0
   )
 
   private data class CachedMode(val enabled: Boolean, val cachedAtMs: Long)
@@ -98,23 +112,46 @@ class DirectBinanceFuturesClient {
     }
   }
 
+  /**
+   * Sends a request, failing over across hosts ONLY when [safeToRetry] is true
+   * (C2): GET/DELETE, state-setting POSTs, or order POSTs carrying a
+   * clientOrderId that Binance deduplicates. A non-idempotent POST is sent to
+   * exactly one host; an ambiguous timeout/5xx then propagates to the caller
+   * for reconciliation instead of risking a duplicate order on the next host.
+   */
   private suspend fun requestAcrossHosts(
     hosts: List<String>,
     pathAndQuery: String,
     method: String = "GET",
     apiKey: String? = null,
-    formBody: String? = null
+    formBody: String? = null,
+    safeToRetry: Boolean = true
   ): String {
+    val effectiveHosts = if (safeToRetry) hosts else hosts.take(1)
     var lastError: Exception? = null
-    for (host in hosts) {
+    for (host in effectiveHosts) {
       val url = "$host$pathAndQuery"
       for (attempt in 0..1) {
         try {
           val (code, body) = executeHttp(url, method, apiKey, formBody)
           if (code in 200..299) {
+            if (OrderSafetyPolicy.isEmptyOrNonJsonBody(body)) {
+              // Edge WAF can answer HTTP 202 with an empty body. That is NOT
+              // a Binance JSON success: the outcome is ambiguous. Order
+              // POSTs must not be re-sent to another host; the caller
+              // reconciles by clientOrderId. Reads may try the next host.
+              val emptyErr = java.io.IOException(
+                "AMBIGUOUS_EMPTY_RESPONSE HTTP $code empty/non-JSON body from $host"
+              )
+              val isOrderPost = method.equals("POST", true) &&
+                (pathAndQuery.contains("/order") || pathAndQuery.contains("algoOrder"))
+              if (isOrderPost || !safeToRetry) throw emptyErr
+              lastError = emptyErr
+              break
+            }
             return body
           }
-          if (code == 429 || code == 418) {
+          if ((code == 429 || code == 418) && safeToRetry) {
             if (attempt == 0) {
               delay(1100L)
               continue
@@ -123,10 +160,14 @@ class DirectBinanceFuturesClient {
           val parsedErr = parseBinanceErrorMessage(code, body)
           val err = IllegalStateException(parsedErr)
           lastError = err
-          val retryableHostError = code == 403 || code == 451 || code >= 500 || code == 429
+          val retryableHostError = safeToRetry && (code == 401 || code == 403 || code == 451 || code >= 500 || code == 429)
           if (retryableHostError) break else throw err
+        } catch (e: CancellationException) {
+          throw e
         } catch (e: Exception) {
+          if (!safeToRetry) throw e
           if (e is IllegalStateException && e.message?.contains("Binance Futures") == true &&
+            !e.message.orEmpty().contains("(401)") &&
             !e.message.orEmpty().contains("(403)") &&
             !e.message.orEmpty().contains("(451)") &&
             !e.message.orEmpty().contains("(5")
@@ -216,16 +257,22 @@ class DirectBinanceFuturesClient {
     params: LinkedHashMap<String, String> = LinkedHashMap()
   ): String {
     val normEnv = normalizeEnv(env)
+    // C2: cross-host retry only when the request cannot duplicate an order.
+    val safeToRetry = OrderSafetyPolicy.isSafeToRetryAcrossHosts(method, path, params)
     for (retry in 0..1) {
       val signedPayload = buildSignedParams(params, apiSecret, normEnv)
       try {
         return if (method.equals("POST", ignoreCase = true)) {
-          requestAcrossHosts(hosts, path, method = "POST", apiKey = apiKey, formBody = signedPayload)
+          requestAcrossHosts(hosts, path, method = "POST", apiKey = apiKey, formBody = signedPayload, safeToRetry = safeToRetry)
         } else {
           val sep = if (path.contains("?")) "&" else "?"
-          requestAcrossHosts(hosts, "$path$sep$signedPayload", method = method, apiKey = apiKey)
+          requestAcrossHosts(hosts, "$path$sep$signedPayload", method = method, apiKey = apiKey, safeToRetry = safeToRetry)
         }
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
+        // -1021 is a definitive pre-execution rejection (bad timestamp), so
+        // re-signing and re-sending once cannot duplicate an order.
         if (retry == 0 && isTimestampError(e)) {
           val msg = e.message.orEmpty()
           val extraBiasMs = if (msg.contains("ahead", ignoreCase = true)) -800L else 0L
@@ -346,10 +393,15 @@ class DirectBinanceFuturesClient {
         val amt = p.optString("positionAmt", "0").toDoubleOrNull() ?: 0.0
         if (abs(amt) <= 0.0) continue
         val entry = p.optString("entryPrice", "0").toDoubleOrNull() ?: 0.0
-        val mark = p.optString("markPrice", "").toDoubleOrNull() ?: entry
+        // /fapi/v2/account positions have no markPrice: derive it from the
+        // signed notional (amt * mark) instead of showing entry as mark.
+        val rawNotional = p.optString("notional", "").toDoubleOrNull() ?: 0.0
+        val mark = OrderSafetyPolicy.deriveMarkPrice(
+          entry, p.optString("markPrice", "").toDoubleOrNull() ?: 0.0, rawNotional, amt
+        )
         val lev = max(1, p.optString("leverage", "1").toDoubleOrNull()?.roundToInt() ?: 1)
         val upnl = p.optString("unrealizedProfit", "0").toDoubleOrNull() ?: 0.0
-        val notional = abs(p.optString("notional", "").toDoubleOrNull() ?: (amt * mark))
+        val notional = abs(if (rawNotional != 0.0) rawNotional else amt * mark)
         val isoMargin = p.optString("isolatedMargin", "0").toDoubleOrNull() ?: 0.0
         val initMargin = p.optString("initialMargin", "0").toDoubleOrNull() ?: 0.0
         val usedMargin = when {
@@ -373,7 +425,8 @@ class DirectBinanceFuturesClient {
             leverage = lev,
             marginType = if (p.optBoolean("isolated", false)) "ISOLATED" else "CROSSED",
             isolatedMargin = usedMargin,
-            notional = notional
+            notional = notional,
+            environment = normEnv
           )
         )
       }
@@ -688,6 +741,32 @@ class DirectBinanceFuturesClient {
     )
   }
 
+  /** Reconciliation lookup by clientOrderId after an ambiguous submit (C2). */
+  private suspend fun getFuturesOrderByClientId(
+    apiKey: String,
+    apiSecret: String,
+    env: String,
+    symbol: String,
+    clientOrderId: String
+  ): JSONObject {
+    val normEnv = normalizeEnv(env)
+    val params = LinkedHashMap<String, String>().apply {
+      put("symbol", symbol.uppercase())
+      put("origClientOrderId", clientOrderId)
+    }
+    return JSONObject(
+      signedRequestAcrossHosts(
+        hosts = hostsFor(normEnv),
+        path = "/fapi/v1/order",
+        method = "GET",
+        apiKey = apiKey,
+        apiSecret = apiSecret,
+        env = normEnv,
+        params = params
+      )
+    )
+  }
+
   private suspend fun getFuturesPositionRisk(
     apiKey: String,
     apiSecret: String,
@@ -729,7 +808,8 @@ class DirectBinanceFuturesClient {
           unrealizedProfit = upnl,
           leverage = lev,
           marginType = if (p.optString("marginType", "").equals("isolated", true)) "ISOLATED" else "CROSSED",
-          notional = abs(amt * mark)
+          notional = abs(amt * mark),
+          environment = normEnv
         )
       )
     }
@@ -874,6 +954,9 @@ class DirectBinanceFuturesClient {
       var maxQty = 1_000_000.0
       var tickSize = 0.01
       var minNotional = 5.0
+      var multiplierUp = 0.0
+      var multiplierDown = 0.0
+      val marketTakeBound = s.optString("marketTakeBound", "0").toDoubleOrNull() ?: 0.0
       val filters = s.optJSONArray("filters") ?: JSONArray()
       for (j in 0 until filters.length()) {
         val f = filters.optJSONObject(j) ?: continue
@@ -886,12 +969,16 @@ class DirectBinanceFuturesClient {
           "PRICE_FILTER" -> {
             tickSize = f.optString("tickSize", "0.01").toDoubleOrNull() ?: 0.01
           }
+          "PERCENT_PRICE" -> {
+            multiplierUp = f.optString("multiplierUp", "0").toDoubleOrNull() ?: 0.0
+            multiplierDown = f.optString("multiplierDown", "0").toDoubleOrNull() ?: 0.0
+          }
           "MIN_NOTIONAL", "NOTIONAL" -> {
             minNotional = f.optString("notional", f.optString("minNotional", "5")).toDoubleOrNull() ?: 5.0
           }
         }
       }
-      val entry = SymbolFilters(sym, stepSize, minQty, maxQty, tickSize, minNotional, now)
+      val entry = SymbolFilters(sym, stepSize, minQty, maxQty, tickSize, minNotional, now, multiplierUp, multiplierDown, marketTakeBound)
       symbolFilterCache["${normEnv}_$sym"] = entry
       parsed[sym] = PublicSymbolFilterSummary(
         symbol = sym,
@@ -911,13 +998,13 @@ class DirectBinanceFuturesClient {
     return parsed
   }
 
-  private suspend fun getSymbolFilters(symbol: String, env: String): SymbolFilters {
+  private suspend fun getSymbolFilters(symbol: String, env: String, forceRefresh: Boolean = false): SymbolFilters {
     val normEnv = normalizeEnv(env)
     val cleanSym = symbol.uppercase()
     val cacheKey = "${normEnv}_$cleanSym"
     val now = System.currentTimeMillis()
     val cached = symbolFilterCache[cacheKey]
-    if (cached != null && now - cached.cachedAtMs < 600_000L) {
+    if (!forceRefresh && cached != null && now - cached.cachedAtMs < 600_000L) {
       return cached
     }
     getAllSymbolFilters(normEnv, forceRefresh = true)
@@ -956,7 +1043,8 @@ class DirectBinanceFuturesClient {
     stopPrice: Double,
     tickSize: Double,
     dualSidePosition: Boolean,
-    positionSide: String
+    positionSide: String,
+    clientOrderId: String
   ): String {
     val normEnv = normalizeEnv(env)
     var currentStop = stopPrice
@@ -972,7 +1060,8 @@ class DirectBinanceFuturesClient {
         formattedTrigger = formattedTrigger,
         dualSidePosition = dualSidePosition,
         positionSide = positionSide,
-        useAlgoEndpoint = useAlgoEndpoint
+        useAlgoEndpoint = useAlgoEndpoint,
+        clientOrderId = clientOrderId
       )
       try {
         val res = JSONObject(
@@ -999,6 +1088,8 @@ class DirectBinanceFuturesClient {
           knownAlgoOrderIds.add(id)
         }
         return id
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
         lastErr = e
         val msg = e.message.orEmpty()
@@ -1017,6 +1108,20 @@ class DirectBinanceFuturesClient {
         if (attempt == 0 && (msg.contains("429") || msg.contains("-1021"))) {
           delay(450L)
           continue
+        }
+        // Same clientOrderId on every attempt: an ambiguous failure may be
+        // retried safely because Binance deduplicates by clientOrderId (C2).
+        if (attempt < 2 && OrderSafetyPolicy.isAmbiguousOrderOutcome(e)) {
+          delay(450L)
+          continue
+        }
+        if (isDuplicateClientOrderIdError(msg)) {
+          // A previous attempt did place this bracket; recover its id instead
+          // of reporting the position as unprotected.
+          val existing = runCatching { getOpenOrders(apiKey, apiSecret, normEnv, symbol) }
+            .getOrDefault(emptyList())
+            .firstOrNull { it.clientOrderId == clientOrderId }
+          if (existing != null) return existing.orderId
         }
         break
       }
@@ -1045,16 +1150,133 @@ class DirectBinanceFuturesClient {
     }
   }
 
+
+  /**
+   * -4131 fallback: MARKET was definitively rejected because the best
+   * counterparty price is outside PERCENT_PRICE. Place ONE deterministic
+   * reduce-only LIMIT GTC at the most aggressive legal band-edge price.
+   * It fills immediately if the book is back inside the band; otherwise it
+   * rests and ClosePendingException is thrown — never a false "closed".
+   */
+  private suspend fun percentPriceCloseFallback(
+    apiKey: String,
+    apiSecret: String,
+    env: String,
+    req: BinanceSpotOrderRequest,
+    cleanSym: String,
+    cleanSide: String,
+    roundedQty: Double,
+    inferredPosSide: String,
+    parentClientOrderId: String,
+    original: Exception
+  ): PlaceBinanceOrderResponse {
+    val ppClientId = OrderSafetyPolicy.deriveChildClientOrderId(parentClientOrderId, "PP")
+    val existing = runCatching { getOpenOrders(apiKey, apiSecret, env, cleanSym) }
+      .getOrDefault(emptyList())
+      .firstOrNull { o ->
+        o.clientOrderId == ppClientId ||
+          (o.type.equals("LIMIT", true) && o.side.equals(cleanSide, true) &&
+            (o.reduceOnly || o.positionSide.equals(inferredPosSide, true)) &&
+            OrderSafetyPolicy.isPercentPriceCloseClientOrderId(o.clientOrderId))
+      }
+    if (existing != null) {
+      throw ClosePendingException(
+        cleanSym, existing.orderId, existing.price, existing.executedQty,
+        "CLOSE_PENDING_PERCENT_PRICE (-4131): $cleanSym exit LIMIT ${existing.orderId} " +
+          "is already resting at ${existing.price}; position is not closed yet."
+      )
+    }
+    val freshFilters = getSymbolFilters(cleanSym, env, forceRefresh = true)
+    val freshMark = getFuturesMarkPrice(cleanSym, env)
+    val limitPrice = OrderSafetyPolicy.percentPriceLimitClosePrice(
+      cleanSide, freshMark, freshFilters.multiplierUp, freshFilters.multiplierDown, freshFilters.tickSize
+    ) ?: throw IllegalStateException(
+      "CLOSE_FAILED_PERCENT_PRICE (-4131): $cleanSym market close rejected and PERCENT_PRICE " +
+        "filters/mark are unavailable (mark=$freshMark up=${freshFilters.multiplierUp} " +
+        "down=${freshFilters.multiplierDown} marketTakeBound=${freshFilters.marketTakeBound}). " +
+        "Position may still be open. Original: ${original.message}",
+      original
+    )
+    val placed = try {
+      placeFuturesOrder(
+        apiKey, apiSecret, env,
+        req.copy(
+          type = "LIMIT",
+          quantity = roundedQty,
+          price = limitPrice,
+          reduceOnly = true,
+          clientOrderId = ppClientId
+        )
+      )
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      if (isDuplicateClientOrderIdError(e.message.orEmpty())) {
+        val dup = runCatching { getOpenOrders(apiKey, apiSecret, env, cleanSym) }
+          .getOrDefault(emptyList()).firstOrNull { it.clientOrderId == ppClientId }
+        if (dup != null) {
+          throw ClosePendingException(
+            cleanSym, dup.orderId, dup.price, dup.executedQty,
+            "CLOSE_PENDING_PERCENT_PRICE (-4131): $cleanSym exit LIMIT ${dup.orderId} " +
+              "is resting at ${dup.price}; position is not closed yet."
+          )
+        }
+      }
+      throw e
+    }
+    val ord = placed.order
+    if (ord.status.equals("FILLED", true) && ord.executedQty > 0.0) return placed
+    throw ClosePendingException(
+      cleanSym, ord.orderId, limitPrice, ord.executedQty,
+      "CLOSE_PENDING_PERCENT_PRICE (-4131): $cleanSym market close was rejected because the " +
+        "available book price is too far from mark $freshMark; a reduce-only LIMIT exit " +
+        "${ord.orderId} is resting at $limitPrice (executed ${ord.executedQty}/$roundedQty). " +
+        "Position is not closed yet."
+    )
+  }
+
+  /**
+   * Places a direct Futures order. [requireStopLoss] must be true for
+   * autonomous entries: the entry is then rejected up front without a valid
+   * stop-loss, and a bracket failure after the fill emergency-closes the
+   * position instead of leaving it unprotected (C3). The clientOrderId is
+   * resolved once for this intent (caller-supplied via req.clientOrderId when
+   * available) and reused across every retry/host (C2).
+   */
   suspend fun placeFuturesOrder(
     apiKey: String,
     apiSecret: String,
     env: String,
-    req: BinanceSpotOrderRequest
+    req: BinanceSpotOrderRequest,
+    requireStopLoss: Boolean = false
   ): PlaceBinanceOrderResponse {
     val normEnv = normalizeEnv(env)
     val hosts = hostsFor(normEnv)
     val cleanSym = req.symbol.uppercase()
     val cleanSide = if (req.side.equals("SELL", ignoreCase = true) || req.side.equals("SHORT", ignoreCase = true)) "SELL" else "BUY"
+    val clientOrderId = OrderSafetyPolicy.resolveClientOrderId(
+      supplied = req.clientOrderId,
+      intentSeed = null,
+      prefix = if (req.reduceOnly) "NMFC" else "NMFO"
+    )
+
+    if (!req.reduceOnly) {
+      DirectTradingHalt.checkEntryAllowed(normEnv)
+      if (requireStopLoss) {
+        val sl = req.stopLoss
+        if (sl == null || !sl.isFinite() || sl <= 0.0) {
+          throw IllegalStateException(
+            "Autonomous entry refused: a valid Stop Loss is required before entry (got ${req.stopLoss})."
+          )
+        }
+        if (!req.type.equals("MARKET", ignoreCase = true)) {
+          throw IllegalStateException(
+            "Autonomous entry refused: requireStopLoss is only supported for MARKET entries, " +
+              "because a resting ${req.type} order could fill later without a bracket."
+          )
+        }
+      }
+    }
 
     // Step 1-3: Verify account + permissions + Hedge/One-Way mode
     val account = getFuturesAccount(apiKey, apiSecret, normEnv)
@@ -1112,6 +1334,16 @@ class DirectBinanceFuturesClient {
           "INSUFFICIENT BALANCE — TRADE SKIPPED (Need ~$${"%.2f".format(requiredMargin)} USDT margin at ${effectiveLev}x, available $${"%.2f".format(account.availableBalance)} USDT)."
         )
       }
+      // C4 (Android part): one central exposure cap over the live account
+      // state, shared by every direct entry path on this environment.
+      OrderSafetyPolicy.exposureRejection(
+        existingPositionNotionalsUsdt = account.positions.map { it.notional },
+        newOrderNotionalUsdt = estNotional
+      )?.let { throw IllegalStateException(it) }
+      // C3: reject an invalid bracket direction before entry instead of
+      // silently moving the stop after the fill.
+      OrderSafetyPolicy.validateBracketDirection(cleanSide, refPrice, req.stopLoss, req.takeProfit)
+        ?.let { throw IllegalStateException("Entry refused: $it") }
     }
 
     val mappedType = if (req.type.equals("STOP_LOSS_LIMIT", ignoreCase = true) || req.type.equals("STOP_LIMIT", ignoreCase = true)) {
@@ -1132,6 +1364,8 @@ class DirectBinanceFuturesClient {
       put("type", mappedType)
       put("quantity", formatStep(roundedQty, filters.stepSize))
       put("newOrderRespType", "RESULT")
+      // C2: mandatory idempotency key, identical across hosts/retries.
+      put("newClientOrderId", clientOrderId)
     }
     if (dualSidePosition) {
       params["positionSide"] = inferredPosSide
@@ -1174,8 +1408,17 @@ class DirectBinanceFuturesClient {
           params = submitParams
         )
       )
+    } catch (e: CancellationException) {
+      throw e
     } catch (e: Exception) {
-      if (isConditionalOrder && !submittedViaAlgo && isAlgoOrderUnsupportedError(e.message.orEmpty())) {
+      if (req.reduceOnly && mappedType == "MARKET" && OrderSafetyPolicy.isPercentPriceMarketReject(e)) {
+        return percentPriceCloseFallback(
+          apiKey, apiSecret, normEnv, req, cleanSym, cleanSide, roundedQty,
+          inferredPosSide, clientOrderId, e
+        )
+      } else if (isConditionalOrder && !submittedViaAlgo && isAlgoOrderUnsupportedError(e.message.orEmpty())) {
+        // -4120 is a definitive pre-execution rejection; resubmitting via the
+        // Algo endpoint with the SAME clientOrderId cannot duplicate (C2).
         submittedViaAlgo = true
         algoOrderEndpointPreferred[normEnv] = true
         JSONObject(
@@ -1189,6 +1432,26 @@ class DirectBinanceFuturesClient {
             params = buildConditionalOrderAlgoParams(params)
           )
         )
+      } else if (!submittedViaAlgo &&
+        (OrderSafetyPolicy.isAmbiguousOrderOutcome(e) || isDuplicateClientOrderIdError(e.message.orEmpty()))
+      ) {
+        // Ambiguous submit: query by clientOrderId before doing anything else.
+        // Never re-POST blindly; if the order exists, adopt it, otherwise
+        // surface the ambiguity for manual reconciliation.
+        val recovered = runCatching {
+          delay(400L)
+          getFuturesOrderByClientId(apiKey, apiSecret, normEnv, cleanSym, clientOrderId)
+        }.getOrNull()
+        if (recovered != null && recovered.opt("orderId")?.toString().orEmpty().isNotBlank()) {
+          recovered
+        } else {
+          throw IllegalStateException(
+            "AMBIGUOUS ORDER OUTCOME for $cleanSym $cleanSide $mappedType " +
+              "(clientOrderId=$clientOrderId): ${e.message}. The order was NOT re-sent; " +
+              "reconcile Binance orders/positions before retrying this intent.",
+            e
+          )
+        }
       } else {
         throw e
       }
@@ -1222,6 +1485,13 @@ class DirectBinanceFuturesClient {
       }
     }
     if (status in setOf("CANCELED", "REJECTED", "EXPIRED")) {
+      if (req.reduceOnly && execQty > 0.0 && execQty < roundedQty - filters.stepSize / 2.0) {
+        throw ClosePendingException(
+          cleanSym, orderId, verifiedOrder.optString("avgPrice", "0").toDoubleOrNull() ?: 0.0, execQty,
+          "CLOSE_PENDING_PARTIAL: $cleanSym close order $orderId was $status after " +
+            "executing $execQty/$roundedQty; the remainder may still be open."
+        )
+      }
       throw IllegalStateException("Binance Futures order $orderId was $status and did not fill.")
     }
     if (mappedType == "MARKET" && execQty <= 0.0) {
@@ -1236,6 +1506,38 @@ class DirectBinanceFuturesClient {
 
     // Step 10: Confirm open position on /fapi/v2/positionRisk
     var positionConfirmed = req.reduceOnly
+    if (req.reduceOnly && req.verifyFlatAfterClose && execQty > 0.0 &&
+      status != "FILLED" && execQty < roundedQty - filters.stepSize / 2.0) {
+      throw ClosePendingException(
+        cleanSym, orderId, avgPx, execQty,
+        "CLOSE_PENDING_PARTIAL: $cleanSym close order $orderId is $status after " +
+          "executing $execQty/$roundedQty; the remainder may still be open."
+      )
+    }
+    if (req.reduceOnly && req.verifyFlatAfterClose && execQty > 0.0 && status == "FILLED") {
+      val riskList = runCatching { getFuturesPositionRisk(apiKey, apiSecret, normEnv, cleanSym) }
+        .getOrElse {
+          throw ClosePendingException(
+            cleanSym, orderId, avgPx, execQty,
+            "CLOSE_PENDING_VERIFY: $cleanSym close order $orderId filled but live position " +
+              "could not be verified flat (${it.message}); sync before declaring success."
+          )
+        }
+      val remaining = riskList.filter {
+        abs(it.positionAmt) > filters.stepSize / 2.0 &&
+          (!dualSidePosition || it.positionSide.equals(inferredPosSide, true)) &&
+          ((inferredPosSide == "LONG" && it.positionAmt > 0.0) ||
+            (inferredPosSide == "SHORT" && it.positionAmt < 0.0) || dualSidePosition)
+      }.sumOf { abs(it.positionAmt) }
+      if (remaining > filters.stepSize / 2.0) {
+        throw ClosePendingException(
+          cleanSym, orderId, avgPx, execQty,
+          "CLOSE_PENDING_PARTIAL: $cleanSym close order $orderId filled $execQty but " +
+            "$remaining remains open on Binance; position is not fully closed."
+        )
+      }
+      positionConfirmed = true
+    }
     if (!req.reduceOnly && execQty > 0.0) {
       val riskList = runCatching { getFuturesPositionRisk(apiKey, apiSecret, normEnv, cleanSym) }.getOrDefault(emptyList())
       positionConfirmed = riskList.any { abs(it.positionAmt) > 0.0 && (!dualSidePosition || it.positionSide.equals(inferredPosSide, true)) }
@@ -1249,27 +1551,69 @@ class DirectBinanceFuturesClient {
     val warnings = mutableListOf<String>()
 
     if (!req.reduceOnly && execQty > 0.0) {
+      // Once the entry has filled, bracket placement / emergency close must
+      // complete even if the calling coroutine is cancelled (C3).
+      withContext(NonCancellable) {
       val closeSide = if (cleanSide == "BUY") "SELL" else "BUY"
       val liveMarkPost = getFuturesMarkPrice(cleanSym, normEnv).takeIf { it > 0.0 } ?: avgPx.takeIf { it > 0.0 } ?: markPrice
       val sl = req.stopLoss
-      if (sl != null && sl > 0.0) {
-        val roundedSl = sanitizeBracketStopPrice(roundStep(sl, filters.tickSize), liveMarkPost, filters.tickSize, "STOP_MARKET", inferredPosSide)
-        runCatching {
-          placeBracketCloseOrder(apiKey, apiSecret, normEnv, cleanSym, closeSide, "STOP_MARKET", roundedSl, filters.tickSize, dualSidePosition, inferredPosSide)
-        }.onSuccess { slId = it }.onFailure { warnings.add("SL bracket: ${it.message}") }
+      val slRequested = sl != null && sl > 0.0
+      var slError: String? = null
+      if (slRequested) {
+        val roundedSlRaw = roundStep(sl!!, filters.tickSize)
+        // Last-resort only: if the mark crossed the stop during the fill, a
+        // stop just beyond the mark is still protection; the direction was
+        // already validated before entry, so this never invents a new stop.
+        val roundedSl = sanitizeBracketStopPrice(roundedSlRaw, liveMarkPost, filters.tickSize, "STOP_MARKET", inferredPosSide)
+        if (roundedSl != roundedSlRaw) {
+          warnings.add("SL trigger adjusted $roundedSlRaw -> $roundedSl because the mark crossed it during entry")
+        }
+        val slClientId = OrderSafetyPolicy.deriveChildClientOrderId(clientOrderId, "SL")
+        // Bounded retry with the SAME bracket clientOrderId (C2/C3).
+        for (attempt in 0..1) {
+          try {
+            slId = placeBracketCloseOrder(
+              apiKey, apiSecret, normEnv, cleanSym, closeSide, "STOP_MARKET",
+              roundedSl, filters.tickSize, dualSidePosition, inferredPosSide, slClientId
+            )
+            slError = null
+            break
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            slError = e.message
+            if (attempt == 0) delay(500L)
+          }
+        }
+        if (slId.isNullOrBlank()) warnings.add("SL bracket: $slError")
       }
       val tp = req.takeProfit
-      if (tp != null && tp > 0.0) {
-        val roundedTp = sanitizeBracketStopPrice(roundStep(tp, filters.tickSize), liveMarkPost, filters.tickSize, "TAKE_PROFIT_MARKET", inferredPosSide)
-        runCatching {
-          placeBracketCloseOrder(apiKey, apiSecret, normEnv, cleanSym, closeSide, "TAKE_PROFIT_MARKET", roundedTp, filters.tickSize, dualSidePosition, inferredPosSide)
-        }.onSuccess { tpId = it }.onFailure { warnings.add("TP bracket: ${it.message}") }
+      val tpRequested = tp != null && tp > 0.0
+      if (tpRequested) {
+        val roundedTp = sanitizeBracketStopPrice(roundStep(tp!!, filters.tickSize), liveMarkPost, filters.tickSize, "TAKE_PROFIT_MARKET", inferredPosSide)
+        try {
+          tpId = placeBracketCloseOrder(
+            apiKey, apiSecret, normEnv, cleanSym, closeSide, "TAKE_PROFIT_MARKET",
+            roundedTp, filters.tickSize, dualSidePosition, inferredPosSide,
+            OrderSafetyPolicy.deriveChildClientOrderId(clientOrderId, "TP")
+          )
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          warnings.add("TP bracket: ${e.message}")
+        }
       }
 
       if (!slId.isNullOrBlank() || !tpId.isNullOrBlank()) {
         var liveOpen = runCatching { getOpenOrders(apiKey, apiSecret, normEnv, cleanSym) }.getOrDefault(emptyList())
-        slVerified = !slId.isNullOrBlank() && liveOpen.any { it.orderId == slId || (it.type.contains("STOP", true) && !it.type.contains("TAKE_PROFIT", true)) }
-        tpVerified = !tpId.isNullOrBlank() && liveOpen.any { it.orderId == tpId || it.type.contains("TAKE_PROFIT", true) }
+        slVerified = !slId.isNullOrBlank() && liveOpen.any {
+          it.orderId == slId || it.clientOrderId == OrderSafetyPolicy.deriveChildClientOrderId(clientOrderId, "SL") ||
+            (it.type.contains("STOP", true) && !it.type.contains("TAKE_PROFIT", true))
+        }
+        tpVerified = !tpId.isNullOrBlank() && liveOpen.any {
+          it.orderId == tpId || it.clientOrderId == OrderSafetyPolicy.deriveChildClientOrderId(clientOrderId, "TP") ||
+            it.type.contains("TAKE_PROFIT", true)
+        }
         if ((!slId.isNullOrBlank() && !slVerified) || (!tpId.isNullOrBlank() && !tpVerified)) {
           delay(220L)
           liveOpen = runCatching { getOpenOrders(apiKey, apiSecret, normEnv, cleanSym) }.getOrDefault(emptyList())
@@ -1280,6 +1624,70 @@ class DirectBinanceFuturesClient {
             tpVerified = liveOpen.any { it.orderId == tpId || it.type.contains("TAKE_PROFIT", true) }
           }
         }
+        // A bracket id returned by Binance is proof of acceptance even if the
+        // open-orders listing lags; only a placement failure is unprotected.
+        if (!slId.isNullOrBlank() && !slVerified) {
+          warnings.add("SL bracket $slId accepted by Binance but not yet visible in open orders")
+        }
+      }
+
+      // C3: a filled entry whose stop-loss could not be placed is never left
+      // as a mere warning — emergency-close reduce-only immediately.
+      val bracketAction = OrderSafetyPolicy.bracketAction(
+        stopLossRequested = slRequested,
+        stopLossPlaced = !slId.isNullOrBlank(),
+        takeProfitRequested = tpRequested,
+        takeProfitPlaced = !tpId.isNullOrBlank()
+      )
+      if (bracketAction == OrderSafetyPolicy.BracketAction.EMERGENCY_CLOSE) {
+        tpId?.takeIf { it.isNotBlank() }?.let { placedTp ->
+          runCatching { cancelOrder(apiKey, apiSecret, normEnv, cleanSym, placedTp) }
+        }
+        val emergencyCloseId = try {
+          placeFuturesOrder(
+            apiKey = apiKey,
+            apiSecret = apiSecret,
+            env = normEnv,
+            req = BinanceSpotOrderRequest(
+              symbol = cleanSym,
+              side = closeSide,
+              type = "MARKET",
+              quantity = execQty,
+              marketCategory = "FUTURES",
+              leverage = effectiveLev,
+              marginType = effectiveMargin,
+              reduceOnly = true,
+              verifyFlatAfterClose = true,
+              clientOrderId = OrderSafetyPolicy.deriveChildClientOrderId(clientOrderId, "EMG")
+            )
+          ).order.orderId
+        } catch (e: CancellationException) {
+          DirectTradingHalt.trip(
+            normEnv,
+            "Entry $orderId on $cleanSym filled without a stop-loss ($slError) and the " +
+              "emergency close was cancelled. The position may be UNPROTECTED."
+          )
+          throw e
+        } catch (e: Exception) {
+          DirectTradingHalt.trip(
+            normEnv,
+            "Entry $orderId on $cleanSym filled without a stop-loss ($slError) and the " +
+              "emergency reduce-only close failed: ${e.message}. The position may be UNPROTECTED."
+          )
+          throw IllegalStateException(
+            "EMERGENCY: $cleanSym entry $orderId filled but the stop-loss bracket failed " +
+              "($slError) and the emergency reduce-only close also failed (${e.message}). " +
+              "Position may be UNPROTECTED — close/protect it on Binance immediately. " +
+              "New direct entries on $normEnv are halted.",
+            e
+          )
+        }
+        throw IllegalStateException(
+          "Entry $orderId on $cleanSym filled but the stop-loss bracket failed ($slError); " +
+            "the position was emergency-closed reduce-only (close order $emergencyCloseId) " +
+            "instead of being left unprotected."
+        )
+      }
       }
     }
 
@@ -1322,17 +1730,32 @@ class DirectBinanceFuturesClient {
     quoteOrderQty: Double?,
     price: Double?,
     stopPrice: Double?,
-    timeInForce: String? = "GTC"
+    timeInForce: String? = "GTC",
+    clientOrderId: String? = null
   ): PlaceBinanceOrderResponse {
     val normEnv = normalizeEnv(env)
     val hosts = spotHostsFor(normEnv)
     val cleanSym = symbol.uppercase()
     val cleanSide = if (side.equals("SELL", ignoreCase = true) || side.equals("SHORT", ignoreCase = true)) "SELL" else "BUY"
+    // C2: mandatory idempotency key for this intent, reused across hosts.
+    val resolvedClientOrderId = OrderSafetyPolicy.resolveClientOrderId(clientOrderId, null, "NMSO")
+
+    if (cleanSide == "BUY") {
+      DirectTradingHalt.checkEntryAllowed(normEnv)
+      // C4 (Android part): single-order cap when the notional is knowable.
+      val estNotional = quoteOrderQty?.takeIf { it > 0.0 }
+        ?: if ((quantity ?: 0.0) > 0.0 && (price ?: 0.0) > 0.0) quantity!! * price!! else null
+      if (estNotional != null) {
+        OrderSafetyPolicy.exposureRejection(emptyList(), estNotional)
+          ?.let { throw IllegalStateException(it) }
+      }
+    }
 
     val params = LinkedHashMap<String, String>().apply {
       put("symbol", cleanSym)
       put("side", cleanSide)
       put("type", orderType.uppercase())
+      put("newClientOrderId", resolvedClientOrderId)
     }
 
     val mappedType = orderType.uppercase()
@@ -1345,17 +1768,41 @@ class DirectBinanceFuturesClient {
     quantity?.takeIf { it > 0.0 }?.let { params["quantity"] = formatStep(it, 0.001) }
     quoteOrderQty?.takeIf { it > 0.0 }?.let { params["quoteOrderQty"] = formatStep(it, 0.01) }
 
-    val rawOrder = JSONObject(
-      signedRequestAcrossHosts(
-        hosts = hosts,
-        path = "/api/v3/order",
-        method = "POST",
-        apiKey = apiKey,
-        apiSecret = apiSecret,
-        env = normEnv,
-        params = params
+    val rawOrder = try {
+      JSONObject(
+        signedRequestAcrossHosts(
+          hosts = hosts,
+          path = "/api/v3/order",
+          method = "POST",
+          apiKey = apiKey,
+          apiSecret = apiSecret,
+          env = normEnv,
+          params = params
+        )
       )
-    )
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      if (OrderSafetyPolicy.isAmbiguousOrderOutcome(e) || isDuplicateClientOrderIdError(e.message.orEmpty())) {
+        // Query by clientOrderId first; never re-POST blindly (C2).
+        val recovered = runCatching {
+          delay(400L)
+          getSpotOrderByClientId(apiKey, apiSecret, normEnv, cleanSym, resolvedClientOrderId)
+        }.getOrNull()
+        if (recovered != null && recovered.opt("orderId")?.toString().orEmpty().isNotBlank()) {
+          recovered
+        } else {
+          throw IllegalStateException(
+            "AMBIGUOUS ORDER OUTCOME for Spot $cleanSym $cleanSide $mappedType " +
+              "(clientOrderId=$resolvedClientOrderId): ${e.message}. The order was NOT re-sent; " +
+              "reconcile Binance orders/balances before retrying this intent.",
+            e
+          )
+        }
+      } else {
+        throw e
+      }
+    }
 
     val orderId = rawOrder.opt("orderId")?.toString().orEmpty()
     if (orderId.isBlank()) {
@@ -1443,6 +1890,32 @@ class DirectBinanceFuturesClient {
     )
   }
 
+  /** Reconciliation lookup by clientOrderId after an ambiguous Spot submit (C2). */
+  suspend fun getSpotOrderByClientId(
+    apiKey: String,
+    apiSecret: String,
+    env: String,
+    symbol: String,
+    clientOrderId: String
+  ): org.json.JSONObject {
+    val normEnv = normalizeEnv(env)
+    val params = LinkedHashMap<String, String>().apply {
+      put("symbol", symbol.uppercase())
+      put("origClientOrderId", clientOrderId)
+    }
+    return JSONObject(
+      signedRequestAcrossHosts(
+        hosts = spotHostsFor(normEnv),
+        path = "/api/v3/order",
+        method = "GET",
+        apiKey = apiKey,
+        apiSecret = apiSecret,
+        env = normEnv,
+        params = params
+      )
+    )
+  }
+
   suspend fun cancelOrder(
     apiKey: String,
     apiSecret: String,
@@ -1488,6 +1961,8 @@ class DirectBinanceFuturesClient {
         env = normEnv,
         params = params
       )
+    } catch (e: CancellationException) {
+      throw e
     } catch (e: Exception) {
       if (isAlgoCancellationFallbackError(e.message.orEmpty())) {
         runCatching { cancelAlgo() }.onFailure { throw e }
@@ -1529,36 +2004,91 @@ class DirectBinanceFuturesClient {
     val canceledIds = mutableListOf<String>()
     val warnings = mutableListOf<String>()
 
-    for (ord in existing) {
-      if (!ord.side.equals(closeSide, ignoreCase = true)) continue
+    fun existingOfType(isSl: Boolean) = existing.filter { ord ->
+      if (!ord.side.equals(closeSide, ignoreCase = true)) return@filter false
       val t = ord.type.uppercase()
-      val isSl = t == "STOP_MARKET" || t == "STOP"
-      val isTp = t == "TAKE_PROFIT_MARKET" || t == "TAKE_PROFIT"
-      if ((roundedSl != null && isSl) || (roundedTp != null && isTp)) {
-        runCatching {
-          cancelOrder(apiKey, apiSecret, normEnv, cleanSym, ord.orderId)
-          canceledIds.add(ord.orderId)
-        }.onFailure { warnings.add("Cancel ${ord.orderId}: ${it.message}") }
-      }
+      if (isSl) t == "STOP_MARKET" || t == "STOP" else t == "TAKE_PROFIT_MARKET" || t == "TAKE_PROFIT"
     }
+    val oldSlOrders = existingOfType(isSl = true)
+    val oldTpOrders = existingOfType(isSl = false)
 
     var slId: String? = null
     var tpId: String? = null
+    val slClientId = OrderSafetyPolicy.resolveClientOrderId(null, null, "NMUP-SL")
+    val tpClientId = OrderSafetyPolicy.resolveClientOrderId(null, null, "NMUP-TP")
 
+    // H11/C3: place and confirm the NEW protection first; the old bracket is
+    // cancelled only afterwards, so a failed replacement never leaves the
+    // position unprotected. If Binance rejects a second closePosition order
+    // while the old one exists, the old protection simply stays in place.
     if (roundedSl != null) {
-      runCatching {
-        placeBracketCloseOrder(apiKey, apiSecret, normEnv, cleanSym, closeSide, "STOP_MARKET", roundedSl, filters.tickSize, dualSidePosition, posSide)
-      }.onSuccess { slId = it }.onFailure { warnings.add("SL replace: ${it.message}") }
+      try {
+        slId = placeBracketCloseOrder(
+          apiKey, apiSecret, normEnv, cleanSym, closeSide, "STOP_MARKET",
+          roundedSl, filters.tickSize, dualSidePosition, posSide, slClientId
+        )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        warnings.add(
+          if (oldSlOrders.isNotEmpty()) {
+            "SL replace failed (${e.message}); previous SL kept in place."
+          } else {
+            "SL placement failed (${e.message}); position has NO stop-loss."
+          }
+        )
+        if (oldSlOrders.isEmpty()) {
+          DirectTradingHalt.trip(
+            normEnv,
+            "Protection update for $cleanSym could not place a stop-loss (${e.message}) " +
+              "and no previous SL exists. The position may be UNPROTECTED."
+          )
+        }
+      }
     }
     if (roundedTp != null) {
-      runCatching {
-        placeBracketCloseOrder(apiKey, apiSecret, normEnv, cleanSym, closeSide, "TAKE_PROFIT_MARKET", roundedTp, filters.tickSize, dualSidePosition, posSide)
-      }.onSuccess { tpId = it }.onFailure { warnings.add("TP replace: ${it.message}") }
+      try {
+        tpId = placeBracketCloseOrder(
+          apiKey, apiSecret, normEnv, cleanSym, closeSide, "TAKE_PROFIT_MARKET",
+          roundedTp, filters.tickSize, dualSidePosition, posSide, tpClientId
+        )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        warnings.add(
+          if (oldTpOrders.isNotEmpty()) {
+            "TP replace failed (${e.message}); previous TP kept in place."
+          } else {
+            "TP placement failed (${e.message})."
+          }
+        )
+      }
     }
 
+    // Only now cancel the superseded brackets (never the newly placed ones).
+    suspend fun cancelSuperseded(oldOrders: List<BinanceOpenOrderDto>, newId: String?) {
+      if (newId.isNullOrBlank()) return
+      for (ord in oldOrders) {
+        if (ord.orderId == newId) continue
+        try {
+          cancelOrder(apiKey, apiSecret, normEnv, cleanSym, ord.orderId)
+          canceledIds.add(ord.orderId)
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          warnings.add(
+            "Cancel superseded ${ord.orderId}: ${e.message} (both old and new protection may be active; the nearer trigger wins)"
+          )
+        }
+      }
+    }
+    if (roundedSl != null) cancelSuperseded(oldSlOrders, slId)
+    if (roundedTp != null) cancelSuperseded(oldTpOrders, tpId)
+
     val postOpen = runCatching { getOpenOrders(apiKey, apiSecret, normEnv, cleanSym) }.getOrDefault(emptyList())
-    val slVerified = !slId.isNullOrBlank() && postOpen.any { it.orderId == slId || (it.type.contains("STOP", true) && !it.type.contains("TAKE_PROFIT", true)) }
-    val tpVerified = !tpId.isNullOrBlank() && postOpen.any { it.orderId == tpId || it.type.contains("TAKE_PROFIT", true) }
+    // Match the NEW orders exactly; an old bracket must not false-verify.
+    val slVerified = !slId.isNullOrBlank() && postOpen.any { it.orderId == slId || it.clientOrderId == slClientId }
+    val tpVerified = !tpId.isNullOrBlank() && postOpen.any { it.orderId == tpId || it.clientOrderId == tpClientId }
 
     return UpdateFuturesProtectionResponse(
       environment = normEnv,
@@ -1627,13 +2157,9 @@ class DirectBinanceFuturesClient {
     const val DEFAULT_RECV_WINDOW_MS = 15_000L
     const val SAFE_BEHIND_BUFFER_MS = 400L
 
-    val MAINNET_HOSTS = listOf(
-      "https://fapi.binance.com",
-      "https://fapi1.binance.com",
-      "https://fapi2.binance.com",
-      "https://fapi3.binance.com"
-    )
-    val TESTNET_HOSTS = listOf("https://testnet.binancefuture.com")
+    val MAINNET_HOSTS = BinanceEnvironment.MAINNET.futuresHosts
+    // Allowlist only: classic testnet + Demo Trading host. Never production.
+    val TESTNET_HOSTS = BinanceEnvironment.TESTNET.futuresHosts
     val SPOT_MAINNET_HOSTS = listOf(
       "https://api.binance.com",
       "https://api1.binance.com",
@@ -1643,8 +2169,12 @@ class DirectBinanceFuturesClient {
     val SPOT_TESTNET_HOSTS = listOf("https://testnet.binance.vision")
     val SAPI_HOSTS = listOf("https://api.binance.com", "https://api1.binance.com")
 
-    fun normalizeEnv(env: String): String =
-      if (env.equals("MAINNET", ignoreCase = true)) "MAINNET" else "TESTNET"
+    /**
+     * Strict environment parsing: an unknown value is rejected outright
+     * instead of silently becoming TESTNET, so a key can never be sent to
+     * the wrong environment's hosts by accident.
+     */
+    fun normalizeEnv(env: String): String = BinanceEnvironment.requireStrict(env).name
 
     private fun spotHostsFor(env: String): List<String> =
       if (normalizeEnv(env) == "TESTNET") SPOT_TESTNET_HOSTS else SPOT_MAINNET_HOSTS
@@ -1796,25 +2326,13 @@ class DirectBinanceFuturesClient {
       return false
     }
 
-    fun isWorkerEdgeBlocked(t: Throwable): Boolean {
-      if (isBinanceCredentialRejection(t) || isTimeoutError(t) || isGeminiAiError(t)) {
-        return false
-      }
-      if (t is retrofit2.HttpException) {
-        val code = t.code()
-        if (code == 403 || code == 451 || code == 502 || code == 503) {
-          return true
-        }
-      }
-      val msg = t.message.orEmpty()
-      return msg.contains("Edge WAF", ignoreCase = true) ||
-        msg.contains("wafBlocked", ignoreCase = true) ||
-        msg.contains("Binance Futures API error (403)", ignoreCase = true) ||
-        msg.contains("Binance HTTP 403", ignoreCase = true) ||
-        msg.contains("(451)") ||
-        msg.contains("restricted location", ignoreCase = true) ||
-        msg.contains("HTTP 502", ignoreCase = true)
-    }
+    /**
+     * True only for a definitive pre-execution edge block (WAF 403 / geo 451
+     * as reported by the Worker). A bare 502/503 is ambiguous (C6) and must
+     * never be treated as proof the Worker did not execute.
+     */
+    fun isWorkerEdgeBlocked(t: Throwable): Boolean =
+      OrderSafetyPolicy.isDefinitiveEdgeBlock(t)
 
     fun isAlgoOrderUnsupportedError(message: String): Boolean {
       return message.contains("-4120") ||
@@ -1826,6 +2344,13 @@ class DirectBinanceFuturesClient {
       return isAlgoOrderUnsupportedError(message) || message.contains("-2011")
     }
 
+    fun isDuplicateClientOrderIdError(message: String): Boolean {
+      val msg = message.lowercase()
+      return msg.contains("duplicate") && msg.contains("client") ||
+        msg.contains("clientorderid") && (msg.contains("exist") || msg.contains("already")) ||
+        msg.contains("clientalgoid") && (msg.contains("exist") || msg.contains("already"))
+    }
+
     fun buildBracketOrderParams(
       symbol: String,
       side: String,
@@ -1833,7 +2358,8 @@ class DirectBinanceFuturesClient {
       formattedTrigger: String,
       dualSidePosition: Boolean,
       positionSide: String,
-      useAlgoEndpoint: Boolean
+      useAlgoEndpoint: Boolean,
+      clientOrderId: String? = null
     ): LinkedHashMap<String, String> = LinkedHashMap<String, String>().apply {
       if (useAlgoEndpoint) {
         put("algoType", "CONDITIONAL")
@@ -1841,6 +2367,10 @@ class DirectBinanceFuturesClient {
       put("symbol", symbol.uppercase())
       put("side", side)
       put("type", type)
+      // C2: idempotency key on every bracket (clientAlgoId on the Algo API).
+      OrderSafetyPolicy.sanitizeClientOrderId(clientOrderId)?.let { id ->
+        put(if (useAlgoEndpoint) "clientAlgoId" else "newClientOrderId", id)
+      }
       if (useAlgoEndpoint) {
         put("triggerPrice", formattedTrigger)
       } else {
@@ -1866,6 +2396,8 @@ class DirectBinanceFuturesClient {
         standardParams["price"]?.let { put("price", it) }
         standardParams["timeInForce"]?.let { put("timeInForce", it) }
         standardParams["stopPrice"]?.let { put("triggerPrice", it) }
+        // C2: carry the same idempotency key onto the Algo endpoint.
+        standardParams["newClientOrderId"]?.let { put("clientAlgoId", it) }
         put("workingType", "MARK_PRICE")
         put("priceProtect", "TRUE")
       }
@@ -1889,7 +2421,10 @@ class DirectBinanceFuturesClient {
       time: Long,
       createTime: Long,
       updateTime: Long,
-      isAlgo: Boolean
+      isAlgo: Boolean,
+      clientOrderId: String = "",
+      positionSide: String = "",
+      reduceOnly: Boolean = false
     ): BinanceOpenOrderDto {
       val id = if (isAlgo) algoId.ifBlank { orderId } else orderId.ifBlank { algoId }
       val resolvedType = if (isAlgo) {
@@ -1931,7 +2466,10 @@ class DirectBinanceFuturesClient {
         stopPrice = resolvedTrigger,
         origQty = resolvedQty,
         executedQty = executedQty.toDoubleOrNull() ?: 0.0,
-        time = resolvedTime
+        time = resolvedTime,
+        clientOrderId = clientOrderId,
+        positionSide = positionSide,
+        reduceOnly = reduceOnly
       )
     }
 
@@ -1955,7 +2493,10 @@ class DirectBinanceFuturesClient {
         time = o.optLong("time", 0L),
         createTime = o.optLong("createTime", 0L),
         updateTime = o.optLong("updateTime", 0L),
-        isAlgo = isAlgo
+        isAlgo = isAlgo,
+        clientOrderId = o.optString("clientOrderId", "").ifBlank { o.optString("clientAlgoId", "") },
+        positionSide = o.optString("positionSide", ""),
+        reduceOnly = o.optBoolean("reduceOnly", false) || o.optString("reduceOnly", "").equals("true", true)
       )
     }
   }

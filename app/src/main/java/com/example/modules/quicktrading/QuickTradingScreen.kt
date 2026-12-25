@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -1040,8 +1041,10 @@ fun QuickTradingScreen(
             )
           }
         } else {
-          items(state.history, key = { it.id }) { trade ->
-            QuickClosedTradeCard(strings, trade)
+          itemsIndexed(state.history, key = { index, trade ->
+            QuickHistoryPresentation.listKey(index, trade)
+          }) { _, trade ->
+            QuickClosedTradeCard(strings, QuickHistoryPresentation.sanitize(trade))
           }
         }
       }
@@ -1055,7 +1058,7 @@ fun QuickTradingScreen(
             )
           }
         } else {
-          items(state.auditLog, key = { it.id }) { entry ->
+          itemsIndexed(state.auditLog, key = { index, entry -> "${index}_${entry.id}" }) { _, entry ->
             QuickAuditRow(entry)
           }
         }

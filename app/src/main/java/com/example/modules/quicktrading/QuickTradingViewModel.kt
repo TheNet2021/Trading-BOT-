@@ -450,7 +450,7 @@ class QuickTradingViewModel(
       )
       cur.copy(
         activePosition = refreshedActive,
-        history = dto.closedTrades,
+        history = dto.closedTrades.distinctBy { "${it.id}|${it.openOrderId}|${it.closedAtMs}" },
         auditLog = dto.auditLog,
         stats = dto.stats
       )

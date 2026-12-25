@@ -91,4 +91,21 @@ class QuickHistoryPresentationUnitTest {
     assertTrue(QuickHistoryPresentation.gateProgress(0.22, 0.13) in 0.6f..0.75f)
     assertTrue(QuickHistoryPresentation.gatePassed(0.40, 0.13))
   }
+
+  @Test fun exactScreenshotTradeAndCorruptRowsDoNotCrash() {
+    val exact = manualTestnet.copy(
+      entryPrice = 49852.60, exitPrice = 50069.15, quantity = 0.002,
+      grossPnlUsdt = 0.43, tradingFeesUsdt = 0.08, netRealizedPnlUsdt = 0.35,
+      durationMs = 106_000L
+    )
+    val corrupt = exact.copy(id = exact.id, netRealizedPnlUsdt = Double.NaN, entryPrice = Double.POSITIVE_INFINITY)
+    val history = listOf(exact, corrupt)
+    val tn = QuickHistoryPresentation.statsFor(history, QuickHistoryPresentation.Env.TESTNET)
+    assertEquals(2, tn.totalTrades)
+    assertTrue(tn.netProfitAfterFeesUsdt.isFinite())
+    assertTrue(QuickHistoryPresentation.listKey(0, exact) != QuickHistoryPresentation.listKey(1, corrupt))
+    assertTrue(QuickHistoryPresentation.entrySummary(stringsFor("ar"), exact).contains("يدوي"))
+    assertTrue(QuickHistoryPresentation.exitSummary(stringsFor("ar"), exact).contains("الهدف الوقائي"))
+    assertFalse(QuickHistoryPresentation.evidenceEligible(exact))
+  }
 }

@@ -30,7 +30,27 @@ object QuickHistoryPresentation {
 
   /** Stats for one environment only; unknown-environment trades enter neither. */
   fun statsFor(history: List<ModuleClosedTradeDto>, env: Env): ModuleRealizedStatsDto =
-    RealModulesDirectMath.computeStats(history.filter { environmentOf(it) == env })
+    runCatching {
+      RealModulesDirectMath.computeStats(
+        history.filter { environmentOf(it) == env }.map { sanitize(it) }
+      )
+    }.getOrElse { ModuleRealizedStatsDto() }
+
+  /** Legacy/corrupt rows (NaN, Infinity, duplicate ids) must never crash History. */
+  fun sanitize(t: ModuleClosedTradeDto): ModuleClosedTradeDto {
+    fun d(v: Double) = if (v.isFinite()) v else 0.0
+    return t.copy(
+      entryPrice = d(t.entryPrice), exitPrice = d(t.exitPrice),
+      investedAmountUsdt = d(t.investedAmountUsdt), notionalUsdt = d(t.notionalUsdt),
+      quantity = d(t.quantity), grossPnlUsdt = d(t.grossPnlUsdt),
+      tradingFeesUsdt = d(t.tradingFeesUsdt), netRealizedPnlUsdt = d(t.netRealizedPnlUsdt),
+      pnlPct = d(t.pnlPct), durationMs = t.durationMs.coerceAtLeast(0L)
+    )
+  }
+
+  /** Unique LazyColumn key even when legacy rows share/blank ids. */
+  fun listKey(index: Int, trade: ModuleClosedTradeDto): String =
+    "${index}_${trade.id}_${trade.openOrderId}_${trade.closedAtMs}"
 
   fun unknownCount(history: List<ModuleClosedTradeDto>): Int =
     history.count { environmentOf(it) == Env.UNKNOWN }
@@ -65,7 +85,11 @@ object QuickHistoryPresentation {
     else -> "OTHER"
   }
 
-  fun entrySummary(strings: AppStrings, trade: ModuleClosedTradeDto): String {
+  fun entrySummary(strings: AppStrings, trade: ModuleClosedTradeDto): String =
+    runCatching { entrySummaryUnsafe(strings, trade) }
+      .getOrElse { if (isAuto(trade)) strings.quickEntryAutoLabel else strings.quickEntryManualLabel }
+
+  private fun entrySummaryUnsafe(strings: AppStrings, trade: ModuleClosedTradeDto): String {
     val reason = trade.aiEntryReason
     val parts = mutableListOf<String>()
     parts += if (isAuto(trade)) strings.quickEntryAutoLabel else strings.quickEntryManualLabel
@@ -107,7 +131,10 @@ object QuickHistoryPresentation {
   }
 
   /** Duration is a maximum: protective target/stop may close earlier. */
-  fun exitSummary(strings: AppStrings, trade: ModuleClosedTradeDto): String {
+  fun exitSummary(strings: AppStrings, trade: ModuleClosedTradeDto): String =
+    runCatching { exitSummaryUnsafe(strings, trade) }.getOrElse { strings.quickExitUnknownLabel }
+
+  private fun exitSummaryUnsafe(strings: AppStrings, trade: ModuleClosedTradeDto): String {
     val raw = trade.exitReason
     val base = when {
       raw.contains("Protective target", true) || raw.contains("Take Profit", true) ->

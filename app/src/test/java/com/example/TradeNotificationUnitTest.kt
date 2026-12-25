@@ -86,7 +86,8 @@ class TradeNotificationUnitTest {
     assertTrue(arTitle.contains("+1.92 USDT"))
     val arBody = TradeNotificationText.closeBody(close, "ar")
     assertTrue(arBody.contains("صافي الربح/الخسارة +1.92 USDT"))
-    assertTrue(arBody.contains("تحقيق جني الربح"))
+    assertTrue(arBody.contains("الهدف الوقائي"))
+    assertTrue(arBody.contains("حد أقصى"))
     assertTrue(arBody.contains("ساعة"))
 
     val enTitle = TradeNotificationText.closeTitle(close, "en")
@@ -94,7 +95,8 @@ class TradeNotificationUnitTest {
     assertTrue(enTitle.contains("+1.92 USDT"))
     val enBody = TradeNotificationText.closeBody(close, "en")
     assertTrue(enBody.contains("Net PnL +1.92 USDT"))
-    assertTrue(enBody.contains("Take Profit Triggered"))
+    assertTrue(enBody.contains("protective target"))
+    assertTrue(enBody.contains("duration is a maximum"))
 
     val loss = close.copy(netPnlUsdt = -0.50, closingReason = "Stop Loss Triggered")
     assertTrue(TradeNotificationText.closeTitle(loss, "ar").contains("-0.50 USDT"))

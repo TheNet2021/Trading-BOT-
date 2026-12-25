@@ -1,0 +1,77 @@
+package com.example
+
+import com.example.domain.stringsFor
+import com.example.modules.common.ModuleClosedTradeDto
+import com.example.modules.quicktrading.QuickHistoryPresentation
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class QuickHistoryPresentationUnitTest {
+  private fun trade(
+    id: String,
+    env: String,
+    reason: String,
+    net: Double,
+    exit: String = "Protective target"
+  ) = ModuleClosedTradeDto(
+    id = id, symbol = "BTCUSDT", side = "LONG", leverage = 5,
+    netRealizedPnlUsdt = net, tradingFeesUsdt = 0.08,
+    aiEntryReason = reason, exitReason = exit, environment = env
+  )
+
+  private val manualTestnet = trade(
+    "1", "TESTNET",
+    "MANUAL: ensemble-v2-2026-12-24 score=80 agree=100% regime=TREND_UP " +
+      "abstain=COSTS_TOO_HIGH move=0.19% cost=0.13% dir=NEUTRAL tradable=false " +
+      "againstEngine=true env=TESTNET dur=5m",
+    0.35
+  )
+  private val autoTestnet = trade(
+    "2", "TESTNET",
+    "AI_AUTO: ensemble score=70 regime=TREND_UP dir=UP tradable=true againstEngine=false env=TESTNET dur=15m",
+    -0.10, exit = "Timer Expired (15m)"
+  )
+  private val mainnet = trade("3", "MAINNET", "MANUAL: x env=MAINNET", 1.0)
+  private val unknown = trade("4", "", "MANUAL: legacy", 5.0)
+
+  @Test fun statsAreSeparatedByEnvironment() {
+    val history = listOf(manualTestnet, autoTestnet, mainnet, unknown)
+    val tn = QuickHistoryPresentation.statsFor(history, QuickHistoryPresentation.Env.TESTNET)
+    val mn = QuickHistoryPresentation.statsFor(history, QuickHistoryPresentation.Env.MAINNET)
+    assertEquals(2, tn.totalTrades)
+    assertEquals(1, mn.totalTrades)
+    assertEquals(0.25, tn.netProfitAfterFeesUsdt, 0.0001)
+    assertEquals(1.0, mn.netProfitAfterFeesUsdt, 0.0001)
+    assertEquals(1, QuickHistoryPresentation.unknownCount(history))
+  }
+
+  @Test fun manualAgainstEngineTradeIsExcludedFromEvidence() {
+    assertFalse(QuickHistoryPresentation.evidenceEligible(manualTestnet))
+    assertEquals("MANUAL", QuickHistoryPresentation.evidenceExclusionKey(manualTestnet))
+    assertTrue(QuickHistoryPresentation.evidenceEligible(autoTestnet))
+    assertEquals(1, QuickHistoryPresentation.evidenceCount(listOf(manualTestnet, autoTestnet, mainnet)))
+  }
+
+  @Test fun entrySummaryIsHumanAndTranslated() {
+    val ar = QuickHistoryPresentation.entrySummary(stringsFor("ar"), manualTestnet)
+    assertTrue(ar.contains("يدوي"))
+    assertTrue(ar.contains("ضد قرار المحرك"))
+    assertTrue(ar.contains("الرسوم"))
+    assertFalse(ar.contains("ensemble"))
+    assertFalse(ar.contains("againstEngine"))
+    val en = QuickHistoryPresentation.entrySummary(stringsFor("en"), autoTestnet)
+    assertTrue(en.contains("Auto entry"))
+    assertTrue(en.contains("with the engine"))
+  }
+
+  @Test fun exitSummaryExplainsEarlyTargetClose() {
+    val ar = QuickHistoryPresentation.exitSummary(stringsFor("ar"), manualTestnet)
+    assertTrue(ar.contains("الهدف الوقائي"))
+    assertTrue(ar.contains("حد أقصى"))
+    val en = QuickHistoryPresentation.exitSummary(stringsFor("en"), manualTestnet)
+    assertTrue(en.contains("protective target"))
+    assertTrue(en.contains("maximum"))
+  }
+}

@@ -947,21 +947,22 @@ fun QuickTradingScreen(
 
       "history" -> {
         item {
-          TerminalCard(containerColor = DarkNavySurface, borderColor = CardBorderNavy, padding = 14.dp) {
-            SectionHeaderRow(strings.realizedStatsTitle, strings.realizedStatsSub)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              QuickStatChip(strings.totalWordLabel, "${state.stats.totalTrades}", TextPrimary, Modifier.weight(1f))
-              QuickStatChip("W / L", "${state.stats.winningTrades}/${state.stats.losingTrades}", CyanGlow, Modifier.weight(1f))
-              QuickStatChip(strings.winRateLabel, "${"%.1f".format(state.stats.winRatePct)}%", ProfitEmerald, Modifier.weight(1f))
+          val mainnetStats = QuickHistoryPresentation.statsFor(state.history, QuickHistoryPresentation.Env.MAINNET)
+          val testnetStats = QuickHistoryPresentation.statsFor(state.history, QuickHistoryPresentation.Env.TESTNET)
+          val unknown = QuickHistoryPresentation.unknownCount(state.history)
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            QuickStatsCard(strings, strings.quickStatsMainnetSub, mainnetStats)
+            QuickStatsCard(strings, strings.quickStatsTestnetSub, testnetStats)
+            if (unknown > 0) {
+              Text(strings.quickStatsUnknownNote.replace("{count}", unknown.toString()),
+                style = MaterialTheme.typography.labelSmall, color = WarningAmber)
             }
-            MetricKeyValueRow(strings.totalRealizedProfitLabel, "+$${"%.2f".format(state.stats.totalRealizedProfitUsdt)}", ProfitEmerald)
-            MetricKeyValueRow(strings.totalRealizedLossLabel, "-$${"%.2f".format(state.stats.totalRealizedLossUsdt)}", LossCrimson)
-            MetricKeyValueRow(strings.totalFeesLabel, "$${"%.4f".format(state.stats.totalFeesUsdt)}", WarningAmber)
-            MetricKeyValueRow(
-              strings.netProfitAfterFeesLabel,
-              "${if (state.stats.netProfitAfterFeesUsdt >= 0) "+" else ""}$${"%.2f".format(state.stats.netProfitAfterFeesUsdt)}",
-              if (state.stats.netProfitAfterFeesUsdt >= 0) ProfitEmerald else LossCrimson
-            )
+            TerminalCard(containerColor = DarkNavySurface, borderColor = WarningAmber.copy(alpha = 0.6f), padding = 14.dp) {
+              Text(strings.quickEvidenceTitle.replace("{count}",
+                QuickHistoryPresentation.evidenceCount(state.history).toString()),
+                style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
+              Text(strings.quickEvidenceNote, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            }
           }
         }
         if (state.history.isEmpty()) {
@@ -1120,6 +1121,31 @@ private fun ActiveRealQuickPositionCard(
   }
 }
 
+
+@Composable
+private fun QuickStatsCard(
+  strings: AppStrings,
+  subtitle: String,
+  stats: com.example.modules.common.ModuleRealizedStatsDto
+) {
+  TerminalCard(containerColor = DarkNavySurface, borderColor = CardBorderNavy, padding = 14.dp) {
+    SectionHeaderRow(strings.realizedStatsTitle, subtitle)
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      QuickStatChip(strings.totalWordLabel, "${stats.totalTrades}", TextPrimary, Modifier.weight(1f))
+      QuickStatChip("W / L", "${stats.winningTrades}/${stats.losingTrades}", CyanGlow, Modifier.weight(1f))
+      QuickStatChip(strings.winRateLabel, "${"%.1f".format(stats.winRatePct)}%", ProfitEmerald, Modifier.weight(1f))
+    }
+    MetricKeyValueRow(strings.totalRealizedProfitLabel, "+$${"%.2f".format(stats.totalRealizedProfitUsdt)}", ProfitEmerald)
+    MetricKeyValueRow(strings.totalRealizedLossLabel, "-$${"%.2f".format(stats.totalRealizedLossUsdt)}", LossCrimson)
+    MetricKeyValueRow(strings.totalFeesLabel, "$${"%.4f".format(stats.totalFeesUsdt)}", WarningAmber)
+    MetricKeyValueRow(
+      strings.netProfitAfterFeesLabel,
+      "${if (stats.netProfitAfterFeesUsdt >= 0) "+" else ""}$${"%.2f".format(stats.netProfitAfterFeesUsdt)}",
+      if (stats.netProfitAfterFeesUsdt >= 0) ProfitEmerald else LossCrimson
+    )
+  }
+}
+
 @Composable
 private fun QuickClosedTradeCard(strings: AppStrings, t: ModuleClosedTradeDto) {
   val color = when (t.result) {
@@ -1132,6 +1158,14 @@ private fun QuickClosedTradeCard(strings: AppStrings, t: ModuleClosedTradeDto) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
       Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         StatusPill(t.result, color)
+        StatusPill(
+          when (QuickHistoryPresentation.environmentOf(t)) {
+            QuickHistoryPresentation.Env.TESTNET -> strings.quickTestnetLabel
+            QuickHistoryPresentation.Env.MAINNET -> strings.quickEnvMainnetLabel
+            QuickHistoryPresentation.Env.UNKNOWN -> strings.quickEnvUnknownLabel
+          },
+          WarningAmber
+        )
         StatusPill("${t.side} ${t.leverage}x", CyanGlow)
         Text(t.symbol, color = TextPrimary, fontWeight = FontWeight.Bold)
       }
@@ -1142,8 +1176,10 @@ private fun QuickClosedTradeCard(strings: AppStrings, t: ModuleClosedTradeDto) {
     MetricKeyValueRow("${strings.grossPnlFeesLabel} (${ltrIsolate(t.feeSource)})", "${if (t.grossPnlUsdt >= 0) "+" else ""}$${"%.2f".format(t.grossPnlUsdt)} / -$${"%.4f".format(t.tradingFeesUsdt)}", TextSecondary)
     MetricKeyValueRow(strings.roeDurationLabel, "${if (t.pnlPct >= 0) "+" else ""}${"%.1f".format(t.pnlPct)}% • ${t.durationMs / 1000L}s")
     Text("${strings.openWordLabel}: ${ltrIsolate(fmt.format(Date(t.openedAtMs)))} • ${strings.closeWordLabel}: ${ltrIsolate(fmt.format(Date(t.closedAtMs)))}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-    Text("${strings.entryReasonLabel}: ${t.aiEntryReason}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-    Text("${strings.exitReasonLabel}: ${t.exitReason} • ${strings.openWordLabel} #${t.openOrderId} • ${strings.closeWordLabel} #${t.closeOrderId}", style = MaterialTheme.typography.labelSmall, color = CyanGlow)
+    Text("${strings.entryReasonLabel}: ${QuickHistoryPresentation.entrySummary(strings, t)}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+    Text(QuickHistoryPresentation.evidenceBadge(strings, t), style = MaterialTheme.typography.labelSmall,
+      color = if (QuickHistoryPresentation.evidenceEligible(t)) ProfitEmerald else WarningAmber, fontWeight = FontWeight.Bold)
+    Text("${strings.exitReasonLabel}: ${QuickHistoryPresentation.exitSummary(strings, t)} • ${strings.openWordLabel} #${t.openOrderId} • ${strings.closeWordLabel} #${t.closeOrderId}", style = MaterialTheme.typography.labelSmall, color = CyanGlow)
   }
 }
 

@@ -337,8 +337,24 @@ object TradeNotificationText {
   /** Localize the well-known closing reasons; unknown text passes through. */
   fun reasonLabel(reason: String, lang: String): String {
     val r = reason.trim()
-    if (r.isBlank() || !isArabic(lang)) return r
+    if (r.isBlank()) return r
     val u = r.uppercase(Locale.US)
+    // Duration is a maximum: protective target/stop may close earlier.
+    if (u.contains("PROTECTIVE TARGET") || (u.contains("TAKE") && u.contains("PROFIT"))) {
+      return if (isArabic(lang)) {
+        "أُغلقت عند الهدف الوقائي قبل المؤقّت (المدة حد أقصى)"
+      } else {
+        "Closed at protective target before the timer (duration is a maximum)"
+      }
+    }
+    if (u.contains("PROTECTIVE STOP")) {
+      return if (isArabic(lang)) {
+        "أُغلقت عند وقف الحماية قبل المؤقّت (المدة حد أقصى)"
+      } else {
+        "Closed at protective stop before the timer (duration is a maximum)"
+      }
+    }
+    if (!isArabic(lang)) return r
     return when {
       u.contains("LIQUIDAT") -> "تصفية على المنصة"
       u.contains("STOP") && u.contains("LOSS") -> "تفعيل وقف الخسارة"
